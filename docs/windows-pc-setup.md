@@ -1,0 +1,62 @@
+# Aura on Windows: setting up the PC
+
+This is for the first session on the Windows PC. It gets a WSL2 distro ready, runs Aura's server-side tests there, and makes the proofs that can only be made on a PC. There is no Windows app yet: the app is the last phase, and it is built on the PC after this.
+
+The design is in the Vault (`windows-design.md`, revision 3). What is proved where is in `docs/security-platforms.toml`.
+
+## 1. What is and isn't ready
+
+- **Ready:** the server runs on Linux. Phase W0 made it so and proved it in a Linux container on the Mac: where Aura's folders go, the calls only macOS had, a hold's line without the Mac's creation times, a Vault on the wrong disk refused, the secrets store pinned, removed files given a place.
+- **Not built:** the Windows app (WinUI), keeping real keys (the app will hold them), and placing or releasing a hold on Windows (it needs the app and Windows Hello). These block a release and are listed as blocking in `docs/security-platforms.toml`.
+- **So on the PC, for now:** scratch folders and test keys only. Never the real Vault, never a real key.
+
+## 2. What you do by hand (about fifteen minutes)
+
+These need your hands because they install things on Windows or sign you in.
+
+1. **Windows 11, 22H2 or later.** Check in Settings, System, About.
+2. **Install WSL2 with Ubuntu 24.04.** In PowerShell as administrator: `wsl --install -d Ubuntu-24.04`. Restart if asked, then choose a Linux user name and password.
+3. **Open Ubuntu** (from the Start menu) and install the basics:
+   `sudo apt update && sudo apt install -y git curl build-essential`
+4. **Install uv** (the tool that runs Aura's Python): `curl -LsSf https://astral.sh/uv/install.sh | sh`, then close and reopen Ubuntu.
+5. **Sign in to GitHub and get the code**, in your Linux home, not under `/mnt/c`:
+   `sudo apt install -y gh && gh auth login`, then `gh repo clone <your Aura repository> ~/Aura && cd ~/Aura && git checkout windows`
+6. **Install Claude Code in Ubuntu** and start it in `~/Aura`.
+7. **Tell the session on the Mac two things** when you next talk to it: the PC's graphics card and its memory. They decide which local model the PC can run, later.
+
+## 3. The first message for the session on the PC
+
+Paste this to Claude Code in `~/Aura`:
+
+> You are working on Aura's Windows version, on the PC, inside a WSL2 Ubuntu distro. Read `docs/windows-pc-setup.md`, `docs/security-platforms.toml` and `docs/windows-w0-baseline.md` first. Rules: use scratch folders only (`~/aura-scratch`), never a real Vault or a real key; set `AURA_SECRETS_BACKEND=memory` for anything that starts Aura; push only to the `windows` branch, never to main; change no code under `src/` without saying what and why in the commit. Start by running `uv sync --locked`, then `scripts/pc-proofs.sh`, and show me its summary. Then do the proofs in section 5 of the setup guide one at a time, asking me for each step that needs Windows itself. Commit the logs under `proofs/` to the `windows` branch and push.
+
+## 4. What the script proves
+
+`scripts/pc-proofs.sh` runs inside the distro and writes `proofs/<commit>/`:
+
+| Log | What it shows |
+|---|---|
+| `disk-home-accepted`, `disk-windows-drive-refused`, `settings-may-start` | The distro's own disk is accepted, and a Vault under `/mnt/c` is refused by name |
+| `creation-time` | `statx` gives a creation time on the distro's disk, and a save by replacing gets a new one (why Aura keeps its own record) |
+| `device-number` | The disk's device number, to compare across a restart of WSL |
+| `machine` | The machine is named as its package files name it (`x86_64` on most PCs) |
+| `secrets-refused-without-a-store`, `secrets-scratch-store-says-so` | No store named means no start; the scratch store says that it is one |
+| `removed-files` | A removed file goes beside the Vault by a rename that refuses to replace |
+| `suite` | The whole non-live suite, in the distro |
+
+A proof counts once you have looked at its log on the `windows` branch. None of them is a ticket's check.
+
+## 5. The proofs that need Windows itself
+
+Each is one line in `docs/security-platforms.toml` under `[prove_on_the_pc]`. The session on the PC writes down what it did and what it saw in `proofs/<commit>/by-hand.md`.
+
+1. **The device number across a restart.** Run the script, then in PowerShell `wsl --shutdown`, open Ubuntu again, and run `stat -c %d ~`. Is it the number in `device-number.log`? (If it changes, Aura keeps it out of the record's key, as it does now.)
+2. **The loopback port.** In Ubuntu: `AURA_SERVER_TOKEN=$(head -c 32 /dev/urandom | base64) scripts/pc-server-scratch.sh`. The script sets the four scratch folders and the memory store, and the server prints `AURA_READY port=N` and keeps running. From PowerShell, `curl.exe -i http://127.0.0.1:N/v1/status` must get an answer at once (a refusal, since no token is sent). From another device on your network, `http://<the PC's address>:N/` must not answer at all. Stop the server with Ctrl-C.
+3. **The token on standard input with interop off.** Put `[interop]` `enabled=false` and `appendWindowsPath=false`, and `[automount]` `enabled=false`, in `/etc/wsl.conf`, then `wsl --shutdown`. The app will hand the server its token on standard input and keep that pipe open, and the server stops when the pipe closes. To do the same from PowerShell: `& { "a-test-token-of-at-least-thirty-two-characters"; Start-Sleep 600 } | wsl -d Ubuntu-24.04 -- bash -lc "~/Aura/scripts/pc-server-scratch.sh"`. It must print `AURA_READY port=N` and stay up for the ten minutes the pipe is held. (With automount off there is no `/mnt/c`: that is the point.)
+4. **The server's lifetime.** While step 3's server is up, check from a second PowerShell window that it runs: `wsl -d Ubuntu-24.04 -- pgrep -f aura-server` prints a number. Close the first window. Within a few seconds the same command must print nothing: the server stopped with the pipe, and no copy is left holding the port.
+5. **An edit from Windows.** With automount on again, open `\\wsl$\Ubuntu-24.04\home\<you>\aura-scratch` in Explorer, edit a note in the scratch Vault with Notepad, and run `uv run --locked pytest -q tests/test_first_seen.py tests/test_letter_case.py`.
+6. **The hardened containers.** Later, with Docker Engine rootless or under gVisor in a distro of its own: the sandbox's own tests. Until that passes, web reading and `run_python` stay off in the Windows release.
+
+## 6. What comes back to the Mac
+
+The `windows` branch with `proofs/<commit>/`, and anything that failed, in words. Nothing is merged into main from the PC: changes to Aura itself are made on the Mac, where the full gate runs, and reach the PC by merging main into `windows`.

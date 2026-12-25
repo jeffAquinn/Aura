@@ -68,3 +68,24 @@ The counts by cause are from the error line of each failure and overlap a little
 - T4 (the first-seen time) and T7 (package provenance by architecture) change code the baseline passes on: both are needed for what the server must do on Linux, not for a failing test.
 - T5 (a Vault on the wrong disk is refused) and T6 (the secrets backend is pinned) add refusals that don't exist yet.
 - T8 gives each security inventory entry its proof on each platform, and T9 ends with the full suite passing on Linux here and on Ubuntu in CI, with every macOS-only test named and its reason given.
+
+## After phase W0 (2026-12-25)
+
+The same run, at the end of the phase: `scripts/verify-linux.sh tests`, Linux on ARM in a container on this Mac, no network.
+
+- **6,801 passed, none failed, 58 skipped**, 65 deselected (`live`), in 9 minutes. The Mac gate at 2cfa109, just before this ticket: 6,853 passed and 3 skipped.
+- Every skip has its reason, and `-rs` prints it. A test that can only pass on some machines is named in one table, `MACHINE_TESTS` in `tests/conftest.py`, with the condition it needs; an entry that matches no test fails the run.
+
+| Skipped | Why |
+|---|---|
+| 16 | The Mac's ship gate: zsh scripts and git hooks that run where the work is shipped from (`tests/test_push_gate.py`; these hung the first run) |
+| 13 | The Mac's creation time: the half of decision 6 that rests on a creation time the disk carries over a save. Linux's half is `tests/test_first_seen.py` |
+| 14 | The Mac's neural voices (MLX) |
+| 8 | A disk that ignores letter case: the test reaches a file by another spelling of its name. Linux's side is `tests/test_letter_case.py` |
+| 2 | macOS file flags |
+| 2 | A git checkout: the test reads this repository's history, which a copy of the working tree doesn't have |
+| 3 | Something this machine doesn't have: Ollama installed, a Codex sign-in, Aura installed from its folder |
+
+What changed between the two runs, by ticket: T2 (folders), T3 (the calls only macOS had), T4 (a hold's line from Aura's own record), T5 (a Vault on the wrong disk refused), T6 (the secrets store pinned), T7 (packages for this machine's architecture), T8 (`docs/security-platforms.toml`), T10 (removed files beside the Vault), and T9: the test image has a `docker` command that answers as Docker does when it isn't running, the Neo tests no longer depend on Docker being up, the run has a time limit, and CI runs it on every push (`.github/workflows/linux-suite.yml`, on x86-64).
+
+Two controls still block a Windows release, and both need the app: placing or releasing a hold, and keeping real keys. What can only be shown on the PC is in `docs/windows-pc-setup.md`.

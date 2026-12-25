@@ -1,0 +1,27 @@
+name: Linux suite
+
+# Aura's server also runs on Linux (inside WSL2 on Windows: docs/windows-w0-baseline.md). This runs
+# the whole non-live suite there, in the same container scripts/verify-linux.sh builds on the Mac:
+# Python 3.12, the locked dependencies, no network. A hosted runner is an x86-64 machine, so it also
+# covers the architecture the Mac's own run doesn't.
+
+on:
+  push:
+    branches: [main, windows]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-suite:
+    name: Non-live suite on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install zsh
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+      - name: Run the suite in its Linux container
+        run: scripts/verify-linux.sh

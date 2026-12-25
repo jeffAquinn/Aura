@@ -353,3 +353,114 @@ def editing_turns(monkeypatch):
     from aura.hol_agent import HolAgent
 
     monkeypatch.setattr(HolAgent, "_plan_only", staticmethod(lambda session: (False, "")))
+
+
+# ---------------------------------------------------------------------------------------------------
+# Tests that can only pass on some machines, each by name and with its reason (the Windows design,
+# phase W0, T9: the suite runs on Linux too, and nothing is skipped silently). A test named here is
+# skipped where its condition doesn't hold, and the reason is printed with the skip. An entry that
+# matches no test fails the run, so the table can't go stale.
+
+def _disk_ignores_case() -> bool:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "probe").write_text("")
+        return (Path(folder) / "PROBE").exists()
+
+
+def _installed_from_its_folder() -> bool:
+    import importlib.metadata
+
+    return any((dist.metadata["Name"] or "").lower() == "aura" and dist.read_text("direct_url.json")
+               for dist in importlib.metadata.distributions())
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ONLY_WHERE = {
+    "the Mac's creation time": (
+        lambda: __import__("aura.holds").holds.CARRIES_BIRTH,
+        ("proves the half of decision 6 that rests on the creation time the Mac's disk carries over a save. Off the Mac a "
+        "hold's line is drawn from Aura's own record, and a file Aura didn't make starts at 0: tests/test_first_seen.py")),
+    "a disk that ignores letter case": (
+        _disk_ignores_case,
+        ("reaches a file by another spelling of its name, which is the same file only on a disk that ignores letter case "
+        "(the Mac's). On Linux another spelling is another path and reaches nothing: tests/test_letter_case.py")),
+    "the Mac's ship gate": (
+        lambda: sys.platform == "darwin",
+        ("tests the ship gate (scripts/ship-from-clone.sh, verify-stamp.sh, pre-push.sh): zsh scripts and git hooks that "
+        "run on the Mac the work is shipped from")),
+    "a git checkout": (
+        lambda: (ROOT / ".git").exists(),
+        "reads this repository's own history, which a copy of the working tree doesn't have"),
+    "Ollama installed": (
+        lambda: bool(shutil.which("ollama")) or any(Path(p).is_file() for p in ("/opt/homebrew/bin/ollama", "/usr/local/bin/ollama")),
+        "assumes Ollama is installed on this machine: the answer it compares has no 'not installed' note"),
+    "a Codex sign-in": (
+        lambda: (Path.home() / ".codex" / "auth.json").is_file(),
+        "mounts this machine's own Codex sign-in file into the stand-in container"),
+    "installed from its folder": (
+        _installed_from_its_folder,
+        "looks for Aura among the packages installed from a folder; here it runs straight from its source"),
+    "the Mac's voices": (
+        lambda: platform_paths.MAC,
+        "lists the neural voices, which run on MLX and are available on the Mac only (speech.available)"),
+}
+MACHINE_TESTS = {
+    "tests/test_hol.py::test_a_restored_savepoint_keeps_each_files_creation_time_and_gets_a_new_modification_time": "the Mac's creation time",
+    "tests/test_holds.py::test_a_fresh_copy_carries_the_creation_time_and_arrives_now": "the Mac's creation time",
+    "tests/test_lineage.py::test_uncertain_records_withhold_files_modified_since_the_held_content_could_first_be_read": "the Mac's creation time",
+    "tests/test_lineage.py::test_a_hold_from_before_the_time_was_stored_withholds_every_file_while_uncertain": "the Mac's creation time",
+    "tests/test_lineage.py::test_writing_a_new_file_and_an_old_one_still_works_while_records_are_uncertain": "the Mac's creation time",
+    "tests/test_lineage.py::test_auras_own_overwrite_keeps_the_files_first_creation_time_for_the_line": "the Mac's creation time",
+    "tests/test_lineage.py::test_flagging_an_unchanged_file_again_stores_its_time_on_the_old_hold": "the Mac's creation time",
+    "tests/test_lineage.py::test_a_copy_staged_for_a_sandbox_is_judged_by_the_copy_in_hand": "the Mac's creation time",
+    "tests/test_lineage.py::test_a_replaced_file_never_ends_up_looking_older_than_it_is": "the Mac's creation time",
+    "tests/test_lineage_chats.py::test_a_chat_rewritten_every_turn_keeps_its_first_creation_time_for_the_line": "the Mac's creation time",
+    "tests/test_moments.py::test_a_rewritten_moments_file_keeps_its_creation_time": "the Mac's creation time",
+    "tests/test_vault_map.py::test_a_refreshed_map_keeps_its_creation_time": "the Mac's creation time",
+    "tests/test_chats.py::test_a_saved_chat_read_as_a_vault_file_brings_its_private_mark[*read_file]": "a disk that ignores letter case",
+    "tests/test_sandbox_inputs.py::test_a_folder_left_out_of_neos_copies_cant_be_named_either[aura_source/src/a.py]": "a disk that ignores letter case",
+    "tests/test_sandbox_inputs.py::test_f1_another_letter_case_or_unicode_form_gets_past_no_check": "a disk that ignores letter case",
+    "tests/test_skill_provenance.py::test_two_names_that_differ_by_case_in_the_shipped_commit_fail": "a disk that ignores letter case",
+    "tests/test_vault_tasks.py::test_a_developers_copy_never_holds_the_skill_folders": "a disk that ignores letter case",
+    "tests/test_push_gate.py::*": "the Mac's ship gate",
+    "tests/test_spec_packets.py::test_a_packet_cut_mid_character_is_written_again": "a git checkout",
+    "tests/test_containment_demo.py::test_the_demonstration_passes_and_saves_its_evidence": "a git checkout",
+    "tests/test_models_tool.py::test_the_models_window_and_list_models_share_one_local_state": "Ollama installed",
+    "tests/test_neo_consult.py::test_the_tool_is_mounted_for_both_engines_and_answers_come_from_a_folder_neo_can_only_read": "a Codex sign-in",
+    "tests/test_own_packages.py::test_what_is_checked_is_what_this_python_has_installed": "installed from its folder",
+    "tests/test_voice.py::test_aura_s_own_neural_voices_are_listed_even_without_the_app": "the Mac's voices",
+    "tests/test_voice.py::test_settings_voice_and_persona_endpoints": "the Mac's voices",
+}
+
+
+def _named(entry: str, nodeid: str) -> bool:
+    """Whether a table entry names this test: exactly, every test of a file ("file::*"), or the
+    variants of one whose parameters end a certain way ("test[*ending]")."""
+    if entry.endswith("::*"):
+        return nodeid.startswith(entry[:-1])
+    if "[*" in entry:
+        name, _, ending = entry.partition("[*")
+        return nodeid.startswith(name + "[") and nodeid.endswith(ending)
+    return nodeid == entry or nodeid.startswith(entry + "[")
+
+
+def pytest_collection_modifyitems(config, items):
+    holds = {where: bool(check()) for where, (check, _) in ONLY_WHERE.items()}
+    collected = {item.nodeid.partition("::")[0] for item in items}
+    # A run that was asked for part of a file (by name, by keyword, the last failures) doesn't hold every test.
+    narrowed = (any("::" in str(arg) for arg in config.args) or config.getoption("keyword") or config.getoption("markexpr") == "live"
+                or config.getoption("lf", False) or config.getoption("failedfirst", False))
+    stale = []
+    for entry, where in MACHINE_TESTS.items():
+        matched = [item for item in items if _named(entry, item.nodeid)]
+        file = entry.partition("::")[0]
+        # Stale: its file was renamed or removed (its tests would run unnamed), or the file ran whole without it.
+        if not (ROOT / file).is_file() or (not matched and file in collected and not narrowed):
+            stale.append(entry)
+        if not holds[where]:
+            for item in matched:
+                item.add_marker(pytest.mark.skip(reason=f"needs {where}: {ONLY_WHERE[where][1]}"))
+    if stale:
+        raise pytest.UsageError(f"tests/conftest.py MACHINE_TESTS names tests that don't exist: {stale}")

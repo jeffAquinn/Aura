@@ -821,6 +821,8 @@ the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
 | `src/aura/server.py` | Local HTTP + SSE server for the app (auth, streaming, Smart-Warm) |
 | `app/` | SwiftUI menu bar app: `AuraKit` (client, SSE, state, speech) + `AuraUI` (chat, settings, Workshop, HOL Terminal) + `Aura` (app shell) + `aura-smoke` |
 | `scripts/verify.sh`, `scripts/ship-from-clone.sh` | The full check before every commit, and shipping from a clean clone |
+| `scripts/verify-linux.sh` | The same suite on Linux, in a container with no network. CI runs it too (`.github/workflows/linux-suite.yml`) |
+| `scripts/pc-proofs.sh`, `scripts/pc-server-scratch.sh`, `docs/windows-pc-setup.md` | The Windows work on the PC: setting up WSL2, and the proofs that can only be made there |
 | `scripts/check-containment.py` | Security containment, demonstrated end to end on a synthetic Vault (`docs/security-containment-plan.md`, T7). `--out` saves the evidence |
 | `docs/` | Design notes; the sprint designs were approved by the architect of the time |
 
@@ -849,8 +851,11 @@ Done:
 - [x] Sprint 7: Permissions, your own Off / Ask / Allowed for each of Aura's capabilities (it can only tighten)
 - [x] Sprint 7: custom servers, remote MCP servers added by address through the Governor's audit (every call asks)
 
+- [x] Windows, phase W0: the server runs on Linux, which is what WSL2 is. The whole suite passes there, and the controls that differ by platform each name their proof (`docs/security-platforms.toml`)
+
 Next:
 
+- [ ] Aura on Windows: the server inside WSL2 and a native app. Phase W0 is done; the contract between server and app (W1) and the app itself (W2) are next. Two controls block a release until the app exists: placing a hold, and keeping real keys ([docs/windows-pc-setup.md](docs/windows-pc-setup.md))
 - [ ] The first supervised paid job, chosen and approved by you
 - [ ] The Onion: show the top five jobs for an interest that pass Aura's checks, ranked by pay and growth
 - [ ] Aura Synthesis, a public library of methods: on hold at Phase 0 ([docs/aura-synthesis-roadmap.md](docs/aura-synthesis-roadmap.md))

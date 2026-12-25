@@ -176,6 +176,7 @@ def test_session_belief_endpoint_takes_only_the_four_levels(settings, monkeypatc
         "session": name, "working_directory": str(project), "model": model, "effort": effort,
         "prompt": "Run.", "output": []})
     monkeypatch.setattr(ClaudeCode, "problem", lambda self, secrets: None)
+    monkeypatch.setattr("aura.developer.container.DevContainer.problem", lambda self: None)  # and Docker up, whatever this machine has
     aura, _ = make_aura(settings)
     client = TestClient(create_app(aura, token, None), base_url="http://127.0.0.1")
     overview = client.get("/v1/hol", headers=auth).json()
@@ -465,6 +466,7 @@ def _launch_client(settings, monkeypatch):
         "session": name, "working_directory": str(project), "model": model, "effort": effort,
         "prompt": "Run.", "output": []})
     monkeypatch.setattr(ClaudeCode, "problem", lambda self, secrets: None)
+    monkeypatch.setattr("aura.developer.container.DevContainer.problem", lambda self: None)  # and Docker up, whatever this machine has
     aura, _ = make_aura(settings)
     return TestClient(create_app(aura, token, None), base_url="http://127.0.0.1"), {"Authorization": f"Bearer {token}"}
 

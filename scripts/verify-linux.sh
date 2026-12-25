@@ -14,7 +14,13 @@
 #   ones, without the vendored Whisper sources) is copied in through a pipe: nothing on this Mac is
 #   mounted, so no test can write here.
 # - It runs only tests/, as pytest is configured: skill code is never run.
-# Tests that need Docker are skipped inside the container, as they are on any machine without it.
+# - The whole run has a time limit (50 minutes; AURA_LINUX_SUITE_SECONDS), so a test that hangs ends
+#   the run with an error where it used to hold it for ever. The suite takes about ten.
+# - A test that can only pass on some machines is named, with its reason, in tests/conftest.py
+#   (MACHINE_TESTS) and is skipped here by name. `-rs` prints each skip with its reason.
+# The image has a `docker` command that answers as Docker does when it is installed and not running:
+# the suite fakes Docker's answers itself and only needs to find the command, and a test that needs
+# the real thing sees that it isn't up and skips, as on a Mac with Docker Desktop closed.
 set -eu
 set -o pipefail
 repo="${0:A:h:h}"
@@ -38,7 +44,7 @@ if [[ -z "$docker" ]] || ! "$docker" info >/dev/null 2>&1; then
   exit 2
 fi
 
-recipe=2  # raise it when the Dockerfile below changes
+recipe=3  # raise it when the Dockerfile below changes
 key="$({ cat "$repo/pyproject.toml" "$repo/uv.lock"; echo "$base $uv_version $recipe"; } | shasum -a 256 | cut -c1-16)"
 image="aura-linux-suite:$key"
 if ! "$docker" image inspect "$image" >/dev/null 2>&1; then
@@ -47,7 +53,9 @@ if ! "$docker" image inspect "$image" >/dev/null 2>&1; then
   cat > "$context/Dockerfile" <<DOCKERFILE
 FROM $base
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git procps >/dev/null && rm -rf /var/lib/apt/lists/* \\
-    && pip install --no-cache-dir -q uv==$uv_version && useradd -m -u 1000 aura
+    && pip install --no-cache-dir -q uv==$uv_version && useradd -m -u 1000 aura \\
+    && printf '%s\\n' '#!/bin/sh' 'echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2' 'exit 1' > /usr/local/bin/docker \\
+    && chmod 755 /usr/local/bin/docker
 USER aura
 WORKDIR /deps
 COPY --chown=aura pyproject.toml uv.lock /deps/
@@ -65,9 +73,9 @@ while IFS= read -r -d '' file; do
   if [[ "$file" != app/Vendor/* && ( -e "$file" || -L "$file" ) ]]; then files+=("$file"); fi
 done < <(git ls-files -co --exclude-standard -z)
 print -rN -- "${files[@]}" | tar --null -T - -cf - \
-  | "$docker" run --rm -i --init --network none --name "$name" "$image" sh -c '
+  | "$docker" run --rm -i --init --network none --name "$name" -e AURA_LINUX_SUITE_SECONDS="${AURA_LINUX_SUITE_SECONDS:-3000}" "$image" sh -c '
       mkdir -p /tmp/Aura && tar -xf - -C /tmp/Aura && cd /tmp/Aura \
-      && PYTHONPATH=/tmp/Aura/src /deps/.venv/bin/python -m pytest -q -m "not live" "$@" \
+      && PYTHONPATH=/tmp/Aura/src timeout -k 30 "$AURA_LINUX_SUITE_SECONDS" /deps/.venv/bin/python -m pytest -q -m "not live" "$@" \
         --basetemp /tmp/aura-pytest-linux -p no:cacheprovider' sh "$@" &
 # Waited for, so that a signal sent to this script alone is acted on at once (zsh holds a trap back
 # while a command runs in the foreground).
