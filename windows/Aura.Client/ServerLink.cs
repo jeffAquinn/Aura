@@ -23,6 +23,8 @@ public enum LinkFault
     TimedOut,
     /// <summary>The answer was longer than an answer may be, or was not text.</summary>
     Unreadable,
+    /// <summary>The link was disposed of: the app is going away, and what it had open was given up.</summary>
+    Closed,
 }
 
 /// <summary>A request that got no answer. Its message is one of the link's own sentences: never the
@@ -75,6 +77,7 @@ public sealed class ServerLink : IDisposable
 
     private static readonly UTF8Encoding Text = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private readonly HttpMessageInvoker http;
+    private readonly CancellationTokenSource gone = new();  // cancelled when the link is disposed of: nothing it started outlives it
     private readonly int port;
     private readonly TimeSpan answerLimit;
     private readonly TimeSpan silence;
@@ -134,13 +137,18 @@ public sealed class ServerLink : IDisposable
             // Read as an answer, a turn's stream would be closed at the time limit, which the server takes for a Stop.
             throw new LinkException(LinkFault.Refused, "A chat message or an answer to a card starts a turn: it is run, not sent.");
         }
+        StillOpen();
         using var message = Message(request);
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel, gone.Token);
         limit.CancelAfter(answerLimit);
         try
         {
             using var response = await http.SendAsync(message, limit.Token);
             return new Answer((int)response.StatusCode, await Read(response, limit.Token));
+        }
+        catch (Exception fault) when (Left(fault))
+        {
+            throw Closed();
         }
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
         {
@@ -162,21 +170,30 @@ public sealed class ServerLink : IDisposable
     /// goes away for a Stop and drops the turn's card. So there is nothing here to cancel a turn
     /// with. A Stop is its own request (<see cref="Requests.Stop"/>), sent while this goes on
     /// reading; and if <paramref name="each"/> throws, the reading goes on to the end and the error
-    /// is thrown then.</summary>
+    /// is thrown then. The one early end is the link itself being disposed of, when the app goes
+    /// away: the stream is closed then, the server takes that for a Stop, and the result says the
+    /// stream was not whole. Disposing of the network alone would leave the stream open and being
+    /// read (found by the test against a real server, 2026-12-26).</summary>
     public async Task<TurnResult> Run(Request request, Action<TurnEvent> each)
     {
         if (request is not { Method: "POST", Path: "/v1/chat" or "/v1/approvals" })
         {
             throw new LinkException(LinkFault.Refused, "Only a chat message or an answer to a card starts a turn.");
         }
+        StillOpen();
         using var message = Message(request);
-        using var quiet = new CancellationTokenSource(silence);
+        using var quiet = CancellationTokenSource.CreateLinkedTokenSource(gone.Token);
+        quiet.CancelAfter(silence);
         var reader = new TurnReader();
         Exception? thrown = null;
         HttpResponseMessage response;
         try
         {
             response = await http.SendAsync(message, quiet.Token);
+        }
+        catch (Exception fault) when (Left(fault))
+        {
+            throw Closed();
         }
         catch (OperationCanceledException)
         {
@@ -190,10 +207,15 @@ public sealed class ServerLink : IDisposable
         using var answered = response;
         if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentType?.MediaType != "text/event-stream")
         {
-            using var limit = new CancellationTokenSource(answerLimit);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(gone.Token);
+            limit.CancelAfter(answerLimit);
             try
             {
                 return new TurnResult(new Answer((int)response.StatusCode, await Read(response, limit.Token)), null);
+            }
+            catch (Exception fault) when (Left(fault))
+            {
+                throw Closed();
             }
             catch (OperationCanceledException)
             {
@@ -239,7 +261,7 @@ public sealed class ServerLink : IDisposable
                 }
             }
         }
-        catch (Exception fault) when (fault is OperationCanceledException or HttpRequestException or IOException or SocketException)
+        catch (Exception fault) when (fault is OperationCanceledException or HttpRequestException or IOException or SocketException or ObjectDisposedException)
         {
             // Broken, silent or unreadable: the end says the stream was not whole, and that is the answer.
         }
@@ -325,5 +347,26 @@ public sealed class ServerLink : IDisposable
         }
     }
 
-    public void Dispose() => http.Dispose();
+    /// <summary>A link that was disposed of sends nothing more, and says so in its own way: a store
+    /// that asks one last question as the app closes gets a <see cref="LinkException"/>, as for any
+    /// request that got no answer, and not an error of .NET's (code review, 2026-12-26).</summary>
+    private void StillOpen()
+    {
+        if (gone.IsCancellationRequested)
+        {
+            throw Closed();
+        }
+    }
+
+    private bool Left(Exception fault) => fault is ObjectDisposedException || (fault is OperationCanceledException && gone.IsCancellationRequested);
+
+    private static LinkException Closed() => new(LinkFault.Closed, "The app is closing, so the request was given up.");
+
+    /// <summary>The app is going away: every request this link has open ends now, a turn's stream
+    /// included, and nothing more can be sent.</summary>
+    public void Dispose()
+    {
+        gone.Cancel();
+        http.Dispose();
+    }
 }

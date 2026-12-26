@@ -550,6 +550,43 @@ public sealed class LinkTests
         Assert.IsTrue(slow.End is { Whole: true });
     }
 
+    /// <summary>The app goes away in the middle of a turn. The link's stream is closed, so the server
+    /// can take it for a Stop, and whoever was reading gets an end that is not whole.</summary>
+    [TestMethod]
+    public async Task ALinkThatIsDisposedOfEndsTheTurnItWasReading()
+    {
+        var turn = StreamTests.Bytes(Contract.Named("chat-turn"));
+        var cut = turn[..(turn.Length / 2)];
+        Pieces? body = null;
+        var network = Streams(() => body = new Pieces([cut], Pieces.Then.Hangs));
+        var link = Over(network, silenceMs: 60_000);
+        var got = 0;
+        var reading = link.Run(Asks.Chat("Hi"), _ => Interlocked.Increment(ref got));
+        for (var tries = 0; tries < 500 && Volatile.Read(ref got) == 0; tries++)
+        {
+            await Task.Delay(10);
+        }
+        Assert.IsTrue(got > 0 && !reading.IsCompleted, "the turn is being read");
+        link.Dispose();
+        var result = await reading.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.IsTrue(result is { Refused: null, End.Whole: false } && body!.Closed, "the stream was closed, and the end says it was not whole");
+        // And an ordinary request that was waiting ends too, as one that got no answer.
+        using var silent = new Network(async (_, cancel) =>
+        {
+            await Task.Delay(Timeout.Infinite, cancel);
+            throw new InvalidOperationException();
+        });
+        var waiting = Over(silent, answerMs: 60_000);
+        var asked = waiting.Send(Asks.Get("/v1/status"));
+        await Task.Delay(50);
+        waiting.Dispose();
+        Assert.AreEqual(LinkFault.Closed, Refusal(() => asked.WaitAsync(TimeSpan.FromSeconds(10))).Fault);
+        // And nothing more is sent through either: the answer is the link's own, not an error of .NET's.
+        Assert.AreEqual(LinkFault.Closed, Refusal(() => waiting.Send(Asks.Get("/v1/status"))).Fault);
+        Assert.AreEqual(LinkFault.Closed, Refusal(() => link.Run(Asks.Chat("Hi"), _ => { })).Fault);
+        Assert.IsTrue(silent.Seen.Count == 1 && network.Seen.Count == 1);
+    }
+
     [TestMethod]
     public async Task ARefusedMessageComesBackAsTheServersAnswerWithNoStream()
     {

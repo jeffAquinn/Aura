@@ -12,9 +12,12 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = ROOT / "windows"
 SCRIPT = (ROOT / "scripts" / "verify-windows-core.sh").read_text()
+UV = "0.13.8"  # the uv the real-server job installs: the Linux suite's (scripts/verify-linux.sh)
 WORKFLOW = (ROOT / ".github" / "workflows" / "windows-core.yml").read_text()
 
 SDK = "10.0.405"
@@ -54,7 +57,8 @@ NEVER = ("restoresources", "restoreadditionalprojectsources", "packagedownload",
 # the same commit (the re-check of 2026-12-25).
 HELD = {
     "scripts/verify-windows-core.sh": "fc4687dcb315f38c5ec68aada411569adac3289b374e0c50c627c25ea1063974",
-    ".github/workflows/windows-core.yml": "65b1dc25a608447f8dd3a3aa3ba43a74adfd0276158abf9291a0b943fa20e65e",
+    "scripts/verify-windows-real-server.sh": "b2ea6a58ed3abafd6e1daee506f8390bd261e6ee2fdbf166cef6e2d9678c1a99",
+    ".github/workflows/windows-core.yml": "71987e9c926d8bd43891b0b18c251d010003697a2ad8aa1a3650a820859d2b8c",
     "windows/.gitignore": "6c5082c7e6de3e350189c67a1aacf757485ecc26e0a3cf96683528565f3e5f12",
     "windows/Aura.slnx": "f4a69490b7091e91de2cf7cbf53e8c2e27a99b9409bbcd116eb77e8f6ed1ac69",
     "windows/Directory.Build.props": "76d998b55e67a69b780d44032b2a64eb7d33c886f1564f516de4c8947547e80a",
@@ -156,14 +160,63 @@ def test_the_check_is_held_to_its_recorded_form():
 
 
 def test_github_runs_the_same_tests_on_windows_and_on_linux():
-    assert re.findall(r"^\s*(?:- )?uses: (.+)$", WORKFLOW, re.MULTILINE) == ["actions/checkout@v4", "actions/setup-dotnet@v4"]
+    # Two jobs: the tests on Windows and on Linux, and the client's link against the real server on Linux.
+    assert re.findall(r"^\s*(?:- )?uses: (.+)$", WORKFLOW, re.MULTILINE) == ["actions/checkout@v4", "actions/setup-dotnet@v4"] * 2
     assert re.findall(r"^\s*run: (.+)$", WORKFLOW, re.MULTILINE) == [
         'for project in */*.csproj; do test -f "$(dirname "$project")/packages.lock.json" || { echo "$project has no packages.lock.json"; exit 1; }; done',
         "dotnet restore Aura.Core.Tests --locked-mode",
         "dotnet run --project Aura.Core.Tests --no-restore -c Release",
+        f"pipx install uv=={UV}",
+        "dotnet restore Aura.Core.Tests --locked-mode",
+        "../scripts/verify-windows-real-server.sh",
     ]
-    for held in ("os: [windows-latest, ubuntu-latest]", "branches: [main, windows]", "global-json-file: windows/global.json",
+    assert WORKFLOW.count("global-json-file: windows/global.json") == 2  # each job takes the one SDK windows/global.json names
+    for held in ("os: [windows-latest, ubuntu-latest]", "branches: [main, windows]",
                  "defaults:\n  run:\n    shell: bash\n    working-directory: windows\n", "permissions:\n  contents: read\n",
                  'env:\n  DOTNET_CLI_TELEMETRY_OPTOUT: "1"\n  TESTINGPLATFORM_TELEMETRY_OPTOUT: "1"\n  DOTNET_NOLOGO: "1"\n'):  # fmt: skip
         assert WORKFLOW.count(held) == 1, held
-    assert WORKFLOW.count("permissions:") == 1 and WORKFLOW.count("run:") == 4 and "continue-on-error" not in WORKFLOW
+    assert WORKFLOW.count("permissions:") == 1 and WORKFLOW.count("run:") == 7 and "continue-on-error" not in WORKFLOW
+    assert re.findall(r"^  ([\w-]+):\n    name: ", WORKFLOW, re.MULTILINE) == ["windows-core", "real-server"]
+
+
+def test_the_scripted_server_never_opens_this_machines_own_store_of_keys(monkeypatch):
+    """On the Mac the server takes its store from the Keychain library whatever AURA_SECRETS_BACKEND says.
+    So the scripted server gives the library itself a stand-in before it builds anything."""
+    import httpx
+    import keyring
+    import scripted_server
+
+    import aura.secrets
+
+    real = object()  # what the library would hand out with nothing in its way
+    monkeypatch.setattr(keyring, "get_keyring", lambda: real)
+    monkeypatch.setattr(aura.secrets, "_scratch_store", lambda: real)
+    monkeypatch.setenv("AURA_SECRETS_BACKEND", "keychain")
+    for name in ("get", "post", "request", "stream"):
+        monkeypatch.setattr(httpx, name, getattr(httpx, name))  # put back after the test
+    assert aura.secrets.default_backend(mac=True) is real
+    scripted_server.isolate()
+    for mac in (True, False):
+        assert type(aura.secrets.default_backend(mac=mac)).__name__ == "MemoryKeyring", mac
+    assert type(aura.secrets.Secrets(audit_record=lambda *a, **k: None).backend).__name__ == "MemoryKeyring"
+    with pytest.raises(httpx.ConnectError):
+        httpx.get("http://127.0.0.1:9/")
+
+
+def test_the_link_is_run_against_a_scripted_server_that_holds_no_key_and_reaches_nothing():
+    # uv on GitHub is the version the Linux suite's image installs, named once there.
+    assert re.findall(r'^uv_version="([0-9.]+)"$', (ROOT / "scripts" / "verify-linux.sh").read_text(), re.MULTILINE) == [UV]
+    driver = (ROOT / "scripts" / "verify-windows-real-server.sh").read_text()
+    code = "\n".join(line for line in driver.splitlines() if not line.lstrip().startswith("#"))
+    # It starts the scripted server and the one test, and nothing else: no download, no container, no other host.
+    assert re.findall(r"\b(?:uv|dotnet) (?:run|sync|pip|tool|add|restore|build|test)\b[^|>\n]*", code) == [
+        "uv sync --locked",
+        'uv run --locked python tests/scripted_server.py "$data" ',
+        'dotnet run --project Aura.Core.Tests --no-restore -c Release -- --filter "FullyQualifiedName~RealServerTests"']
+    assert "AURA_REAL_SERVER_REQUIRED=1 " in code  # so the test fails, and is not passed over, if it can't find the server
+    assert not re.findall(r"\b(?:curl|wget|docker|ssh|nc|pip|pipx|sudo|git)\b", code)
+    assert "echo \"$token\"" not in code and code.count("$token") == 2  # given to the server and to the test, and never printed
+    server = (ROOT / "tests" / "scripted_server.py").read_text()
+    assert 'sock.bind(("127.0.0.1", 0))' in server and server.count("    isolate()\n    told = Told()\n") == 1
+    assert server.index("    isolate()\n") < server.index("make_aura(offline_settings(folder)")  # before any store is made
+    assert "offline_settings(folder)" in server and "create_app(served, token, told)" in server

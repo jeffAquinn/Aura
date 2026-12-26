@@ -48,3 +48,26 @@ jobs:
         run: dotnet restore Aura.Core.Tests --locked-mode
       - name: Run the library's tests
         run: dotnet run --project Aura.Core.Tests --no-restore -c Release
+
+  # The client's link against Aura's own server, over real sockets (scripts/verify-windows-real-server.sh).
+  # The tests above answer the link from recorded examples. This one starts the server with the Python
+  # tests' scripted model (no key, no cloud model) and shows what a stand-in can't: the server's
+  # keep-alive reaching a client, and a stream closed early stopping the turn. uv is the version the
+  # Linux suite's image installs.
+  real-server:
+    name: The client's link against the real server
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: windows/global.json
+      - name: Install uv
+        run: pipx install uv==0.13.8
+      - name: Restore the locked packages
+        run: dotnet restore Aura.Core.Tests --locked-mode
+      - name: Run the link against a scripted server
+        run: ../scripts/verify-windows-real-server.sh
