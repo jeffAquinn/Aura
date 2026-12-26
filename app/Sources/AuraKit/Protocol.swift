@@ -776,6 +776,54 @@ public struct AgentGovernanceHealth: Codable, Sendable, Equatable {
 public protocol LineParser: Sendable {
     associatedtype Output: Sendable
     mutating func feed(_ line: String) -> Output?
+    /// A line that couldn't be read at all (`StreamLines`): what, if anything, is handed on in its place.
+    mutating func unreadable() -> Output?
+    /// Whether something of the stream so far couldn't be read, so that it is not whole.
+    var broken: Bool { get }
+}
+
+/// Cuts a stream into lines at the line feed byte and nowhere else, as the Windows library does
+/// (`StreamLines` in windows/Aura.Core). Apple's line reader also ends a line at U+0085, U+2028 and
+/// U+2029, which a reply's text can hold: read with it, a reply could be cut in two and its words
+/// taken for lines of the stream (the reviews of 2026-12-26). The server writes those three escaped;
+/// this holds whoever writes the stream.
+public struct StreamLines: Sendable {
+    /// The longest line taken, in bytes, unless another limit is given: the Windows library's number.
+    /// The longest lines the server writes are cards that carry a file's content.
+    public static let longest = 16 * 1024 * 1024
+
+    public enum Line: Sendable, Equatable {
+        case text(String)
+        /// Its bytes are not text (nothing is put in their place), or it is longer than a line may be
+        /// (nothing of it is kept, so a stream with no line feed can't fill the app's memory).
+        case unreadable
+    }
+
+    private let limit: Int
+    private var line: [UInt8] = []
+    private var over = false
+
+    public init(longest: Int = StreamLines.longest) { limit = max(1, longest) }
+
+    /// Takes the next byte. Returns the line it ends, without its line feed, or nil while the line goes on.
+    public mutating func take(_ byte: UInt8) -> Line? {
+        if byte == 0x0A {
+            defer { line.removeAll(keepingCapacity: line.count <= 65_536); over = false }
+            if over { return .unreadable }
+            return String(validating: line, as: UTF8.self).map(Line.text) ?? .unreadable
+        }
+        if over { return nil }
+        if line.count < limit {
+            line.append(byte)
+        } else {
+            over = true  // too long: what there is of it is let go, and the rest is passed over to its end
+            line.removeAll()
+        }
+        return nil
+    }
+
+    /// Whether the stream stopped inside a line.
+    public var unfinished: Bool { over || !line.isEmpty }
 }
 
 public struct SSEParser: LineParser {
@@ -784,8 +832,17 @@ public struct SSEParser: LineParser {
     public private(set) var turnID: String?
     /// The id binding the last approval card to this turn, its tools and their arguments.
     public private(set) var approvalID: String?
+    /// A line couldn't be read, or an event this app knows had data it couldn't read. Such a line used
+    /// to be passed over in silence, and the next one taken as if nothing had been lost.
+    public private(set) var broken = false
 
     public init() {}
+
+    public mutating func unreadable() -> AuraEvent? {
+        broken = true
+        kind = "message"  // whatever it was, the next data line is not of the kind named before it
+        return nil
+    }
 
     /// Feed one line, without its line terminator. Returns an event when one is complete.
     public mutating func feed(_ line: String) -> AuraEvent? {
@@ -798,45 +855,64 @@ public struct SSEParser: LineParser {
         let data = Data(line.dropFirst(5).utf8)
         struct IDs: Decodable { let turn_id: String?; let approval_id: String? }
         if kind == "thinking" { turnID = (try? JSONDecoder().decode(IDs.self, from: data))?.turn_id }
+        guard let read = Self.read(kind, data) else { return nil }  // a kind this app has no event for
+        guard let event = read else {
+            broken = true
+            return nil
+        }
         if kind == "approval" { approvalID = (try? JSONDecoder().decode(IDs.self, from: data))?.approval_id }
-        return Self.decode(kind, data)
+        return event
     }
 
-    static func decode(_ kind: String, _ data: Data) -> AuraEvent? {
+    /// The kinds of event this app reads. A kind that is not here is passed over: a newer server may
+    /// say more than this app knows.
+    enum Kind: String, CaseIterable {
+        case model, performance, thinking, prefill, waking, done, status, text, approval, error, stopped, voice, advice, advice_ended, task, persona
+    }
+
+    /// The event a data line of this kind holds. Nil: a kind this app has no event for. An event of
+    /// nil inside: a kind it knows, whose data it couldn't read.
+    static func read(_ kind: String, _ data: Data) -> AuraEvent?? {
+        guard let kind = Kind(rawValue: kind) else { return .none }
+        return .some(event(kind, data))
+    }
+
+    static func decode(_ kind: String, _ data: Data) -> AuraEvent? { read(kind, data) ?? nil }
+
+    private static func event(_ kind: Kind, _ data: Data) -> AuraEvent? {
         struct TextBody: Decodable { let text: String }
         struct ApprovalBody: Decodable { let actions: [PendingAction]; let approval_id: String? }
         struct ErrorBody: Decodable { let message: String }
         let json = JSONDecoder()
         switch kind {
-        case "model": return (try? json.decode(ModelChoice.self, from: data)).map { .model($0) }
-        case "performance": return (try? json.decode(LocalModelPerformance.self, from: data)).map { .performance($0) }
-        case "thinking": return .thinking
-        case "prefill":
+        case .model: return (try? json.decode(ModelChoice.self, from: data)).map { .model($0) }
+        case .performance: return (try? json.decode(LocalModelPerformance.self, from: data)).map { .performance($0) }
+        case .thinking: return .thinking
+        case .prefill:
             struct PrefillBody: Decodable { let elapsed: Int }
             return (try? json.decode(PrefillBody.self, from: data)).map { .prefill(elapsed: $0.elapsed) }
-        case "waking": return .waking
-        case "done": return .done
-        case "status": return (try? json.decode(TextBody.self, from: data)).map { .status($0.text) }
-        case "text": return (try? json.decode(TextBody.self, from: data)).map { .text($0.text) }
-        case "approval": return (try? json.decode(ApprovalBody.self, from: data)).map { .approval($0.actions.bound(to: $0.approval_id)) }
-        case "error": return (try? json.decode(ErrorBody.self, from: data)).map { .error($0.message) }
-        case "stopped":
+        case .waking: return .waking
+        case .done: return .done
+        case .status: return (try? json.decode(TextBody.self, from: data)).map { .status($0.text) }
+        case .text: return (try? json.decode(TextBody.self, from: data)).map { .text($0.text) }
+        case .approval: return (try? json.decode(ApprovalBody.self, from: data)).map { .approval($0.actions.bound(to: $0.approval_id)) }
+        case .error: return (try? json.decode(ErrorBody.self, from: data)).map { .error($0.message) }
+        case .stopped:
             struct StoppedBody: Decodable { let partial: Bool? }
             return .stopped(partial: (try? json.decode(StoppedBody.self, from: data))?.partial ?? false)
-        case "voice": return (try? json.decode(VoiceProfile.self, from: data)).map { .voice($0) }
-        case "advice": return (try? json.decode(ModelAdvice.self, from: data)).map { .advice($0) }
-        case "advice_ended":
+        case .voice: return (try? json.decode(VoiceProfile.self, from: data)).map { .voice($0) }
+        case .advice: return (try? json.decode(ModelAdvice.self, from: data)).map { .advice($0) }
+        case .advice_ended:
             struct Ended: Decodable { let model: ModelChoice }
             return (try? json.decode(Ended.self, from: data)).map { .adviceEnded($0.model) }
-        case "task":
+        case .task:
             struct TaskBody: Decodable { let id: String; let skill: String; let kind: String? }
             return (try? json.decode(TaskBody.self, from: data)).map {
                 $0.kind == "build" ? .build(id: $0.id, skill: $0.skill) : .task(id: $0.id, skill: $0.skill)
             }
-        case "persona":
+        case .persona:
             struct PersonaBody: Decodable { let name: String }
             return (try? json.decode(PersonaBody.self, from: data)).map { .persona(name: $0.name) }
-        default: return nil  // unknown event types are ignored (forward compatibility)
         }
     }
 }
@@ -857,6 +933,10 @@ public struct MirrorFrame: Sendable, Equatable {
     public let approvalID: String?
     /// The `activity` frame: one entry of Aura's audit log (the Observer).
     public var activity: ActivityEntry? = nil
+
+    /// The kind of a frame the app makes itself, for a frame of the feed it couldn't read. Its `seq`
+    /// is that of the last frame it could read, so the place in the feed doesn't move.
+    public static let unreadable = "unreadable"
 }
 
 /// One entry of Aura's audit log (masked by the server as it was written): its time, its event
@@ -906,8 +986,17 @@ public struct ActivityPage: Decodable, Sendable, Equatable {
 /// and `origin` in its data.
 public struct MirrorParser: LineParser {
     private var kind = "message"
+    /// The number of the last frame read, which a frame that couldn't be read is given.
+    private var last: Int
+    /// Never set: a frame that can't be read is handed on as one (`MirrorFrame.unreadable`), and the feed goes on.
+    public let broken = false
 
-    public init() {}
+    public init(after: Int = -1) { last = after }
+
+    public mutating func unreadable() -> MirrorFrame? {
+        kind = "message"
+        return MirrorFrame(kind: MirrorFrame.unreadable, seq: last, turnID: nil, origin: nil, said: nil, place: nil, event: nil, approvalID: nil)
+    }
 
     public mutating func feed(_ line: String) -> MirrorFrame? {
         if line.hasPrefix("event:") {
@@ -926,8 +1015,11 @@ public struct MirrorParser: LineParser {
             let approval_id: String?
             let entry: ActivityEntry?  // an `activity` frame's audit entry
         }
-        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data), let seq = envelope.seq else { return nil }
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data), let seq = envelope.seq else { return unreadable() }
+        last = max(last, seq)
         let isTurn = kind == "turn", isActivity = kind == "activity"
+        // A turn event this app knows, whose data it couldn't read: not handed on as a frame that says nothing.
+        if !isTurn, !isActivity, case .some(.none) = SSEParser.read(kind, data) { return unreadable() }
         return MirrorFrame(kind: kind, seq: seq, turnID: envelope.turn_id, origin: envelope.origin,
                            said: isTurn ? envelope.text : nil, place: isTurn ? envelope.place : nil,
                            event: isTurn || isActivity ? nil : SSEParser.decode(kind, data), approvalID: envelope.approval_id,

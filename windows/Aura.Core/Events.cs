@@ -45,10 +45,10 @@ public sealed record Unknown(string Name, string Data) : TurnEvent;
 public sealed record Unreadable(string Why) : TurnEvent;
 
 /// <summary>Cuts a turn's raw stream into its lines. The server ends every line with a line feed and
-/// with nothing else. Inside a line's JSON it writes other characters that some readers take for
-/// the end of a line as they are (U+2028, U+2029, U+0085), and a carriage return ends no line.
-/// .NET's own ways of reading lines cut at some of those, which would cut one event in two (Aura's
-/// review, 2026-12-25). So the library does the cutting itself, on the bytes as they come, however
+/// with nothing else. Some readers take other characters for the end of a line (U+2028, U+2029,
+/// U+0085). The server wrote those into a line's JSON as they are until 2026-12-26 and writes them
+/// escaped since (`sse` in server.py); a carriage return ends no line. .NET's own ways of reading
+/// lines cut at some of those, which would cut one event in two (Aura's review, 2026-12-25). So the library does the cutting itself, on the bytes as they come, however
 /// they were cut up on the way: a line feed is one byte and is part of no other character, so a
 /// character that arrives in two pieces is whole again by the time its line is read. A line may be
 /// only so long: one that goes on past that is not kept, so a stream with no line feed in it can't

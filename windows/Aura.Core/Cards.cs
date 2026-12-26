@@ -192,11 +192,13 @@ public static class CardRules
 
     private static bool AsksForAPlan(CardAction action) => action.Tool == PlanTool || action.Plan is not null;
 
-    /// <summary>A plan the person can see: it says what it is for, and each of its steps has its id
-    /// and says what it does. One that reads as a plan and shows nothing is not one of these.</summary>
+    /// <summary>A plan the person can see: it says what it is for, and each of its steps has its id,
+    /// says what it does and names its tool. The tool is what the person is allowing, and the server
+    /// gives every step one (Aura's review, 2026-12-26). One that reads as a plan and shows nothing is
+    /// not one of these.</summary>
     private static bool CanBeShown(CardPlan plan) =>
         !string.IsNullOrWhiteSpace(plan.Goal) && plan.Steps.Count > 0
-        && plan.Steps.All(step => !string.IsNullOrWhiteSpace(step.Id) && !string.IsNullOrWhiteSpace(step.Does));
+        && plan.Steps.All(step => !string.IsNullOrWhiteSpace(step.Id) && !string.IsNullOrWhiteSpace(step.Does) && !string.IsNullOrWhiteSpace(step.Tool));
 
     /// <summary>Deny every action: the answer when the person gives none.</summary>
     public static CardAnswer Deny(Card card) => Answer(card, [.. card.Actions.Select(_ => false)]);

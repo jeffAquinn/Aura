@@ -363,6 +363,13 @@ def progress(plan: Plan, store: PlanStore | None = None) -> str:
             # e.g. after a Developer step, whose result ended the turn before finish_step (T7)
             lines.append(f"In progress: {s.id}. Once {s.tool} has returned its result, in this turn or an earlier "
                          f"one, call finish_step(step=\"{s.id}\") before going on.")
+        for s in (s for s in plan.steps.values() if s.status == RUNNING and s.tool == REVIEW):
+            # A review step is running only between its card being dropped with a stopped turn
+            # (PlanSteps.dropped) and that card being raised again: a card takes it from pending to
+            # waiting in one change, and nothing else starts it. So its status is what remembers the
+            # drop, stored with the step, and this line goes when the card is raised or answered.
+            lines.append(f"{s.id}: This review step's card was dropped when the turn was stopped. Raise it again "
+                         f"before going on: call {REVIEW_TOOL}(step=\"{s.id}\", note=what the user should look at).")
         if waiting:
             lines.append(f"Waiting for the user on {', '.join(s.id for s in waiting)}: ask them, then finish it.")
         if ready and ready[0].tool == REVIEW:
@@ -600,7 +607,8 @@ def _note_self_correction(store: PlanStore, plan: Plan, step_id: str) -> None:
 
 def review_ready(store: PlanStore | None, step: Any) -> bool:
     """Does a review_step call get its card? Only for a review step of the running plan that can be
-    reviewed now (ready, or already waiting on its card). Any other call runs at once and is refused."""
+    reviewed now (ready, already waiting on its card, or running again after its card was dropped with
+    a stopped turn). Any other call runs at once and is refused."""
     try:
         if store is None or not (active := store.active()):
             return False
@@ -928,7 +936,9 @@ class PlanSteps:
 
     def dropped(self, tool_name: str, args: dict[str, Any] | None = None) -> None:
         """The card went with its stopped turn, unanswered: its step no longer waits for anybody. It
-        is running again, as a step is whose tool a stop cut short, so the next turn takes it up."""
+        is running again, as a step is whose tool a stop cut short, so the next turn takes it up. A
+        review step is running only this way, and the progress text then says to raise its card
+        again (`progress`): it still ends done only through that card's Continue (`answered`)."""
         self._apply(tool_name, lambda p, s: p.resume(s.id) if s.status == WAITING else None, args)
 
     def answered(self, tool_name: str, allowed: bool, args: dict[str, Any] | None = None) -> None:

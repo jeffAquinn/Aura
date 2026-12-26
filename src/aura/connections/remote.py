@@ -257,7 +257,9 @@ class RemoteChat:
     def _waiting(aura: Any, card: Any) -> Any:
         """The card a reply may show: the one the turn raised, while it still waits. A turn that was
         stopped leaves none waiting, and a reply that still said "Reply allow or deny" would have the
-        person's "allow" read as a new message with no request behind it (Aura's ruling, 2026-12-26)."""
+        person's "allow" read as a new message with no request behind it (Aura's ruling, 2026-12-26).
+        The one card a stopped turn keeps is a Developer's finished change (her amended rule of the
+        same day): it still waits, so it is still shown, and its answer has its request behind it."""
         return card if card is not None and aura.awaiting_approval else None
 
     @staticmethod

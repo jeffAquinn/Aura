@@ -403,6 +403,16 @@ public final class ChatStore {
     /// returns, otherwise an immediate retry can race the server's turn lock and receive 409.
     @ObservationIgnored private var stopCleanupTask: Task<Void, Never>?
     @ObservationIgnored private var stopCleanupPending = false
+    /// What a stream showed is not taken at its word after a turn that was stopped, or one whose stream
+    /// couldn't be read whole: once the turn is over and the stop has finished, the server is asked what
+    /// waits, and its answer is what the panel shows (`settleWhatWaits`). After a stopped turn the server
+    /// holds no card, except a Developer's finished change (Aura's rulings, 2026-12-26).
+    @ObservationIgnored private var askWhatWaits = false
+    /// A turn's stream is open: one typed here, or a Slack turn drawn from the feed.
+    @ObservationIgnored private var turnOpen = false
+    /// Moves whenever the conversation on screen moves on (a turn begins, or it is reloaded or replaced),
+    /// so an answer about what waits that comes back afterwards is let go.
+    @ObservationIgnored private var conversationMoves = 0
     /// The card that holds a Developer's file changes. Only its own answer goes to the Developer.
     @ObservationIgnored private var developerCard: UUID?
     @ObservationIgnored private var developerTurnActive = false
@@ -923,6 +933,7 @@ public final class ChatStore {
         if let remote = remoteTurn, let transport {  // a Slack command: the feed's `done` ends it here
             phase = .stopping
             stopCleanupPending = true
+            askWhatWaits = true
             stopCleanupTask = Task { [weak self] in
                 _ = try? await transport.stopTurn(id: remote)
                 self?.finishStopCleanup()
@@ -954,6 +965,7 @@ public final class ChatStore {
         }
         phase = .stopping
         stopCleanupPending = true
+        askWhatWaits = true  // a card's event is passed over while stopping: the server says what waits
         stopCleanupTask = Task { [weak self] in
             let stopped = (try? await transport.stopTurn()) ?? false
             if !stopped { task.cancel() }
@@ -965,6 +977,48 @@ public final class ChatStore {
         stopCleanupPending = false
         stopCleanupTask = nil
         if phase == .stopping { phase = .idle }
+        settleWhatWaits()
+    }
+
+    /// Ask the server what waits when a turn has given reason to (`askWhatWaits`) and is over. If the
+    /// server can't be asked, what is on screen stays as it is, and it is asked again when the next
+    /// turn ends. An answer that comes back after the conversation has moved on is let go, and the
+    /// question is asked again: now, or when the turn that is open ends. Without that a card the
+    /// server still holds could stay off screen while every message was refused for want of its
+    /// answer (code review, 2026-12-26).
+    private func settleWhatWaits() {
+        guard askWhatWaits, !turnOpen, !stopCleanupPending, let transport else { return }
+        askWhatWaits = false
+        let moves = conversationMoves
+        Task { [weak self] in
+            let waiting: PendingApproval?
+            do {
+                waiting = try await transport.waitingApproval().flatMap { $0.actions.isEmpty ? nil : $0 }
+            } catch {
+                self?.askWhatWaits = true  // not now: when the next turn ends
+                return
+            }
+            guard let self else { return }
+            guard moves == self.conversationMoves, !self.turnOpen else {
+                self.askWhatWaits = true  // the answer is of a conversation that has moved on since
+                self.settleWhatWaits()
+                return
+            }
+            self.showOnly(waiting)
+        }
+    }
+
+    /// The server's word on what waits takes the place of what a stream showed. A card of the
+    /// conversation that the server no longer holds goes, and the one it holds is shown, once. A
+    /// Developer's own card belongs to the HOL session and is never touched here; neither is a card
+    /// that carries no id, which can't be told from the one that waits.
+    private func showOnly(_ waiting: PendingApproval?) {
+        func open(_ item: Item) -> Bool { item.role == .approval && item.decisions == nil && !item.fromDeveloper }
+        items.removeAll { open($0) && $0.actions.first?.approvalID != nil && $0.actions.first?.approvalID != waiting?.approvalId }
+        if let waiting, !items.contains(where: { open($0) && $0.actions.first?.approvalID == waiting.approvalId }) {
+            items.append(Item(role: .approval, text: "", actions: waiting.actions.bound(to: waiting.approvalId)))
+        }
+        if phase == .idle || phase == .awaitingApproval { phase = resting }
     }
 
     /// Close the stream at once (the server is gone, or the conversation is being replaced).
@@ -989,12 +1043,14 @@ public final class ChatStore {
         guard !(isBusy && remoteTurn == nil) else { return }
         flushPendingText()
         remoteTurn = nil
+        turnOpen = false  // a Slack turn's `done` is not waited for any more
         phase = .idle
         show(info)
     }
 
     func show(_ info: ConversationInfo) {
         dictationContext = UUID()
+        conversationMoves += 1
         // Keep the bubbles already shown (same place, role and text) as they are: new identities
         // would make the transcript redraw every bubble at once, which flashes it blank.
         let shown = items
@@ -1045,6 +1101,12 @@ public final class ChatStore {
     @ObservationIgnored private var cardWasWaiting = false
 
     func applyMirror(_ frame: MirrorFrame) {
+        if frame.kind == MirrorFrame.unreadable {  // a frame that couldn't be read: the feed is not taken at its word
+            mirrorSeq = max(mirrorSeq, frame.seq)
+            askWhatWaits = true
+            settleWhatWaits()  // now, or when the turn that is open ends
+            return
+        }
         mirrorSeq = frame.seq
         if frame.kind == "activity" { return }  // Aura's activity log: the Observer window's, not the chat's
         if frame.kind == "reset" {
@@ -1061,6 +1123,8 @@ public final class ChatStore {
         if frame.kind == "turn" {
             flushPendingText()
             cardWasWaiting = phase == .awaitingApproval
+            turnOpen = true
+            conversationMoves += 1
             remoteTurn = frame.turnID
             remoteStart = items.count
             remotePlace = frame.place ?? "Slack"
@@ -1356,7 +1420,10 @@ public final class ChatStore {
     public func connectionLost(_ reason: String) {
         cancelTurn()
         stopMirror()
+        askWhatWaits = false  // there is no server to ask
+        conversationMoves += 1
         remoteTurn = nil
+        turnOpen = false
         for i in items.indices where items[i].role == .approval && items[i].decisions == nil {
             items[i].decisions = []  // expired
         }
@@ -1384,6 +1451,7 @@ public final class ChatStore {
             return await showRefusal(error)
         }
         dictationContext = UUID()
+        conversationMoves += 1
         items.removeAll()
         messageForTrinity = nil  // it belonged to the conversation just left
         phase = .idle
@@ -1839,6 +1907,8 @@ public final class ChatStore {
     /// doesn't leave the card looking answered.
     private func run(_ events: AsyncThrowingStream<AuraEvent, Error>, growth: OnionJournal.Moment? = nil, answering: UUID? = nil) {
         phase = .thinking
+        turnOpen = true
+        conversationMoves += 1
         turnTask = Task { [weak self] in
             do {
                 var answered = false, completed = false, failed = false
@@ -1862,6 +1932,7 @@ public final class ChatStore {
             } catch let error as URLError where error.code == .cancelled {
             } catch {
                 self?.apply(.error(FriendlyMessage.turnFailed(error)))
+                if error as? AuraClientError == .unreadableStream { self?.askWhatWaits = true }  // a card it showed may be none of the server's
                 if let answering, ChatStore.nothingDecided(error) { await self?.showAgain(answering) }
             }
             self?.endTurn()
@@ -1933,6 +2004,7 @@ public final class ChatStore {
             items.append(Item(role: .build, text: skill, actions: [PendingAction(tool: "build", description: id)]))
             onBuildStarted(id)
         case let .stopped(partial):
+            askWhatWaits = true  // stopped from anywhere: the server dropped its card, or kept a Developer's change
             items.append(Item(role: .status, text: partial
                 ? "Stopped. Whatever Aura had already done stays done."
                 : "Stopped."))
@@ -1995,6 +2067,7 @@ public final class ChatStore {
     }
 
     private func endTurn() {
+        turnOpen = false
         runningGoalRequest = nil
         Task {
             await refreshHealth()  // the model's state just changed (loaded, or done): show it now
@@ -2012,6 +2085,7 @@ public final class ChatStore {
             held.removeAll()
         }
         drawDeferredFrames()
+        settleWhatWaits()
     }
 
     /// A Slack turn that began while ours, or a Developer's, was ending.

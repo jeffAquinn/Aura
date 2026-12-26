@@ -227,6 +227,9 @@ NOT_CARRIED_OUT = ("The user answered this request, but Aura couldn't record the
 STOPPED_UNANSWERED = ("The turn was stopped before the user answered this request, so it was not carried out. "
                       "Ask again only if the user still wants it.")  # fmt: skip
 STOPPED_TURN = "its turn was stopped"  # the reason on such a card's record
+# What the model reads for a tool call whose card a security hold voided: the hold stopped the work, and nothing ran.
+# One text for the server's own closing of such a card (close_card) and for the end of a turn the hold stopped.
+STOPPED_BY_HOLD = "A security hold stopped this work; nothing was carried out."
 DIRECT_FOLDER = re.compile(r"(?im)^\s*folder:\s*(\.|[A-Za-z0-9][A-Za-z0-9._/-]{0,199})\s*$")
 
 
@@ -3213,10 +3216,24 @@ class Aura:
 
         Only this turn's own card is dropped, and only while nobody has answered it: its record goes
         from pending to stale, its calls are told they were not carried out, and a running plan's
-        step goes back to running. A card an answer has claimed, or one a hold has voided, is left as
-        it is. It is called here and not from the run's own end, which can come late (a generator
-        closed after its turn) and reads the stop only once (the reviews of 2026-12-26). Nothing here
-        may keep the turn from ending: a failure is logged. Returns whether a card was dropped."""
+        step goes back to running. A card an answer has claimed is left as it is.
+
+        A Developer's finished change keeps waiting (Aura's amended rule, 2026-12-26): a card whose
+        actions are all `apply_change` is left alone, whether or not it was sent. Settling it would
+        end the task and delete its working copy for good, so the work an engine had finished was
+        lost to a Stop that came a moment later. It is shown again when the app asks what waits.
+
+        A card a security hold has voided is cleared, a Developer's change too (Aura's ruling on
+        the fix, 2026-12-26). A hold that stops a running turn voids the card's record and tells
+        the turn; its own closing of the card is for a conversation with no turn running. So where
+        the record isn't voided here it is read again: if it is stale the card can never be
+        answered, and it is cleared from memory with the hold's note for its calls, as the hold's
+        own closing does it. The record keeps the hold's reason, and a plan's step is left as the
+        hold left it.
+
+        It is called here and not from the run's own end, which can come late (a generator closed
+        after its turn) and reads the stop only once (the reviews of 2026-12-26). Nothing here may
+        keep the turn from ending: a failure is logged. Returns whether a card was cleared."""
         pending, card = self._pending, self.approval_id
         if pending is None or not card or not turn_id:
             return False
@@ -3224,20 +3241,33 @@ class Aura:
             record = self.toolbox.state.approval(card)
             if not record or record.get("turn_id") != turn_id:
                 return False  # the card of another turn: never this one's to drop
-            if not self.toolbox.state.void_pending(card, STOPPED_TURN):
-                return False
+            requests = pending.value["action_requests"]
+            # A Developer's finished change (developer.ask_developer raises it, every action `apply_change`).
+            kept = bool(requests) and all(request.get("name") == "apply_change" for request in requests)
+            dropped = not kept and self.toolbox.state.void_pending(card, STOPPED_TURN)
+            if not dropped:
+                record = self.toolbox.state.approval(card)  # read again: who got there first?
+                if not record or record.get("state") != "stale":
+                    # An answer claimed it (submitted), or it is a Developer's change, which keeps
+                    # waiting: either way it is left exactly as it is.
+                    return False
         except Exception:  # noqa: BLE001: the turn still ends, and the card waits as it did
             log.exception("couldn't drop the card of a stopped turn, so it still waits")
             return False
         with lineage.acting_for(self._holder()):  # this conversation's own work, whoever drives the turn
             try:
-                self._settle(on_card=STOPPED_UNANSWERED)
+                if dropped:
+                    self._settle(on_card=STOPPED_UNANSWERED)
+                else:  # a hold voided it: every call of the stopped step reads the hold's note
+                    self._settle(STOPPED_BY_HOLD)
             except Exception:  # noqa: BLE001: the turn still ends
                 # The record is void, so nothing waits whatever failed here. Its calls have no
                 # result yet: the next message's own settling gives them one.
                 log.exception("the card of a stopped turn is void; its calls are told at the next message")
             finally:
                 self._pending, self.approval_id = None, None
+            if not dropped:
+                return True
             try:
                 for request in pending.value["action_requests"]:
                     self._plan_steps.dropped(request["name"], request["args"])  # no card waits for the step now

@@ -72,6 +72,9 @@ public sealed class CardTests
             action => action["plan"]!["goal"] = "  ",  // a plan that doesn't say what it is for
             action => action["plan"]!["steps"]![1]!["does"] = "",  // a step that doesn't say what it does
             action => action["plan"]!["steps"]![0]!["id"] = " ",
+            action => action["plan"]!["steps"]![1]!["tool"] = " ",  // a step that doesn't name what it would run
+            action => action["plan"]!["steps"]![0]!["tool"] = "",
+            action => action["plan"]!["steps"]![0]!.AsObject().Remove("tool"),
             action => action["tool"] = "create_folder",  // another tool's card that carries a plan the app can't read
         ];
         foreach (var (change, at) in unseen.Select((change, at) => (change, at)))
@@ -92,6 +95,10 @@ public sealed class CardTests
             Assert.ThrowsExactly<PlanNotShownException>(() => CardRules.Answer(card, [true]), $"case {at}");
         }
         Assert.IsNull(PlanCard(action => action["plan"]!["steps"] = new JsonArray((JsonNode?)null)).Actions[0].PlanAsked());  // nothing a UI could walk
+        // How `"plan": null` is read (Aura asked, 2026-12-26): as no plan at all, the same as a card that
+        // leaves the field out. Either way no plan is shown, so the card offers Deny only (case 1 above).
+        var written = PlanCard(action => action["plan"] = null).Actions[0];
+        Assert.IsTrue(written.Plan is null && written.PlanAsked() is null && PlanCard(action => action.Remove("plan")).Actions[0].Plan is null);
         // What is checked is what is sent: a list that changes while it is read can't turn a Deny into an Allow.
         var flips = new Flipping();
         var denied = CardRules.Answer(PlanCard(action => action.Remove("plan")), flips);

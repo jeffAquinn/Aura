@@ -45,7 +45,11 @@ public enum FriendlyMessage {
                 return message  // the server's own reason, written for the user (W8b)
             case .noCardID:
                 return AuraClientError.noCardIDWords
-            case .badResponse:
+            case .unreadableStream:
+                return AuraClientError.unreadableWords
+            case .noSuchChat:
+                return AuraClientError.noSuchChatWords
+            case .badResponse, .notSent:
                 return "Aura ran into a problem. Please try again."
             }
         }

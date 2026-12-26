@@ -514,6 +514,15 @@ public enum AuraClientError: Error, LocalizedError, Equatable {
     /// An answer to a card was not sent, because the client holds no id for the card: the server takes
     /// no answer that names no card (the contract's approval-no-id). Nothing was decided.
     case noCardID
+    /// A line of a stream couldn't be read: its bytes were not text, it was longer than a line may be,
+    /// or it was an event this app knows whose data it couldn't read. What the stream showed is then
+    /// not taken at its word: the chat panel asks the server what waits.
+    case unreadableStream
+    /// A saved chat was asked for by something that is no id (letters, digits, `_` and `-`). Nothing was sent.
+    case noSuchChat
+    /// A request's path had a part that is empty, `.` or `..`, so it would not have gone to the route
+    /// it was written for. Nothing was sent.
+    case notSent
     case badResponse
 
     public var errorDescription: String? {
@@ -521,6 +530,9 @@ public enum AuraClientError: Error, LocalizedError, Equatable {
         case let .http(status, message): "Aura Server said \(status): \(message)"
         case let .filesChanged(message, _), let .shipRefused(message, _, _), let .pushCheck(message, _), let .changeConflict(message, _, _): message
         case .noCardID: Self.noCardIDWords
+        case .unreadableStream: Self.unreadableWords
+        case .noSuchChat: Self.noSuchChatWords
+        case .notSent: "Aura's app didn't send a request whose address was not what it should be."
         case .badResponse: "Aura Server sent an unexpected response."
         }
     }
@@ -528,6 +540,10 @@ public enum AuraClientError: Error, LocalizedError, Equatable {
 
 extension AuraClientError {
     /// What the user reads when an answer couldn't be sent for want of the card's id.
+    /// What the user reads when part of a turn's stream couldn't be read.
+    public static let unreadableWords = "Part of what Aura sent couldn't be read, so this reply may be incomplete. A request that still waits for your answer is shown again."
+    /// The server's own words for a saved chat it doesn't have.
+    public static let noSuchChatWords = "There's no saved chat with that id."
     public static let noCardIDWords = "Aura couldn't tell which request this answer was for, so nothing was decided. The request is shown again if it still waits."
 }
 
@@ -538,10 +554,14 @@ public final class AuraClient: AuraTransport {
     private let session: URLSession
     let ids = TurnIDs()  // not private: a test sets the last card seen, to show an answer never falls back to it
 
-    public init(port: Int, token: String, session: URLSession = .shared) {
+    /// The longest line of a stream this client takes (`StreamLines`); a test gives a shorter one.
+    private let longestLine: Int
+
+    public init(port: Int, token: String, session: URLSession = .shared, longestLine: Int = StreamLines.longest) {
         baseURL = URL(string: "http://127.0.0.1:\(port)")!
         self.token = token
         self.session = session
+        self.longestLine = longestLine
     }
 
     public func chat(_ text: String) -> AsyncThrowingStream<AuraEvent, Error> {
@@ -967,6 +987,7 @@ public final class AuraClient: AuraTransport {
     public func nextComputerAction() async throws -> ComputerAction? {
         var r = request("/v1/computer/next")
         r.timeoutInterval = 40  // the server answers 204 after 20 seconds without an action
+        guard r.url != nil else { throw AuraClientError.notSent }
         let (data, response) = try await session.data(for: r)
         if (response as? HTTPURLResponse)?.statusCode == 204 { return nil }
         try Self.check(response, data)
@@ -1424,8 +1445,19 @@ public final class AuraClient: AuraTransport {
 
     public func chatMessages(_ id: String) async throws -> [ConversationInfo.Message] {
         struct Reply: Decodable { let messages: [ConversationInfo.Message] }
-        let path = "/v1/chats/\(id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? id)/messages"
-        return try Self.decoder.decode(Reply.self, from: await send(request(path))).messages
+        // The list of chats passes on whatever a file in the Vault's Chats folder says its id is, and
+        // `..` in a path would ask another route. So only an id goes into the path, and anything else
+        // is no chat: nothing is sent, and nothing is written some other way (code review, 2026-12-26).
+        guard Self.isID(id) else { throw AuraClientError.noSuchChat }
+        return try Self.decoder.decode(Reply.self, from: await send(request("/v1/chats/\(id)/messages"))).messages
+    }
+
+    /// An id as the server makes them, and as the Windows library takes one (`Requests.Named`): 1 to 64
+    /// ASCII letters, digits, `_` and `-`. The server's own are 32.
+    static func isID(_ id: String) -> Bool {
+        (1...64).contains(id.utf8.count) && id.utf8.allSatisfy { byte in
+            (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte) || byte == 0x5F || byte == 0x2D
+        }
     }
 
     public func decideConcept(_ id: String, _ action: ConceptAction, edits: ConceptEdits?) async throws {
@@ -1461,7 +1493,7 @@ public final class AuraClient: AuraTransport {
                                               URLQueryItem(name: "hold", value: "600")])
         r.timeoutInterval = 120  // the server sends a keepalive every 20 s
         let ids = ids
-        return lines(r, MirrorParser()) { _, frame in
+        return lines(r, MirrorParser(after: after)) { _, frame in
             if frame.kind == "approval", frame.origin != "mac" { ids.approval = frame.approvalID }
             return true
         }
@@ -1475,8 +1507,16 @@ public final class AuraClient: AuraTransport {
 
     // MARK: - plumbing
 
+    /// A path goes to the route it was written for: none of its parts is empty, `.` or `..`. Many
+    /// routes carry an id, a name or a host the server listed, and such a part would make the path
+    /// mean another route (code review, 2026-12-26). `/` in such a value is not caught here.
+    static func keepsItsRoute(_ path: String) -> Bool {
+        path.hasPrefix("/") && !path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).contains { $0.isEmpty || $0 == "." || $0 == ".." }
+    }
+
     func request(_ path: String, body: (some Encodable)? = String?.none) -> URLRequest {
         var r = URLRequest(url: baseURL.appending(path: path))
+        if !Self.keepsItsRoute(path) { r.url = nil }  // never sent: `send` and `lines` refuse a request with no address
         r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         NeoActing.shared.mark(&r)  // The ONE: a request made while Neo acts in Aura is marked as his
         r.timeoutInterval = 300  // idle time between bytes: covers a cold model load
@@ -1489,6 +1529,7 @@ public final class AuraClient: AuraTransport {
     }
 
     private func send(_ request: URLRequest) async throws -> Data {
+        guard request.url != nil else { throw AuraClientError.notSent }
         let (data, response) = try await session.data(for: request)
         try Self.check(response, data)
         return data
@@ -1529,15 +1570,18 @@ public final class AuraClient: AuraTransport {
         }
     }
 
-    /// An SSE response, parsed line by line. `onEach` sees the parser and each value it yields,
-    /// and returns false to end the stream there. Cancelling the stream (Stop, a dropped consumer)
+    /// An SSE response, cut into lines here (`StreamLines`: at line feeds alone) and parsed line by
+    /// line. `onEach` sees the parser and each value it yields, and returns false to end the stream
+    /// there. A stream of which something couldn't be read is read on to its end, and then ends with
+    /// `unreadableStream` and not as if it had been whole. Cancelling the stream (Stop, a dropped consumer)
     /// cancels the request; the server then frees what it held.
     private func lines<P: LineParser>(_ request: URLRequest, _ start: P,
                                       onEach: @escaping @Sendable (P, P.Output) -> Bool) -> AsyncThrowingStream<P.Output, Error> {
-        let session = session
+        let session = session, longestLine = longestLine
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    guard request.url != nil else { throw AuraClientError.notSent }
                     let (bytes, response) = try await session.bytes(for: request)
                     if (response as? HTTPURLResponse)?.statusCode != 200 {
                         var data = Data()
@@ -1545,13 +1589,24 @@ public final class AuraClient: AuraTransport {
                         try Self.check(response, data)
                     }
                     var parser = start
-                    for try await line in bytes.lines {
-                        guard let value = parser.feed(line) else { continue }
+                    var cut = StreamLines(longest: longestLine)
+                    for try await byte in bytes {
+                        guard let line = cut.take(byte) else { continue }
+                        let value: P.Output?
+                        switch line {
+                        case let .text(text): value = parser.feed(text)
+                        case .unreadable: value = parser.unreadable()
+                        }
+                        guard let value else { continue }
                         let more = onEach(parser, value)
                         continuation.yield(value)
-                        if !more { break }
+                        if !more { break }  // what follows the end of a turn is not read
                     }
-                    continuation.finish()
+                    if parser.broken || cut.unfinished {  // a line it couldn't read, or it stopped inside one
+                        continuation.finish(throwing: AuraClientError.unreadableStream)
+                    } else {
+                        continuation.finish()
+                    }
                 } catch {
                     continuation.finish(throwing: error)
                 }

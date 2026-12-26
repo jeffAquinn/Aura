@@ -109,11 +109,27 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
         guard let kept else { throw AuraClientError.badResponse }
         return kept
     }
+    /// Hold the answer about what waits until `releaseWhatWaits` (a test's own timing). The answer
+    /// is what the server held when it was asked, as a real one is.
+    var holdWhatWaits = false
+    private var whatWaitsContinuation: CheckedContinuation<Void, Never>?
     func waitingApproval() async throws -> PendingApproval? {
         askedWhatWaits += 1
-        guard let kept else { throw AuraClientError.badResponse }
-        return kept.pending
+        let held = kept
+        if holdWhatWaits {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                whatWaitsContinuation = continuation
+            }
+        }
+        guard let held else { throw AuraClientError.badResponse }
+        return held.pending
     }
+    func releaseWhatWaits() {
+        whatWaitsContinuation?.resume()
+        whatWaitsContinuation = nil
+    }
+    /// One more event on the stream that is open.
+    func say(_ event: AuraEvent) { activeContinuation?.yield(event) }
     func newConversation() async throws {
         if refusesNewChat { throw AuraClientError.http(status: 500, message: "Not saved.") }
         newConversations += 1

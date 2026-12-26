@@ -48,6 +48,7 @@ from aura.agents import AgentError
 from aura.audit import acting_as, asked_by, asked_by_actor
 from aura.brain import (
     CHAT_INPUT_TRANSPORT_MAX_CHARS,
+    STOPPED_BY_HOLD,
     ApprovalNeeded,
     Aura,
     Event,
@@ -1019,8 +1020,8 @@ def stream_turn(
     `actor`: who the turn's work is recorded as (B5), its steps, cleanup and `on_end` included.
 
     `on_stop()`: called once the run is closed, when the turn ends stopped or its client has gone,
-    before `on_end` and before the lock is released: a turn that ends stopped leaves no card waiting
-    (Aura.drop_stopped_card). Whether the turn ends stopped is read one last time just before, and
+    before `on_end` and before the lock is released: a turn that ends stopped leaves no card waiting,
+    except a Developer's finished change (Aura.drop_stopped_card). Whether the turn ends stopped is read one last time just before, and
     what is read there is what the stream, `on_end` and the turn's record all say."""
 
     view = TurnView(turn, masker, broadcast.publish if broadcast is not None else None)
@@ -1869,7 +1870,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             try:  # under the turn lock, as every other change to the conversation between turns
                 if conversation == aura.thread_id and aura._pending is not None:
                     with lineage.own_view():
-                        aura._settle("A security hold stopped this work; nothing was carried out.")
+                        aura._settle(STOPPED_BY_HOLD)
             finally:
                 turn.release()
 
