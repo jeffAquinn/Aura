@@ -1,0 +1,32 @@
+{
+  "name": "stop-running",
+  "about": "Stopping a turn that runs, by the id its stream began with (`thinking`). A stop that names its turn can never stop another that has begun since. The answer comes once the turn has ended and been cleaned up, and says so: `stopped`, and the turn as it ended. The turn's own stream ends with `stopped` and `done` (`chat-stopped`).",
+  "request": {
+    "method": "POST",
+    "path": "/v1/stop",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "turn_id": "<id>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "stopped": true,
+      "turn": {
+        "id": "<id>",
+        "kind": "chat",
+        "origin": "mac",
+        "state": "stopped",
+        "started": "<time>",
+        "cancel_requested": true,
+        "tools": 0,
+        "chars": 0
+      }
+    }
+  }
+}

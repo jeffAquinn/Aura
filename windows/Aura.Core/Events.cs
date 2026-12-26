@@ -2,8 +2,8 @@ using System.Text.Json;
 
 namespace Aura.Core;
 
-/// <summary>One event of a turn's stream (contract/v1/: chat-turn, approval-card, approval-denied,
-/// approval-allowed).</summary>
+/// <summary>One event of a turn's stream (contract/v1/: chat-turn, chat-failed, chat-stopped,
+/// approval-card, approval-denied, approval-allowed, plan-card, plan-step-card).</summary>
 public abstract record TurnEvent;
 
 /// <summary>The model that answers this turn.</summary>
@@ -22,20 +22,93 @@ public sealed record ReplyText(string Text) : TurnEvent;
 /// when the card is answered.</summary>
 public sealed record CardRaised(Card Card) : TurnEvent;
 
-/// <summary>The turn failed, and this is why, in words for the person. The stream still ends with
-/// <see cref="Done"/>.</summary>
+/// <summary>The turn failed, and this is why, in words for the person (contract/v1/: chat-failed).
+/// The stream still ends with <see cref="Done"/>.</summary>
 public sealed record TurnFailed(string Message) : TurnEvent;
 
-/// <summary>The turn was stopped. Partial: something had already run or been said.</summary>
+/// <summary>The turn was stopped (contract/v1/: chat-stopped). Partial: something had already run
+/// or been said.</summary>
 public sealed record TurnStopped(bool Partial = false) : TurnEvent;
 
 /// <summary>The stream's end.</summary>
 public sealed record Done : TurnEvent;
 
 /// <summary>An event this app has no type for, kept as it came. The app passes over it; the
-/// contract's own examples hold none. A turn's failure and its stop are not among them: the app
-/// reads both, though contract/v1/ has no example of either yet.</summary>
+/// contract's own examples hold none.</summary>
 public sealed record Unknown(string Name, string Data) : TurnEvent;
+
+/// <summary>An event that couldn't be read: a line that is none of the stream's, or data its type
+/// can't take. It may have been a card, so a stream that held one is never taken as whole
+/// (<see cref="CardRules.AfterTheStream"/>). Only <see cref="TurnReader"/> gives one. Why is one of
+/// the library's own sentences, and never text from the stream.</summary>
+public sealed record Unreadable(string Why) : TurnEvent;
+
+/// <summary>Reads one turn's stream from its first line to wherever it stops, and says how it ended.
+/// The app feeds it every line as it comes, and asks for <see cref="End"/> when the connection
+/// closes, however it closed. An event that can't be read doesn't stop the reading: it comes back
+/// as <see cref="Unreadable"/>, and the end says the stream was not whole.</summary>
+public sealed class TurnReader
+{
+    private readonly EventStreamParser parser = new();
+    private readonly List<Card> cards = [];
+    private bool done;
+    private bool failed;
+    private bool stopped;
+    private bool broken;
+
+    /// <summary>Takes the next line, without its line ending. Returns an event when the line ends one.</summary>
+    public TurnEvent? Feed(string line)
+    {
+        TurnEvent? read;
+        try
+        {
+            read = parser.Feed(line);
+        }
+        catch (FormatException error)
+        {
+            broken = true;
+            return new Unreadable(error.Message);
+        }
+        catch (JsonException)
+        {
+            broken = true;
+            return new Unreadable("An event's data is not what its kind of event holds.");
+        }
+        catch
+        {
+            broken = true;  // whatever it was, the event is lost: a caller that reads on still ends at "ask"
+            throw;
+        }
+        if (read is null)
+        {
+            return null;
+        }
+        if (done)
+        {
+            broken = true;  // nothing follows the stream's end
+        }
+        switch (read)
+        {
+            case Done:
+                done = true;
+                break;
+            case CardRaised raised:
+                cards.Add(raised.Card);
+                break;
+            case TurnFailed:
+                failed = true;
+                break;
+            case TurnStopped:
+                stopped = true;
+                break;
+        }
+        return read;
+    }
+
+    /// <summary>How the stream ended, from what was fed so far. Asked before `done`, or in the middle
+    /// of an event, it says the stream was not whole.</summary>
+    public StreamEnd End() => new(done && !broken && !parser.Unfinished, failed, stopped, [.. cards]);
+}
 
 /// <summary>Reads a turn's event stream a line at a time. An event is one `event:` line and one
 /// `data:` line, ended by an empty line. A line that begins with a colon is a comment, which the

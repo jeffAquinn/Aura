@@ -19,10 +19,10 @@
 
 [core]
 "GET /v1/status" = ["error-no-token", "error-wrong-host", "status"]
-"POST /v1/chat" = ["approval-card", "chat-turn", "error-busy", "error-invalid-body", "error-not-json"]
-"POST /v1/approvals" = ["approval-allowed", "approval-denied", "approval-no-id", "approval-not-started", "approval-stale", "approval-wrong-count"]
+"POST /v1/chat" = ["approval-card", "chat-failed", "chat-stopped", "chat-turn", "error-busy", "error-invalid-body", "error-not-json", "plan-card"]
+"POST /v1/approvals" = ["approval-allowed", "approval-denied", "approval-no-id", "approval-not-started", "approval-stale", "approval-wrong-count", "plan-step-card"]
 "GET /v1/approvals/pending" = ["approval-none-waiting", "approval-waiting"]
-"POST /v1/stop" = ["stop-nothing-running"]
+"POST /v1/stop" = ["stop-nothing-running", "stop-running"]
 "GET /v1/permissions" = ["permissions-list"]
 "PUT /v1/permissions" = ["permissions-change", "permissions-floor-refused"]
 "GET /v1/connections" = ["connections-list"]

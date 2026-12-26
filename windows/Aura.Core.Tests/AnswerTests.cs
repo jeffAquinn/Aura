@@ -16,6 +16,7 @@ public sealed class AnswerTests
         ["approval-waiting"] = Wire.Read<Waiting>,
         ["approval-none-waiting"] = Wire.Read<Waiting>,
         ["stop-nothing-running"] = Wire.Read<StopAnswer>,
+        ["stop-running"] = Wire.Read<StopAnswer>,
         ["permissions-list"] = Wire.Read<Permissions>,
         ["permissions-change"] = Wire.Read<Permissions>,
         ["connections-list"] = Wire.Read<List<Connection>>,
@@ -45,6 +46,7 @@ public sealed class AnswerTests
         ["custom-servers-review"] = ["reviews[].created", "reviews[].error", "reviews[].kind", "reviews[].origin", "reviews[].progress"],
         ["custom-servers-one"] = ["servers[].approved_at"],
         ["stop-nothing-running"] = ["turn"],
+        ["stop-running"] = ["turn"],
     };
 
     [TestMethod]

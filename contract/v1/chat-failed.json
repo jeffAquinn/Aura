@@ -1,0 +1,44 @@
+{
+  "name": "chat-failed",
+  "about": "A turn that fails: an `error` event with a sentence for the person, and nothing of the failure in it. The stream still ends with `done`, and the turn is over: the next message starts a new one.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "Hi"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "events": [
+      {
+        "event": "model",
+        "data": {
+          "provider": "ollama",
+          "model": "example-model"
+        }
+      },
+      {
+        "event": "thinking",
+        "data": {
+          "turn_id": "<id>"
+        }
+      },
+      {
+        "event": "error",
+        "data": {
+          "message": "Something went wrong while Aura was working. Please try again."
+        }
+      },
+      {
+        "event": "done",
+        "data": {}
+      }
+    ]
+  }
+}

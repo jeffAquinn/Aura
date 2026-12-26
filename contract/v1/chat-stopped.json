@@ -1,0 +1,46 @@
+{
+  "name": "chat-stopped",
+  "about": "A turn the person stopped: a `stopped` event, then `done`. `tools` is how many steps had run, and `partial` whether anything had run or been said before the stop.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "Hi"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "events": [
+      {
+        "event": "model",
+        "data": {
+          "provider": "ollama",
+          "model": "example-model"
+        }
+      },
+      {
+        "event": "thinking",
+        "data": {
+          "turn_id": "<id>"
+        }
+      },
+      {
+        "event": "stopped",
+        "data": {
+          "turn_id": "<id>",
+          "tools": 0,
+          "partial": false
+        }
+      },
+      {
+        "event": "done",
+        "data": {}
+      }
+    ]
+  }
+}

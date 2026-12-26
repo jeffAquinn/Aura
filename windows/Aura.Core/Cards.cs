@@ -9,6 +9,71 @@ public sealed record CardAction
     public required string Tool { get; init; }
     public required JsonElement Args { get; init; }
     public required string Description { get; init; }
+    /// <summary>A plan's card (`make_plan`): the plan as the server checked it, kept as it came.</summary>
+    public JsonElement? Plan { get; init; }
+    /// <summary>A card raised while a plan runs: which step of which plan it serves, kept as it came.</summary>
+    public JsonElement? Step { get; init; }
+
+    /// <summary>The plan this card asks to start, where it is a plan's card and the plan can be read.
+    /// A plan that can't be read is no reason to lose the card: the description says in words what
+    /// is asked, and the card is answered by its id either way.</summary>
+    public CardPlan? PlanAsked() => Kept<CardPlan>(Plan);
+
+    /// <summary>The step this card serves, where a plan raised it and the step can be read.</summary>
+    public CardStep? StepServed() => Kept<CardStep>(Step);
+
+    private static T? Kept<T>(JsonElement? kept) where T : class
+    {
+        if (kept is not { ValueKind: JsonValueKind.Object } value)
+        {
+            return null;
+        }
+        try
+        {
+            return Wire.Read<T>(value.GetRawText());
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+}
+
+/// <summary>A plan as the server checked it (contract/v1/: plan-card): its goal and its steps, each
+/// with the id the server gave it.</summary>
+public sealed record CardPlan
+{
+    public required string Goal { get; init; }
+    public required IReadOnlyList<CardPlanStep> Steps { get; init; }
+    /// <summary>The running plan this one would take the place of, if there is one.</summary>
+    public ReplacedPlan? Replaces { get; init; }
+}
+
+public sealed record CardPlanStep
+{
+    public required string Id { get; init; }
+    public required string Does { get; init; }
+    public required string Tool { get; init; }
+    /// <summary>The steps that come first, by id.</summary>
+    public IReadOnlyList<string> After { get; init; } = [];
+    public required string DoneWhen { get; init; }
+}
+
+public sealed record ReplacedPlan
+{
+    public required string Id { get; init; }
+    public required string Goal { get; init; }
+}
+
+/// <summary>Which step of which plan a card serves (contract/v1/: plan-step-card).</summary>
+public sealed record CardStep
+{
+    public required string Plan { get; init; }
+    public required string Goal { get; init; }
+    public required string Step { get; init; }
+    public required int Index { get; init; }
+    public required int Total { get; init; }
+    public required string Does { get; init; }
 }
 
 /// <summary>An approval card: the actions that wait, bound to the card's own id. A card with no id
@@ -54,8 +119,40 @@ public enum AfterAnswer
     ReadTheStream,
 }
 
+/// <summary>How a turn's stream ended, as the app saw it. Only <see cref="TurnReader"/> makes one,
+/// from the lines it was fed, so one that exists says what was really read.</summary>
+public sealed class StreamEnd
+{
+    internal StreamEnd(bool whole, bool failed, bool stopped, IReadOnlyList<Card> cards) =>
+        (Whole, Failed, Stopped, Cards) = (whole, failed, stopped, cards);
+
+    /// <summary>Every event was read, and the stream ended with `done` and nothing after it.</summary>
+    public bool Whole { get; }
+
+    /// <summary>The server said the turn failed (`error`).</summary>
+    public bool Failed { get; }
+
+    /// <summary>The server said the turn was stopped (`stopped`).</summary>
+    public bool Stopped { get; }
+
+    /// <summary>The cards the stream raised. A turn stops at its first, so a whole stream holds one or none.</summary>
+    public IReadOnlyList<Card> Cards { get; }
+}
+
+/// <summary>What the app does once a turn's stream has ended.</summary>
+public enum AfterStream
+{
+    /// <summary>The stream doesn't say what waits. Ask the server before anything is shown as
+    /// settled. It is the first of the three, so a value nobody set means this.</summary>
+    AskWhatWaits,
+    /// <summary>The turn ran to one card and waits there: show that card.</summary>
+    ShowTheCard,
+    /// <summary>The turn ran to its end and raised no card: it left nothing waiting.</summary>
+    NothingWaits,
+}
+
 /// <summary>The rules a client keeps with a card (contract/v1/: approval-card, approval-stale,
-/// approval-no-id, approval-not-started).</summary>
+/// approval-no-id, approval-not-started, plan-card, chat-failed).</summary>
 public static class CardRules
 {
     /// <summary>The route that says what waits now. Never the conversation's route, which is not in
@@ -88,6 +185,20 @@ public static class CardRules
     /// <summary>After any answer that is not a 2xx, a failure of the server included, the app asks
     /// what waits. A status alone doesn't say whether the card still does.</summary>
     public static AfterAnswer After(int status) => status is >= 200 and < 300 ? AfterAnswer.ReadTheStream : AfterAnswer.AskWhatWaits;
+
+    /// <summary>After a stream that broke, the app asks what waits (Aura's review, 2026-12-25). A
+    /// card may have been raised that the person never saw: in an `approval` event that couldn't be
+    /// read, or after the point where the connection dropped or the stream stopped short of `done`.
+    /// No stream at all means the same. So does a turn the server says failed or was stopped: neither
+    /// says whether a card still waits, and a Stop can land after the server has a card and before
+    /// it has sent it (the security review of 2026-12-25). Only a stream read whole, of a turn that
+    /// ran to its end or to its card, is taken at its word.</summary>
+    public static AfterStream AfterTheStream(StreamEnd? end) => end switch
+    {
+        { Whole: true, Failed: false, Stopped: false, Cards.Count: 0 } => AfterStream.NothingWaits,
+        { Whole: true, Failed: false, Stopped: false, Cards.Count: 1 } => AfterStream.ShowTheCard,
+        _ => AfterStream.AskWhatWaits,
+    };
 }
 
 /// <summary>An answer that is not a 2xx, as the person reads it.</summary>

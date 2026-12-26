@@ -6,6 +6,30 @@ namespace Aura.Core.Tests;
 [TestClass]
 public sealed class StreamTests
 {
+    /// <summary>Every stream in contract/v1/, by name.</summary>
+    public static readonly string[] Streams =
+        ["approval-allowed", "approval-card", "approval-denied", "chat-failed", "chat-stopped", "chat-turn", "plan-card", "plan-step-card"];
+
+    /// <summary>One example's stream as the lines the server writes: an event line, a data line and
+    /// an empty line for each event.</summary>
+    public static string[] Lines(Example example) =>
+    [
+        .. example.Response.GetProperty("events").EnumerateArray().SelectMany(recorded => new[]
+        {
+            $"event: {recorded.GetProperty("event").GetString()}", $"data: {Contract.Filled(recorded.GetProperty("data"))}", "",
+        }),
+    ];
+
+    /// <summary>The fields of a recorded event that the library reads into nothing, by example, each
+    /// as `event: path`. A field the server adds to an event fails here until it is read or written
+    /// down, as with the answers. A plan and a step are held through the types that read them.</summary>
+    private static readonly Dictionary<string, string[]> Ignored = new()
+    {
+        ["chat-stopped"] = ["stopped: tools", "stopped: turn_id"],
+        ["plan-card"] = ["approval: actions[].plan.criteria", "approval: actions[].plan.gaps", "approval: actions[].plan.steps[].check",
+            "approval: actions[].plan.steps[].check_line"],
+    };
+
     /// <summary>One example's stream through the parser, a line at a time, as the client feeds it.</summary>
     public static List<TurnEvent> Read(Example example)
     {
@@ -25,7 +49,7 @@ public sealed class StreamTests
     public void EveryStreamedEventIsOneTheLibraryKnows()
     {
         var streams = Contract.Examples.Where(example => example.Streams).ToArray();
-        CollectionAssert.AreEqual(new[] { "approval-allowed", "approval-card", "approval-denied", "chat-turn" }, streams.Select(example => example.Name).ToArray());
+        CollectionAssert.AreEqual(Streams, streams.Select(example => example.Name).ToArray());
         foreach (var example in streams)
         {
             var events = Read(example);
@@ -37,6 +61,57 @@ public sealed class StreamTests
         var reply = Read(Contract.Named("chat-turn"));
         Assert.IsTrue(reply[0] is ModelNamed { Provider.Length: > 0, Model.Length: > 0 } && reply.OfType<ReplyText>().Any(text => text.Text.Length > 0));
         Assert.IsTrue(Read(Contract.Named("approval-allowed")).OfType<StatusLine>().Any(status => status.Text.Length > 0));
+    }
+
+    [TestMethod]
+    public void EveryFieldOfARecordedEventIsReadOrWrittenDown()
+    {
+        foreach (var example in Streams.Select(Contract.Named))
+        {
+            var unread = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var (recorded, read) in example.Response.GetProperty("events").EnumerateArray().Zip(Read(example)))
+            {
+                var name = recorded.GetProperty("event").GetString()!;
+                using var data = System.Text.Json.JsonDocument.Parse(Contract.Filled(recorded.GetProperty("data")));
+                unread.UnionWith(Contract.Unread(data.RootElement, read is CardRaised raised ? raised.Card : read).Select(path => $"{name}: {path}"));
+                if (read is CardRaised { Card: var card })
+                {
+                    // A plan and a step are kept as they came and read on demand: held through those types.
+                    foreach (var (action, asked) in card.Actions.Zip(data.RootElement.GetProperty("actions").EnumerateArray()))
+                    {
+                        Assert.AreEqual(asked.TryGetProperty("plan", out var plan), action.PlanAsked() is not null, $"{example.Name}: the plan");
+                        Assert.AreEqual(asked.TryGetProperty("step", out var step), action.StepServed() is not null, $"{example.Name}: the step");
+                        unread.UnionWith(Contract.Unread(plan, action.PlanAsked(), "actions[].plan").Select(path => $"{name}: {path}"));
+                        unread.UnionWith(Contract.Unread(step, action.StepServed(), "actions[].step").Select(path => $"{name}: {path}"));
+                    }
+                }
+            }
+            var ignored = Ignored.GetValueOrDefault(example.Name, []).Order(StringComparer.Ordinal).ToArray();
+            CollectionAssert.AreEqual(ignored, unread.ToArray(), $"{example.Name}: unread [{string.Join(", ", unread)}], written down [{string.Join(", ", ignored)}]");
+        }
+        Assert.IsTrue(Ignored.Keys.All(Streams.Contains));
+    }
+
+    [TestMethod]
+    public void APlansCardCarriesThePlanAndAStepsCardItsStep()
+    {
+        var asks = Read(Contract.Named("plan-card")).OfType<CardRaised>().Single().Card;
+        Assert.IsTrue(asks.ApprovalId.Length > 0 && asks.Actions is [{ Tool: "make_plan", Description.Length: > 0 }]);
+        var plan = asks.Actions[0].PlanAsked()!;
+        Assert.IsTrue(plan is { Goal: "Write a note on tides", Replaces: null } && asks.Actions[0].StepServed() is null);
+        Assert.IsTrue(plan.Steps is [{ Id: "s1", Tool: "search_vault", After.Count: 0, DoneWhen: "listed" },
+            { Id: "s2", Does: "Save the note", Tool: "write_file", After: ["s1"], DoneWhen: "saved" }]);
+        // A plan's card is answered as any card is, and Deny is the answer when the person gives none.
+        Assert.AreEqual("deny", Contract.Named("plan-card").Client!.Value.GetProperty("default").GetString());
+        Assert.IsTrue(CardRules.WhenNoneIsGiven(asks) is { Approvals: [false] } none && none.ApprovalId == asks.ApprovalId);
+        var serves = Read(Contract.Named("plan-step-card")).OfType<CardRaised>().Single().Card;
+        Assert.IsTrue(serves.Actions is [{ Tool: "write_file" }] && serves.Actions[0].PlanAsked() is null);
+        Assert.IsTrue(serves.Actions[0].StepServed() is { Plan.Length: > 0, Goal: "Write a note on tides", Step: "s2", Index: 2, Total: 2, Does: "Save the note" });
+        // A plan or a step that can't be read doesn't lose the card: it is still shown, by its words, and answered by its id.
+        var odd = Feed("event: approval", "data: {\"actions\": [{\"tool\": \"make_plan\", \"args\": {}, \"description\": \"Start this plan?\", "
+            + "\"plan\": {\"steps\": 7}, \"step\": \"s2\"}], \"approval_id\": \"a-1\"}", "");
+        Assert.IsTrue(odd is [CardRaised { Card: { ApprovalId: "a-1", Actions: [{ Tool: "make_plan" }] } card }]
+            && card.Actions[0].PlanAsked() is null && card.Actions[0].StepServed() is null && CardRules.Deny(card).Approvals is [false]);
     }
 
     [TestMethod]
@@ -102,12 +177,11 @@ public sealed class StreamTests
     [TestMethod]
     public void ATurnThatFailsOrIsStoppedSaysSo()
     {
-        // The server ends such a turn with an `error` or a `stopped` event before `done`. contract/v1/ has
-        // no example of either yet, so these are the lines as the server writes them (server.py, broadcast.py)
-        // and as the Mac app reads them. Passed over, a turn that failed showed the person nothing.
-        var failed = Feed("event: model", "data: {\"provider\": \"ollama\", \"model\": \"m\"}", "", "event: thinking", "data: {\"turn_id\": \"t-1\"}", "",
-            "event: error", "data: {\"message\": \"Aura can't reach its language model. Make sure Ollama is running, then try again.\"}", "", "event: done", "data: {}", "");
-        Assert.IsTrue(failed is [ModelNamed, Thinking, TurnFailed { Message: "Aura can't reach its language model. Make sure Ollama is running, then try again." }, Done]);
+        // The server ends such a turn with an `error` or a `stopped` event before `done` (chat-failed,
+        // chat-stopped). Passed over, a turn that failed showed the person nothing.
+        var words = Contract.Named("chat-failed").Response.GetProperty("events")[2].GetProperty("data").GetProperty("message").GetString()!;
+        Assert.IsTrue(words.Length > 20 && Read(Contract.Named("chat-failed")) is [ModelNamed, Thinking, TurnFailed failed, Done] && failed.Message == words);
+        Assert.IsTrue(Read(Contract.Named("chat-stopped")) is [ModelNamed, Thinking, TurnStopped { Partial: false }, Done]);
         Assert.IsTrue(Feed("event: stopped", "data: {\"turn_id\": \"t-1\", \"tools\": 1, \"partial\": true}", "") is [TurnStopped { Partial: true }]);
         Assert.IsTrue(Feed("event: stopped", "data: {}", "") is [TurnStopped { Partial: false }]);
         Assert.ThrowsExactly<System.Text.Json.JsonException>(() => Feed("event: error", "data: {}", ""));  // a failure with no words is not one

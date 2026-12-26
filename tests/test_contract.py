@@ -18,7 +18,7 @@ from pathlib import Path
 
 import contract_recorder as contract
 import pytest
-from conftest import call, make_aura, tool_turn
+from conftest import ScriptedModel, call, make_aura, tool_turn
 from contract_recorder import ContractError, Recorder
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
@@ -31,7 +31,7 @@ KEY = "tvly-" + "k" * 28  # a stored key, so that a test can see none is ever wr
 SOURCE = Path(__file__).read_text()
 # Every example in contract/v1/, by name. The folder holds exactly these, and each is held by one
 # exchange below.
-EXAMPLES = {"status", "chat-turn", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
+EXAMPLES = {"status", "chat-turn", "chat-failed", "chat-stopped", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
             "approval-no-id", "approval-not-started", "approval-waiting", "approval-none-waiting", "stop-nothing-running",
             "error-no-token", "error-wrong-host", "error-not-json", "error-invalid-body", "error-busy",
             "permissions-list", "permissions-change", "permissions-floor-refused",
@@ -65,10 +65,10 @@ class Keeper:
         pass
 
 
-def serve(settings, tmp_path, *script) -> Recorder:
+def serve(settings, tmp_path, *script, keeper: Keeper | None = None) -> Recorder:
     aura, _ = make_aura(settings, *script, model=MODEL)
     aura.toolbox.secrets.set("tavily_api_key", KEY)
-    client = TestClient(create_app(aura, TOKEN, Keeper()), base_url="http://127.0.0.1")
+    client = TestClient(create_app(aura, TOKEN, keeper or Keeper()), base_url="http://127.0.0.1")
     server = Recorder(client, TOKEN, tmp_path, settings.vault_dir, never=(KEY,))
     server.aura = aura  # for a test that stands in for something the server reaches (a custom server)
     return server
@@ -169,6 +169,92 @@ def test_the_errors_every_client_meets(settings, tmp_path):
                         "POST", "/v1/chat", {"text": "Hi"})
     finally:
         server.client.app.state.turn.release()
+
+
+# ── a turn that fails, a turn that is stopped, and a plan's cards (Aura's review of packet 8) ──
+
+
+def test_a_turn_that_fails_says_so_and_still_ends(settings, tmp_path, monkeypatch):
+    server = serve(settings, tmp_path, AIMessage("x"))
+
+    def full(*args, **kwargs):  # the model's own trouble, as the server meets it
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(ScriptedModel, "_generate", full)
+    server.exchange("chat-failed", "A turn that fails: an `error` event with a sentence for the person, and nothing of the "
+                    "failure in it. The stream still ends with `done`, and the turn is over: the next message starts a new one.",
+                    "POST", "/v1/chat", {"text": "Hi"})
+    assert [event["event"] for event in kept("chat-failed")["response"]["events"]] == ["model", "thinking", "error", "done"]
+    assert "No space" not in json.dumps(kept("chat-failed"))
+
+
+def test_a_turn_that_is_stopped_says_so_and_ends(settings, tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from aura.brain import TurnCancelled
+
+    started, told = threading.Event(), threading.Event()
+
+    class Told(Keeper):
+        def cancel(self) -> None:  # Stop reaches the model that is answering
+            told.set()
+
+    def working(*args, **kwargs):  # a model that answers until it is told to stop
+        started.set()
+        told.wait(10)
+        raise TurnCancelled
+
+    monkeypatch.setattr(ScriptedModel, "_generate", working)
+    server = serve(settings, tmp_path, AIMessage("x"), keeper=Told())
+
+    def stream() -> None:
+        server.exchange("chat-stopped", "A turn the person stopped: a `stopped` event, then `done`. `tools` is how many steps "
+                        "had run, and `partial` whether anything had run or been said before the stop.",
+                        "POST", "/v1/chat", {"text": "Hi"})
+
+    with ThreadPoolExecutor(1) as pool:
+        turn = pool.submit(stream)
+        try:
+            assert started.wait(10)
+            running = server.client.get("/v1/health", headers={"Authorization": f"Bearer {TOKEN}"}).json()["active_turn"]["id"]
+            server.exchange("stop-running", "Stopping a turn that runs, by the id its stream began with (`thinking`). A stop that "
+                            "names its turn can never stop another that has begun since. The answer comes once the turn has "
+                            "ended and been cleaned up, and says so: `stopped`, and the turn as it ended. The turn's own stream "
+                            "ends with `stopped` and `done` (`chat-stopped`).", "POST", "/v1/stop", {"turn_id": running},
+                            varies={"turn.id": contract.ID, "turn.started": contract.TIME})
+        finally:
+            told.set()
+        turn.result(10)  # the turn's own exchange, held to its example like any other
+    assert [event["event"] for event in kept("chat-stopped")["response"]["events"]] == ["model", "thinking", "stopped", "done"]
+    assert kept("stop-running")["request"]["body"] == {"turn_id": "<id>"}
+    assert kept("stop-running")["response"]["body"]["stopped"] is True
+    assert kept("stop-running")["response"]["body"]["turn"]["state"] == "stopped"
+
+
+def test_a_plan_and_a_step_of_it_each_wait_at_a_card(settings, tmp_path):
+    import dataclasses
+
+    settings = dataclasses.replace(settings, guided_path=True)
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    (settings.vault_dir / "tides.md").write_text("Tides follow the moon.\n")
+    steps = [{"does": "Find notes on tides", "tool": "search_vault", "done_when": "listed"},
+             {"does": "Save the note", "tool": "write_file", "done_when": "saved", "after": [1],
+              "check": {"kind": "contains", "path": "Knowledge/tides-note.md", "text": "moon"}}]
+    server = serve(settings, tmp_path, tool_turn(call("make_plan", goal="Write a note on tides", steps=steps)),
+                   tool_turn(call("search_vault", query="tides")),
+                   tool_turn(call("write_file", path="Knowledge/tides-note.md", content="Tides follow the moon.")),
+                   AIMessage("Saved it."))
+    card = server.exchange("plan-card", "A turn that stops at a plan's card: one action, `make_plan`, which carries the plan "
+                           "as checked (`plan`): its goal and its steps. It is answered as any card is, and Deny is the answer "
+                           "when the person gives none. Nothing of the plan has run.",
+                           "POST", "/v1/chat", {"text": "Make a plan for a note on tides."}, client=CARD)
+    assert not (settings.vault_dir / "Knowledge" / "tides-note.md").exists()
+    server.exchange("plan-step-card", "The plan is allowed and runs until a step needs the person: that step's card carries "
+                    "which step of which plan it serves (`step`). A client that shows neither `plan` nor `step` still shows "
+                    "the card and answers it by its id.", "POST", "/v1/approvals", answer(card, "allow"),
+                    varies={"step.plan": contract.ID})
+    assert not (settings.vault_dir / "Knowledge" / "tides-note.md").exists()
 
 
 # ── Settings: Permissions, the connections, custom servers, the cloud model (T2) ────────────
@@ -452,6 +538,17 @@ def test_a_card_whose_default_became_allow_fails():
     ("chat-turn", "a new field", lambda e: e["response"]["events"][2]["data"].update(tone="warm")),
     ("approval-card", "an action's wording", lambda e: e["response"]["events"][2]["data"]["actions"][0].update(description="make it")),
     ("approval-denied", "the fixed denial line", lambda e: e["response"]["events"][1]["data"].update(text="Denied.")),
+    ("chat-failed", "the failure's words", lambda e: e["response"]["events"][2]["data"].update(message="OSError: No space left")),
+    ("chat-failed", "the end after a failure", lambda e: e["response"]["events"].pop()),
+    ("chat-stopped", "the stop's name", lambda e: e["response"]["events"][2].update(event="cancelled")),
+    ("chat-stopped", "whether anything had run", lambda e: e["response"]["events"][2]["data"].update(partial=True)),
+    ("stop-running", "that the turn was stopped", lambda e: e["response"]["body"].update(stopped=False)),
+    ("stop-running", "how the turn ended", lambda e: e["response"]["body"]["turn"].update(state="done")),
+    ("stop-running", "a stop that names no turn", lambda e: e["request"]["body"].pop("turn_id")),
+    ("plan-card", "a step's id", lambda e: e["response"]["events"][2]["data"]["actions"][0]["plan"]["steps"][0].update(id="s9")),
+    ("plan-card", "the plan left out", lambda e: e["response"]["events"][2]["data"]["actions"][0].pop("plan")),
+    ("plan-card", "the default", lambda e: e["client"].update(default="allow")),
+    ("plan-step-card", "the step the card serves", lambda e: e["response"]["events"][3]["data"]["actions"][0]["step"].update(step="s1")),
     ("error-no-token", "the status", lambda e: e["response"].update(status=403)),
     ("error-no-token", "the error's words", lambda e: e["response"]["body"].update(error="No.")),
     ("error-wrong-host", "the status", lambda e: e["response"].update(status=400)),

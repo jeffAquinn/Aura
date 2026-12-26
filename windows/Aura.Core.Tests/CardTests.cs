@@ -48,8 +48,18 @@ public sealed class CardTests
         Same(Contract.Named("approval-allowed").Request, App.Answer(CardRules.Allow(card)), "approval-allowed");
         Same(Contract.Named("approval-waiting").Request, App.WhatWaits(), "approval-waiting");
         Same(Contract.Named("status").Request, App.Get("/v1/status"), "status");
-        var said = Contract.Named("chat-turn").Request;
-        Same(said, App.Chat(said.GetProperty("body").GetProperty("text").GetString()!), "chat-turn");
+        foreach (var name in new[] { "chat-turn", "chat-failed", "chat-stopped", "approval-card", "plan-card" })
+        {
+            var said = Contract.Named(name).Request;
+            Same(said, App.Chat(said.GetProperty("body").GetProperty("text").GetString()!), name);
+        }
+        // A stop names its turn, by the id the turn's stream began with, or it isn't built.
+        var turn = StreamTests.Read(Contract.Named("chat-stopped")).OfType<Thinking>().Single().TurnId;
+        Same(Contract.Named("stop-running").Request, App.Stop(turn), "stop-running");
+        Assert.IsTrue(turn.Length > 0 && Contract.Named("stop-running").Request.GetProperty("body").GetProperty("turn_id").GetString() == turn);
+        Assert.ThrowsExactly<ArgumentException>(() => App.Stop(""));
+        Assert.ThrowsExactly<ArgumentException>(() => App.Stop("  "));
+        Same(Contract.Named("plan-step-card").Request, App.Answer(CardRules.Allow(Raised())), "plan-step-card");
     }
 
     [TestMethod]
@@ -116,5 +126,133 @@ public sealed class CardTests
         // The route it asks is in the contract's core, and the conversation's route is not.
         Assert.IsTrue(Contract.CoreRoutes.ContainsKey($"GET {CardRules.WaitingRoute}") && App.WhatWaits().Path == CardRules.WaitingRoute);
         Assert.IsFalse(Contract.CoreRoutes.Keys.Any(route => route.Contains("/v1/conversation")));
+    }
+
+    /// <summary>What the rules say once these lines have been read and the connection has closed.</summary>
+    private static (AfterStream Next, StreamEnd End, TurnEvent[] Events) Ended(IEnumerable<string> lines)
+    {
+        var reader = new TurnReader();
+        TurnEvent[] events = [.. lines.Select(reader.Feed).Where(read => read is not null).Select(read => read!)];
+        return (CardRules.AfterTheStream(reader.End()), reader.End(), events);
+    }
+
+    [TestMethod]
+    public void AWholeStreamIsTakenAtItsWord()
+    {
+        var after = new Dictionary<string, AfterStream>
+        {
+            ["approval-card"] = AfterStream.ShowTheCard, ["plan-card"] = AfterStream.ShowTheCard, ["plan-step-card"] = AfterStream.ShowTheCard,
+            ["chat-turn"] = AfterStream.NothingWaits,
+            ["approval-denied"] = AfterStream.NothingWaits, ["approval-allowed"] = AfterStream.NothingWaits,
+            // A turn the server says failed or was stopped: neither says whether a card still waits.
+            ["chat-failed"] = AfterStream.AskWhatWaits, ["chat-stopped"] = AfterStream.AskWhatWaits,
+        };
+        CollectionAssert.AreEquivalent(StreamTests.Streams, after.Keys.ToArray());
+        foreach (var (name, next) in after)
+        {
+            var (said, end, events) = Ended(StreamTests.Lines(Contract.Named(name)));
+            Assert.AreEqual(next, said, name);
+            Assert.IsTrue(end.Whole && !events.OfType<Unreadable>().Any(), name);
+            Assert.IsTrue(end.Failed == (name == "chat-failed") && end.Stopped == (name == "chat-stopped"), name);
+            // The card to show is the one the stream raised, under its own id.
+            var raised = StreamTests.Read(Contract.Named(name)).OfType<CardRaised>().Select(card => card.Card.ApprovalId).ToArray();
+            CollectionAssert.AreEqual(raised, end.Cards.Select(card => card.ApprovalId).ToArray(), name);
+            Assert.AreEqual(next == AfterStream.ShowTheCard ? 1 : 0, end.Cards.Count, name);
+        }
+        // A Stop can land after the server has a card and before it has sent it (the security review of
+        // 2026-12-25): the stream is whole, shows no card, and one waits. And a stop after a card was
+        // shown asks too: the answer is the card, from the server and not from what was read.
+        var stopped = StreamTests.Lines(Contract.Named("chat-stopped"));
+        string[] advice = ["event: advice", "data: {\"id\": \"abc\", \"problem\": \"The plan is long for this model.\"}", ""];
+        var unseen = Ended([.. stopped[..6], .. advice, .. stopped[6..]]);
+        Assert.IsTrue(unseen.Next == AfterStream.AskWhatWaits && unseen.End is { Whole: true, Stopped: true, Cards.Count: 0 });
+        var seen = Ended([.. StreamTests.Lines(Contract.Named("approval-card"))[..9], .. stopped[6..]]);
+        Assert.IsTrue(seen.Next == AfterStream.AskWhatWaits && seen.End is { Whole: true, Stopped: true, Cards.Count: 1 });
+        // The keep-alive comment changes nothing, wherever it comes: before, between, and after the end.
+        string[] working = [": working", ""];
+        var turn = StreamTests.Lines(Contract.Named("approval-card"));
+        Assert.AreEqual(AfterStream.ShowTheCard, Ended([.. working, .. turn[..3], .. working, .. turn[3..], .. working]).Next);
+    }
+
+    [TestMethod]
+    public void AStreamThatStopsShortLeadsToAskingWhatWaits()
+    {
+        // A dropped connection, at every line of every recorded stream: whatever was read so far, the
+        // stream didn't reach its end, so nothing it showed says what waits now.
+        foreach (var example in StreamTests.Streams.Select(Contract.Named))
+        {
+            var lines = StreamTests.Lines(example);
+            for (var read = 0; read < lines.Length; read++)
+            {
+                var (next, end, _) = Ended(lines[..read]);
+                Assert.IsTrue(next == AfterStream.AskWhatWaits && !end.Whole, $"{example.Name}, cut after {read} of {lines.Length} lines");
+            }
+        }
+        // No stream at all, and an end nobody made: both ask.
+        Assert.AreEqual(AfterStream.AskWhatWaits, CardRules.AfterTheStream(new TurnReader().End()));
+        Assert.AreEqual(AfterStream.AskWhatWaits, CardRules.AfterTheStream(null));
+        Assert.AreEqual(AfterStream.AskWhatWaits, Enum.GetValues<AfterStream>().Single(value => (int)value == 0));  // a value nobody set asks, too
+        // Only the reader makes an end, from the lines it was fed.
+        Assert.AreEqual(0, typeof(StreamEnd).GetConstructors().Length);
+        Assert.IsTrue(typeof(StreamEnd).GetProperties().All(property => property.SetMethod is null));
+    }
+
+    [TestMethod]
+    public void AStreamWithAnEventThatCantBeReadLeadsToAskingWhatWaits()
+    {
+        var card = StreamTests.Lines(Contract.Named("approval-card"));
+        Assert.IsTrue(card[6] == "event: approval" && card[7].Contains("\"approval_id\""));
+        // The card's own event, unreadable in each way it can be. The rest of the stream is read, `done`
+        // included, and the card is still lost to the person unless the app asks.
+        string[][] broken =
+        [
+            [.. card[..7], "data: {\"actions\": []}", .. card[8..]],  // a card with no id
+            [.. card[..7], "data: {\"actions\": [{\"tool\": \"create_folder\"}], \"approval_id\": \"a-1\"}", .. card[8..]],  // an action that lacks its words
+            [.. card[..7], "data: {not json", .. card[8..]],
+            [.. card[..7], .. card[8..]],  // no data line
+            [.. card[..7], card[7], card[7], .. card[8..]],  // two data lines
+            [.. card[..6], "approval: " + card[7], .. card[8..]],  // a line that is none of the stream's
+        ];
+        foreach (var lines in broken)
+        {
+            var (next, end, events) = Ended(lines);
+            Assert.AreEqual(AfterStream.AskWhatWaits, next, string.Join("|", lines));
+            Assert.IsTrue(!end.Whole && end.Cards.Count == 0 && events.OfType<Unreadable>().Any(unreadable => unreadable.Why.Length > 0), string.Join("|", lines));
+            Assert.IsInstanceOfType<Done>(events[^1], "the reading goes on to the stream's end");
+        }
+        // Why is one of the library's own sentences, and never text from the stream.
+        var odd = Ended([.. card[..7], "data: {\"actions\": nulAWORDFROMTHESTREAM}", .. card[8..]]);
+        Assert.IsTrue(odd.Next == AfterStream.AskWhatWaits && odd.Events.OfType<Unreadable>().Single().Why is { Length: > 0 } why && !why.Contains("AWORD"));
+        // A line no reader of UTF-8 hands over (half a character) fails in its own way. The reading can
+        // go on after it, and it still ends at asking.
+        var reader = new TurnReader();
+        foreach (var line in card[..7])
+        {
+            reader.Feed(line);
+        }
+        reader.Feed("data: {\"actions\": [], \"approval_id\": \"a-\ud800\"}");
+        try
+        {
+            reader.Feed("");
+            Assert.Fail("half a character was read");
+        }
+        catch (Exception error) when (error is not AssertFailedException)
+        {
+        }
+        Assert.IsTrue(card[9..].Select(reader.Feed).Last(read => read is not null) is Done);
+        Assert.IsTrue(CardRules.AfterTheStream(reader.End()) == AfterStream.AskWhatWaits && !reader.End().Whole);
+        // Any event that can't be read, not only one named a card: it may have been one.
+        var reply = StreamTests.Lines(Contract.Named("chat-turn"));
+        Assert.AreEqual(AfterStream.NothingWaits, Ended(reply).Next);
+        Assert.AreEqual(AfterStream.AskWhatWaits, Ended([.. reply[..6], "event: text", "data: {}", "", .. reply[6..]]).Next);
+        Assert.AreEqual(AfterStream.AskWhatWaits, Ended([.. reply[..6], "something else", .. reply[6..]]).Next);
+        // An event the library has no type for is passed over, as before: it is read, and it is no card.
+        Assert.AreEqual(AfterStream.NothingWaits, Ended([.. reply[..6], "event: something_new", "data: {\"a\": 1}", "", .. reply[6..]]).Next);
+        // Nothing follows the stream's end, and a turn stops at its first card.
+        Assert.AreEqual(AfterStream.AskWhatWaits, Ended([.. reply, "event: text", "data: {\"text\": \"more\"}", ""]).Next);
+        Assert.AreEqual(AfterStream.AskWhatWaits, Ended([.. reply, "event: done", "data: {}", ""]).Next);
+        Assert.AreEqual(AfterStream.AskWhatWaits, Ended([.. reply, "event: text"]).Next);
+        var twice = Ended([.. card[..9], .. card[6..]]);
+        Assert.IsTrue(twice.Next == AfterStream.AskWhatWaits && twice.End is { Whole: true, Cards.Count: 2 });
     }
 }

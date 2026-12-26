@@ -85,6 +85,7 @@ struct ContractTests {
         "approval-waiting": { try decoder.decode(Waiting.self, from: $0) },
         "approval-none-waiting": { try decoder.decode(Waiting.self, from: $0) },
         "stop-nothing-running": { try decoder.decode(Stopped.self, from: $0) },
+        "stop-running": { try decoder.decode(Stopped.self, from: $0) },
     ]
     struct Waiting: Decodable { let pending: PendingApproval? }
     /// What `AuraClient.stopTurn` reads of the answer.
@@ -102,6 +103,7 @@ struct ContractTests {
         "custom-servers-review": ["reviews[].created", "reviews[].error", "reviews[].kind", "reviews[].origin", "reviews[].progress"],
         "custom-servers-one": ["servers[].approvedAt"],
         "stop-nothing-running": ["turn"],
+        "stop-running": ["turn"],
     ]
     /// A field the app reads into a property of another name (its coding key says so): not ignored.
     static let renamed = ["families[].rows[].default": "usual"]
@@ -190,7 +192,7 @@ struct ContractTests {
 
     @Test func everyStreamedEventIsOneTheAppsParserKnows() throws {
         let streams = try Self.examples().filter { $0.events != nil }
-        #expect(streams.count >= 4)
+        #expect(streams.count >= 8)
         for example in streams {
             #expect((example.response["content_type"] as? String)?.hasPrefix("text/event-stream") == true, "\(example.name)")
             let events = try Self.parsed(example).events
@@ -206,6 +208,33 @@ struct ContractTests {
         #expect(try Self.parsed(Self.example("approval-allowed")).events == [
             .thinking, .status("[Tool: File_System_Tool] Creating folder 'Project Aura'..."), .text("Created it."), .done,
         ])
+    }
+
+    /// A turn that fails, one that is stopped, and a plan's two cards (Aura's review of packet 8):
+    /// each is read by the app's own parser, with nothing dropped.
+    @Test func aFailedTurnAStoppedTurnAndAPlansCardsAreRead() throws {
+        let model = AuraEvent.model(ModelChoice(provider: "ollama", model: "example-model"))
+        #expect(try Self.parsed(Self.example("chat-failed")).events == [
+            model, .thinking, .error("Something went wrong while Aura was working. Please try again."), .done,
+        ])
+        #expect(try Self.parsed(Self.example("chat-stopped")).events == [model, .thinking, .stopped(partial: false), .done])
+        #expect(try Self.decoder.decode(Stopped.self, from: Self.data(try #require(Self.example("stop-running").body))).stopped)
+        // A stop names the turn it stops, as the app's own does (AuraClient.stopTurn).
+        #expect((try Self.example("stop-running").request["body"] as? [String: Any])?["turn_id"] as? String == "<id>")
+
+        let asks = try Self.parsed(Self.example("plan-card"))
+        guard case let .approval(plans)? = asks.events[2] else { Issue.record("the third event is the plan's card"); return }
+        let plan = try #require(plans.first?.plan)
+        #expect(plans.count == 1 && plans[0].tool == "make_plan" && plans[0].approvalID == "<id>" && plans[0].step == nil)
+        #expect(plan.goal == "Write a note on tides" && plan.steps.map(\.id) == ["s1", "s2"] && plan.replaces == nil)
+        #expect(plan.steps[1].tool == "write_file" && plan.steps[1].after == ["s1"] && plan.steps[1].doneWhen == "saved")
+        // A plan's card is answered as any card is, and Deny is the answer when the person gives none.
+        #expect((try Self.example("plan-card").json["client"] as? [String: Any])?["default"] as? String == "deny")
+
+        let serves = try Self.parsed(Self.example("plan-step-card"))
+        guard case let .approval(steps)? = serves.events[3] else { Issue.record("the fourth event is the step's card"); return }
+        #expect(steps.count == 1 && steps[0].tool == "write_file" && steps[0].plan == nil && steps[0].approvalID == "<id>")
+        #expect(steps[0].step == PlanStepRef(plan: "<id>", goal: "Write a note on tides", step: "s2", index: 2, total: 2, does: "Save the note"))
     }
 
     @Test func aCardBindsItsActionsToItsIdAndDenyIsTheAnswerWhenNoneIsGiven() throws {

@@ -1,0 +1,125 @@
+{
+  "name": "plan-card",
+  "about": "A turn that stops at a plan's card: one action, `make_plan`, which carries the plan as checked (`plan`): its goal and its steps. It is answered as any card is, and Deny is the answer when the person gives none. Nothing of the plan has run.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "Make a plan for a note on tides."
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "events": [
+      {
+        "event": "model",
+        "data": {
+          "provider": "ollama",
+          "model": "example-model"
+        }
+      },
+      {
+        "event": "thinking",
+        "data": {
+          "turn_id": "<id>"
+        }
+      },
+      {
+        "event": "approval",
+        "data": {
+          "actions": [
+            {
+              "tool": "make_plan",
+              "args": {
+                "goal": "Write a note on tides",
+                "steps": [
+                  {
+                    "does": "Find notes on tides",
+                    "tool": "search_vault",
+                    "done_when": "listed"
+                  },
+                  {
+                    "does": "Save the note",
+                    "tool": "write_file",
+                    "done_when": "saved",
+                    "after": [
+                      1
+                    ],
+                    "check": {
+                      "kind": "contains",
+                      "path": "Knowledge/tides-note.md",
+                      "text": "moon"
+                    }
+                  }
+                ]
+              },
+              "description": "Start this plan? Write a note on tides\n\ns1. Find notes on tides [search_vault]. Done when: listed\ns2. Save the note [write_file] (after s1). Done when: saved\n\nApproving starts the plan. It doesn't approve its actions: every step that writes, runs code, searches the web, hands work to the Developer or sends a message still asks you first, and once this conversation holds your private data, anything else that leaves this Mac asks too.",
+              "plan": {
+                "goal": "Write a note on tides",
+                "gaps": [],
+                "steps": [
+                  {
+                    "id": "s1",
+                    "does": "Find notes on tides",
+                    "tool": "search_vault",
+                    "after": [],
+                    "done_when": "listed",
+                    "check": {
+                      "kind": "tool_ok"
+                    },
+                    "check_line": "the tool finished without an error"
+                  },
+                  {
+                    "id": "s2",
+                    "does": "Save the note",
+                    "tool": "write_file",
+                    "after": [
+                      "s1"
+                    ],
+                    "done_when": "saved",
+                    "check": {
+                      "kind": "contains",
+                      "path": "Knowledge/tides-note.md",
+                      "text": "moon"
+                    },
+                    "check_line": "Knowledge/tides-note.md contains “moon”"
+                  }
+                ],
+                "criteria": [],
+                "replaces": null
+              }
+            }
+          ],
+          "approval_id": "<id>"
+        }
+      },
+      {
+        "event": "done",
+        "data": {}
+      }
+    ]
+  },
+  "client": {
+    "default": "deny",
+    "bound": "every answer carries the card's approval_id",
+    "answers": {
+      "deny": {
+        "approvals": [
+          false
+        ],
+        "approval_id": "<id>"
+      },
+      "allow": {
+        "approvals": [
+          true
+        ],
+        "approval_id": "<id>"
+      }
+    }
+  }
+}

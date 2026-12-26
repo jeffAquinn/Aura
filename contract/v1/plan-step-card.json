@@ -1,0 +1,70 @@
+{
+  "name": "plan-step-card",
+  "about": "The plan is allowed and runs until a step needs the person: that step's card carries which step of which plan it serves (`step`). A client that shows neither `plan` nor `step` still shows the card and answers it by its id.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/approvals",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approvals": [
+        true
+      ],
+      "approval_id": "<id>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "events": [
+      {
+        "event": "thinking",
+        "data": {
+          "turn_id": "<id>"
+        }
+      },
+      {
+        "event": "status",
+        "data": {
+          "text": "[Tool: Plan] Checking the plan..."
+        }
+      },
+      {
+        "event": "status",
+        "data": {
+          "text": "[Tool: File_System_Tool] Searching the vault for 'tides'..."
+        }
+      },
+      {
+        "event": "approval",
+        "data": {
+          "actions": [
+            {
+              "tool": "write_file",
+              "args": {
+                "path": "Knowledge/tides-note.md",
+                "content": "Tides follow the moon."
+              },
+              "description": "create file 'Knowledge/tides-note.md' (22 B):\n    │ Tides follow the moon.",
+              "step": {
+                "plan": "<id>",
+                "goal": "Write a note on tides",
+                "step": "s2",
+                "index": 2,
+                "total": 2,
+                "does": "Save the note"
+              }
+            }
+          ],
+          "approval_id": "<id>"
+        }
+      },
+      {
+        "event": "done",
+        "data": {}
+      }
+    ]
+  }
+}
