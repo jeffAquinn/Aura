@@ -40,6 +40,147 @@ public sealed class CardTests
         Assert.IsTrue(waiting.ApprovalId == card.ApprovalId && waiting.Actions.Select(action => action.Tool).SequenceEqual(card.Actions.Select(action => action.Tool)));
     }
 
+    /// <summary>The recorded plan card, with its one action changed before the library reads it.</summary>
+    private static Card PlanCard(Action<JsonObject> change)
+    {
+        var data = JsonNode.Parse(Contract.Filled(Contract.Named("plan-card").Response.GetProperty("events")[2].GetProperty("data")))!.AsObject();
+        change(data["actions"]![0]!.AsObject());
+        return Wire.Read<Card>(data.ToJsonString());
+    }
+
+    [TestMethod]
+    public void APlansCardWhosePlanCantBeReadCanOnlyBeDenied()
+    {
+        // As recorded, the plan is read and the card may be allowed like any other.
+        var plan = PlanCard(_ => { });
+        Assert.IsTrue(CardRules.MayAllow(plan) && CardRules.Allow(plan).Approvals is [true] && plan.Actions[0].PlanAsked() is { Steps.Count: 2 });
+        Assert.AreEqual(CardRules.PlanTool, plan.Actions[0].Tool);
+        Assert.IsTrue(CardRules.MayAllow(Raised()) && CardRules.MayAllow(StreamTests.Read(Contract.Named("plan-step-card")).OfType<CardRaised>().Single().Card));
+        // A plan the app can't show, in each way that can come about: the card is kept, and it offers Deny only.
+        Action<JsonObject>[] unseen =
+        [
+            action => action.Remove("plan"),  // a plan's card with no plan at all
+            action => action["plan"] = null,
+            action => action["plan"] = new JsonObject(),
+            action => action["plan"] = "Write a note on tides",
+            action => action["plan"]!["steps"] = 7,
+            action => action["plan"]!["steps"] = new JsonArray(),  // a plan of no steps shows nothing either
+            action => action["plan"]!.AsObject().Remove("goal"),
+            action => action["plan"]!["steps"]![0]!.AsObject().Remove("does"),
+            action => action["plan"]!["steps"] = new JsonArray((JsonNode?)null),  // a step that is nothing
+            action => action["plan"]!["steps"]!.AsArray().Add(null),
+            action => action["plan"]!["goal"] = "  ",  // a plan that doesn't say what it is for
+            action => action["plan"]!["steps"]![1]!["does"] = "",  // a step that doesn't say what it does
+            action => action["plan"]!["steps"]![0]!["id"] = " ",
+            action => action["tool"] = "create_folder",  // another tool's card that carries a plan the app can't read
+        ];
+        foreach (var (change, at) in unseen.Select((change, at) => (change, at)))
+        {
+            var card = PlanCard(action =>
+            {
+                change(action);
+                if (at == unseen.Length - 1)
+                {
+                    action["plan"] = new JsonObject { ["steps"] = 7 };
+                }
+            });
+            Assert.IsTrue(card.ApprovalId.Length > 0 && card.Actions is [{ Description.Length: > 0 }], $"case {at}: the card is still read");
+            Assert.IsFalse(CardRules.MayAllow(card), $"case {at}");
+            Assert.IsTrue(CardRules.Deny(card).Approvals is [false] && CardRules.WhenNoneIsGiven(card).Approvals is [false], $"case {at}: Deny is built");
+            Assert.IsTrue(CardRules.Answer(card, [false]).ApprovalId == card.ApprovalId, $"case {at}");
+            Assert.ThrowsExactly<PlanNotShownException>(() => CardRules.Allow(card), $"case {at}");
+            Assert.ThrowsExactly<PlanNotShownException>(() => CardRules.Answer(card, [true]), $"case {at}");
+        }
+        Assert.IsNull(PlanCard(action => action["plan"]!["steps"] = new JsonArray((JsonNode?)null)).Actions[0].PlanAsked());  // nothing a UI could walk
+        // What is checked is what is sent: a list that changes while it is read can't turn a Deny into an Allow.
+        var flips = new Flipping();
+        var denied = CardRules.Answer(PlanCard(action => action.Remove("plan")), flips);
+        Assert.IsTrue(denied.Approvals is [false] && flips.Reads >= 1);
+        // A card of two actions, one of them a plan that can't be shown: the whole card can only be denied,
+        // whichever action the Allow is for and whichever comes first (the server raises such a card for a
+        // message that holds both calls).
+        var folder = Raised().Actions[0];
+        var unshown = PlanCard(action => action.Remove("plan")).Actions[0];
+        foreach (var both in new[] { new[] { folder, unshown }, [unshown, folder] })
+        {
+            var mixed = Raised() with { Actions = both };
+            Assert.IsFalse(CardRules.MayAllow(mixed));
+            Assert.ThrowsExactly<PlanNotShownException>(() => CardRules.Allow(mixed));
+            Assert.ThrowsExactly<PlanNotShownException>(() => CardRules.Answer(mixed, [true, false]));
+            Assert.ThrowsExactly<PlanNotShownException>(() => CardRules.Answer(mixed, [false, true]));
+            Assert.IsTrue(CardRules.Answer(mixed, [false, false]).Approvals is [false, false] && CardRules.Deny(mixed).Approvals.Count == 2);
+        }
+        Assert.IsTrue(CardRules.MayAllow(Raised() with { Actions = [folder, plan.Actions[0]] }));  // and a plan that is shown doesn't hold the other back
+        // An answer can't be changed once made, through a cast either.
+        Assert.IsFalse(denied.Approvals is bool[] or List<bool>);
+        Assert.ThrowsExactly<NotSupportedException>(() => ((IList<bool>)denied.Approvals)[0] = true);
+        // The id and the count are still checked first: a card with no id says so, whatever its plan.
+        Assert.ThrowsExactly<NoCardIdException>(() => CardRules.Allow(PlanCard(action => action.Remove("plan")) with { ApprovalId = "" }));
+        Assert.ThrowsExactly<ArgumentException>(() => CardRules.Answer(PlanCard(action => action.Remove("plan")), [true, true]));
+    }
+
+    [TestMethod]
+    public void ACardWithNoActionsOrABlankIdIsNotRead()
+    {
+        // The server sends neither. One that came anyway would be answered with nothing decided, so it is
+        // an error for whoever reads it, and that reader asks what waits.
+        var action = "{\"tool\": \"create_folder\", \"args\": {}, \"description\": \"create folder\"}";
+        string[] none = ["{\"actions\": [], \"approval_id\": \"a-1\"}", "{\"actions\": [], \"approval_id\": \"a-1\", \"origin\": \"mac\"}",
+            "{\"actions\": [null], \"approval_id\": \"a-1\"}", $"{{\"actions\": [{action}, null], \"approval_id\": \"a-1\"}}"];  // an action that is nothing
+        string[] blank = [$"{{\"actions\": [{action}], \"approval_id\": \"\"}}", $"{{\"actions\": [{action}], \"approval_id\": \"  \"}}"];
+        foreach (var card in none.Concat(blank))
+        {
+            Assert.ThrowsExactly<JsonException>(() => Wire.Read<Card>(card), card);
+            Assert.ThrowsExactly<JsonException>(() => Wire.Read<Waiting>($"{{\"pending\": {card}}}"), card);
+            // In a turn's stream: the event can't be read, and the stream's end says to ask.
+            var lines = StreamTests.Lines(Contract.Named("approval-card"));
+            var (next, end, events) = Ended([.. lines[..7], $"data: {card}", .. lines[8..]]);
+            Assert.IsTrue(next == AfterStream.AskWhatWaits && end.Cards.Count == 0 && events.OfType<Unreadable>().Any(), card);
+            // In the conversation: the messages are read, no card is shown, and it says to ask.
+            var talk = JsonNode.Parse(Contract.Filled(Contract.Named("conversation").Body))!.AsObject();
+            talk["pending"] = JsonNode.Parse(card);
+            Assert.IsTrue(Wire.Read<Conversation>(talk.ToJsonString()) is { AskWhatWaits: true, Messages.Count: 2 } read && read.WaitingCard() is null, card);
+        }
+        Assert.AreEqual(1, Wire.Read<Card>($"{{\"actions\": [{action}], \"approval_id\": \"a-1\"}}").Actions.Count);
+        // A card that lacks its actions altogether, or its id, is the same kind of error: never another kind,
+        // which a reader that asks what waits after an unreadable card would not catch (code review, 2026-12-26).
+        string[] lacking = ["{\"approval_id\": \"a-1\"}", "{\"approval_id\": \"a-1\", \"actions\": null}", $"{{\"actions\": [{action}]}}", "{}"];
+        foreach (var card in lacking)
+        {
+            Assert.ThrowsExactly<JsonException>(() => Wire.Read<Card>(card), card);
+            var lines = StreamTests.Lines(Contract.Named("approval-card"));
+            var (next, _, events) = Ended([.. lines[..7], $"data: {card}", .. lines[8..]]);
+            Assert.IsTrue(next == AfterStream.AskWhatWaits && events.OfType<Unreadable>().Any() && events[^1] is Done, card);
+            var talk = JsonNode.Parse(Contract.Filled(Contract.Named("conversation").Body))!.AsObject();
+            talk["pending"] = JsonNode.Parse(card);
+            Assert.IsTrue(Wire.Read<Conversation>(talk.ToJsonString()) is { AskWhatWaits: true, Messages.Count: 2 }, card);
+        }
+        // And a card with no actions that was never read off the wire takes no answer either.
+        var real = Raised();
+        Assert.ThrowsExactly<ArgumentException>(() => CardRules.Deny(real with { Actions = [] }));
+        Assert.ThrowsExactly<ArgumentException>(() => CardRules.Allow(real with { Actions = [] }));
+        Assert.ThrowsExactly<ArgumentException>(() => CardRules.Answer(new Card { ApprovalId = "a-1", Actions = [] }, []));
+        Assert.ThrowsExactly<ArgumentException>(() => CardRules.Deny(real with { Actions = [null!] }));
+        Assert.ThrowsExactly<ArgumentException>(() => CardRules.Allow(real with { Actions = [real.Actions[0], null!] }));
+    }
+
+    /// <summary>A list of one decision that says Deny the first time it is read and Allow ever after.</summary>
+    private sealed class Flipping : IReadOnlyList<bool>
+    {
+        public int Reads { get; private set; }
+
+        public int Count => 1;
+
+        public bool this[int index] => Reads++ > 0;
+
+        public IEnumerator<bool> GetEnumerator()
+        {
+            yield return Reads++ > 0;
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     [TestMethod]
     public void TheRequestsTheLibraryBuildsAreTheOnesRecorded()
     {

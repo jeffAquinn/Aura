@@ -12,13 +12,14 @@
 #   later    part of the first release, and not recorded yet. Each comes in as an addition to v1.
 #            The conversation, the saved chats, health and the chat capacity came in that way
 #            (phase W2, 2026-12-25), then the approved sites, the remote messages, a connection's
-#            chat switch and an agent's changes (2026-12-26). Three wait: settings (most of its
-#            answer is voice, which is outside the first release), attaching files (it takes paths
-#            of the server's machine, and the Windows app runs on another) and staging a site (it
-#            serves Create, which is outside). Whether each comes in is Aura's ruling.
+#            chat switch and an agent's changes (2026-12-26). One waits: settings, most of whose answer is voice. It comes
+#            in when the Windows app needs a setting, and whole: the server's answer is not cut
+#            down for one client (Aura's ruling, 2026-12-26).
 #   outside  not in the first Windows release (the user's decision, 2026-12-24): voice, computer use,
 #            Create and the HOL Terminal, the Workshop, the Onion, Moments, local models and the rest.
-#            Nothing outside the Mac app may rely on one.
+#            Nothing outside the Mac app may rely on one. Attaching files (it takes paths of the
+#            server's machine) and staging a site (it serves Create) are here by Aura's ruling of
+#            2026-12-26.
 #
 # [never] is the other direction: stems no route's path may hold. Placing or releasing a hold and
 # enrolling an owner are done by the owner at the machine, never over this interface.
@@ -80,9 +81,7 @@ fields = ["POST /v1/mcp: token"]
 [later]
 why = "Part of the first Windows release, and not recorded yet. Each is added to v1 with its examples; none is changed by that."
 routes = [
-    "POST /v1/chat/attach",
     "GET /v1/settings",
-    "POST /v1/web/stage-site",
 ]
 
 [outside]
@@ -104,6 +103,7 @@ routes = [
     "GET /v1/builds/{build_id}",
     "POST /v1/builds/{build_id}/retry",
     "POST /v1/builds/{build_id}/stop",
+    "POST /v1/chat/attach",
     "GET /v1/computer/next",
     "POST /v1/computer/result",
     "GET /v1/concepts",
@@ -199,6 +199,7 @@ routes = [
     "GET /v1/voices",
     "POST /v1/voices",
     "POST /v1/warmup",
+    "POST /v1/web/stage-site",
 ]
 
 [never]

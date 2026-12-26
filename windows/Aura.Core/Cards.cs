@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Aura.Core;
 
@@ -17,7 +18,7 @@ public sealed record CardAction
     /// <summary>The plan this card asks to start, where it is a plan's card and the plan can be read.
     /// A plan that can't be read is no reason to lose the card: the description says in words what
     /// is asked, and the card is answered by its id either way.</summary>
-    public CardPlan? PlanAsked() => Kept<CardPlan>(Plan);
+    public CardPlan? PlanAsked() => Kept<CardPlan>(Plan) is { } plan && plan.Steps.All(step => step is not null) ? plan : null;
 
     /// <summary>The step this card serves, where a plan raised it and the step can be read.</summary>
     public CardStep? StepServed() => Kept<CardStep>(Step);
@@ -77,13 +78,29 @@ public sealed record CardStep
 }
 
 /// <summary>An approval card: the actions that wait, bound to the card's own id. A card with no id
-/// can't be read at all, since the server takes no answer that names no card.</summary>
-public sealed record Card
+/// can't be read at all, since the server takes no answer that names no card. Nor can one with a
+/// blank id or with no actions: the server sends neither, and an answer to one would decide nothing
+/// (Aura's review, 2026-12-25). Whoever reads one that way gets an error, and asks what waits.</summary>
+public sealed record Card : IJsonOnDeserialized
 {
     public required string ApprovalId { get; init; }
     public required IReadOnlyList<CardAction> Actions { get; init; }
     /// <summary>Where the card was raised ("mac", "slack"). The event that raises a card has none.</summary>
     public string? Origin { get; init; }
+
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        // This runs before the reader has checked that what the type needs was there: a card that
+        // lacks its actions has none here yet, and is refused by that check just after.
+        if (string.IsNullOrWhiteSpace(ApprovalId))
+        {
+            throw new JsonException("A card has an id.");
+        }
+        if (Actions is not null && (Actions.Count == 0 || Actions.Any(action => action is null)))
+        {
+            throw new JsonException("A card has at least one action, and each of them is one.");
+        }
+    }
 }
 
 /// <summary>GET /v1/approvals/pending: the card that waits now, or none.</summary>
@@ -107,6 +124,11 @@ public sealed class CardAnswer
 /// <summary>The answer was not built, because the card has no id. Nothing was decided.</summary>
 public sealed class NoCardIdException() : InvalidOperationException(
     "Aura couldn't tell which request this answer was for, so nothing was decided.");
+
+/// <summary>The answer was not built, because it would start a plan whose steps the app couldn't
+/// show. Such a card can be denied and nothing else.</summary>
+public sealed class PlanNotShownException() : InvalidOperationException(
+    "Aura couldn't show this plan's steps, so it can only be denied.");
 
 /// <summary>What the app does once an answer to a card has come back.</summary>
 public enum AfterAnswer
@@ -159,6 +181,23 @@ public static class CardRules
     /// the contract's core.</summary>
     public const string WaitingRoute = "/v1/approvals/pending";
 
+    /// <summary>The tool whose card asks to start a plan.</summary>
+    public const string PlanTool = "make_plan";
+
+    /// <summary>Whether the person may allow anything on this card. Not where it asks to start a plan
+    /// whose steps the app couldn't read: they would be starting something they can't see (Aura's
+    /// ruling, 2026-12-26). The card is kept and shown by its words, and it offers Deny only. A UI
+    /// asks this before it offers Allow; an answer that allows anyway is not built.</summary>
+    public static bool MayAllow(Card card) => card.Actions.All(action => !AsksForAPlan(action) || (action.PlanAsked() is { } plan && CanBeShown(plan)));
+
+    private static bool AsksForAPlan(CardAction action) => action.Tool == PlanTool || action.Plan is not null;
+
+    /// <summary>A plan the person can see: it says what it is for, and each of its steps has its id
+    /// and says what it does. One that reads as a plan and shows nothing is not one of these.</summary>
+    private static bool CanBeShown(CardPlan plan) =>
+        !string.IsNullOrWhiteSpace(plan.Goal) && plan.Steps.Count > 0
+        && plan.Steps.All(step => !string.IsNullOrWhiteSpace(step.Id) && !string.IsNullOrWhiteSpace(step.Does));
+
     /// <summary>Deny every action: the answer when the person gives none.</summary>
     public static CardAnswer Deny(Card card) => Answer(card, [.. card.Actions.Select(_ => false)]);
 
@@ -175,11 +214,20 @@ public static class CardRules
         {
             throw new NoCardIdException();
         }
-        if (decisions.Count != card.Actions.Count)
+        if (card.Actions.Count == 0 || card.Actions.Any(action => action is null))
         {
-            throw new ArgumentException($"A card with {card.Actions.Count} actions takes {card.Actions.Count} decisions, not {decisions.Count}.", nameof(decisions));
+            throw new ArgumentException("A card with no actions, or with one that is nothing, takes no answer.", nameof(card));
         }
-        return new CardAnswer([.. decisions], card.ApprovalId);  // a copy: the caller's list can't change it afterwards
+        bool[] decided = [.. decisions];  // a copy, taken first: what is checked below is what is sent, whatever the caller's list does next
+        if (decided.Length != card.Actions.Count)
+        {
+            throw new ArgumentException($"A card with {card.Actions.Count} actions takes {card.Actions.Count} decisions, not {decided.Length}.", nameof(decisions));
+        }
+        if (decided.Contains(true) && !MayAllow(card))
+        {
+            throw new PlanNotShownException();
+        }
+        return new CardAnswer(Array.AsReadOnly(decided), card.ApprovalId);  // read-only through any cast, too
     }
 
     /// <summary>After any answer that is not a 2xx, a failure of the server included, the app asks

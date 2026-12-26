@@ -85,7 +85,11 @@ def files() -> dict[str, Path]:
 
 def test_the_check_and_the_build_files_are_the_ones_recorded():
     import hashlib
-    assert {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in HELD} == HELD
+    now = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in HELD}
+    # A changed hash is a file to read through, as its own review: its diff first, its line here after
+    # (Aura's review, 2026-12-25). The message gives each line as it would then read.
+    changed = "\n".join(f'    "{name}": "{digest}",' for name, digest in now.items() if digest != HELD[name])
+    assert not changed, f"changed since it was recorded; read each file's diff before its line in HELD is updated:\n{changed}"
     # Nothing built is ever here: the C# is built in a container, on GitHub or on the PC's own checkout. A
     # build folder holds files the build reads back in, so one in this checkout fails until it is removed.
     assert not [name for name in files() if {"bin", "obj"} & set(Path(name).parts)]

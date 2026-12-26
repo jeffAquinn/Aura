@@ -572,6 +572,10 @@ def test_every_route_the_server_has_is_in_exactly_one_list(settings, tmp_path):
     assert misplaced(served | {new}, lists) == [f"in no list: {new}"]
     assert misplaced(served, {**lists, "later": [*lists["later"], gone]}) == [f"listed twice: {gone}"]
     assert set(CORE) == {*LISTS, "never"} and all(len(CORE[name]["why"]) > 60 for name in (*LISTS[1:], "never"))
+    # Aura's rulings of 2026-12-26: settings is all that still waits to be recorded, and attaching files and
+    # staging a site are outside the first release, so no second client may rely on either.
+    assert lists["later"] == ["GET /v1/settings"]
+    assert {"POST /v1/chat/attach", "POST /v1/web/stage-site"} <= set(lists["outside"])
 
 
 def test_every_core_route_has_its_examples_and_every_example_its_route():
