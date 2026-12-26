@@ -1870,12 +1870,32 @@ def test_a_developers_round_that_didnt_pass_leaves_the_inbox_free(env, monkeypat
 
 
 def test_a_file_full_of_links_is_read_in_good_time(tmp_path):  # code review: 49 seconds for this one
+    # What is held is how the reading grows, not how long this machine takes. A limit of 20 seconds for
+    # the lot failed on GitHub's Linux runner in its slower runs (2026-12-25) with nothing wrong in the
+    # reading: it takes 7 seconds on the Mac and three times that there. So each text is read at half
+    # its size and whole, on the reading thread's own clock. Reading that looks back over the text at
+    # every link takes four times as long for twice the text; reading that looks a set distance ahead
+    # takes twice. The half second keeps a text read in an instant from failing on the clock's noise.
+    # A ceiling stays beside it for reading that keeps in step with the size and is many times dearer
+    # (code review, 2026-12-25): 45 seconds of the thread's time for the whole texts, which the Mac
+    # reads in 6 and the runner in about 20. The 49 seconds this test was written for is over it.
     import time
-    began = time.monotonic()
-    candidate(tmp_path, "README.md", "".join(f"[a {n:x}]:/b\n" for n in range(17_000)))
-    for text in ("[a b agent]: /x (" * 12_000, "](a \"" * 40_000, "<a \"" * 50_000, "[" * 200_000, "> " * 100_000, "\\[" * 90_000, "](((" * 50_000, "](" * 120_000):
+
+    def taken(text: str) -> float:
+        began = time.thread_time()
         candidate(tmp_path, "README.md", text)
-    assert time.monotonic() - began < 20
+        return time.thread_time() - began
+
+    repeated = (("[a b agent]: /x (", 12_000), ("](a \"", 40_000), ("<a \"", 50_000), ("[", 200_000), ("> ", 100_000),
+                ("\\[", 90_000), ("](((", 50_000), ("](", 120_000))  # fmt: skip
+    texts = [(lambda count: "".join(f"[a {n:x}]:/b\n" for n in range(count)), 17_000),
+             *((lambda count, unit=unit: unit * count, most) for unit, most in repeated)]  # fmt: skip
+    wholes = 0.0
+    for text, count in texts:
+        half, whole = taken(text(count // 2)), taken(text(count))
+        assert whole <= 3 * half + 0.5, (text(2), half, whole)
+        wholes += whole
+    assert wholes < 45
 
 
 def test_padding_never_gets_a_title_past_the_scan(tmp_path):  # code review
