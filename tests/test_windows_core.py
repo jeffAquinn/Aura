@@ -52,7 +52,7 @@ NEVER = ("restoresources", "restoreadditionalprojectsources", "packagedownload",
 # file imported from elsewhere), and this can. A change to one of these files changes its line here in
 # the same commit (the re-check of 2026-12-25).
 HELD = {
-    "scripts/verify-windows-core.sh": "b765d28cfe6325df24f59882005c403665235bf91e771a334e3b1295cc7b6534",
+    "scripts/verify-windows-core.sh": "fc4687dcb315f38c5ec68aada411569adac3289b374e0c50c627c25ea1063974",
     ".github/workflows/windows-core.yml": "65b1dc25a608447f8dd3a3aa3ba43a74adfd0276158abf9291a0b943fa20e65e",
     "windows/.gitignore": "6c5082c7e6de3e350189c67a1aacf757485ecc26e0a3cf96683528565f3e5f12",
     "windows/Aura.slnx": "600097f90bbed3732e03e5923daa2b00d3ed74c9464f4b7eaf33bd84c8d55486",

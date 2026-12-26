@@ -20,7 +20,13 @@
 #   so no test can write here.
 # - Microsoft's telemetry is off, for the tools and for the test program, and with no network
 #   nothing could be sent in any case.
-# - The whole run has a time limit (15 minutes; AURA_WINDOWS_CORE_SECONDS).
+# - The test run has a time limit (15 minutes; AURA_WINDOWS_CORE_SECONDS). Building the image,
+#   the restore and the compile have none of their own: stopping this script stops them (Aura's
+#   review, 2026-12-25: this line used to say the whole run was limited).
+# - NuGet's check of packages against published advisories is off here, since it needs the
+#   network; on GitHub it is on, and a warning there fails the restore. So a new advisory can turn
+#   GitHub red while this check stays green. That is meant: the advisory is then read, and the
+#   package is scanned again before its line in tests/test_windows_core.py moves.
 set -eu
 set -o pipefail
 repo="${0:A:h:h}"

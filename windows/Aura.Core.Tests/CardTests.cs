@@ -374,7 +374,7 @@ public sealed class CardTests
     private static (AfterStream Next, StreamEnd End, TurnEvent[] Events) Ended(IEnumerable<string> lines)
     {
         var reader = new TurnReader();
-        TurnEvent[] events = [.. lines.Select(reader.Feed).Where(read => read is not null).Select(read => read!)];
+        TurnEvent[] events = [.. reader.Take(StreamTests.Sent([.. lines]))];
         return (CardRules.AfterTheStream(reader.End()), reader.End(), events);
     }
 
@@ -465,23 +465,12 @@ public sealed class CardTests
         // Why is one of the library's own sentences, and never text from the stream.
         var odd = Ended([.. card[..7], "data: {\"actions\": nulAWORDFROMTHESTREAM}", .. card[8..]]);
         Assert.IsTrue(odd.Next == AfterStream.AskWhatWaits && odd.Events.OfType<Unreadable>().Single().Why is { Length: > 0 } why && !why.Contains("AWORD"));
-        // A line no reader of UTF-8 hands over (half a character) fails in its own way. The reading can
-        // go on after it, and it still ends at asking.
+        // Bytes that are no text at all, in the card's own line. The reading goes on after them, and it
+        // still ends at asking.
         var reader = new TurnReader();
-        foreach (var line in card[..7])
-        {
-            reader.Feed(line);
-        }
-        reader.Feed("data: {\"actions\": [], \"approval_id\": \"a-\ud800\"}");
-        try
-        {
-            reader.Feed("");
-            Assert.Fail("half a character was read");
-        }
-        catch (Exception error) when (error is not AssertFailedException)
-        {
-        }
-        Assert.IsTrue(card[9..].Select(reader.Feed).Last(read => read is not null) is Done);
+        byte[] spoiled = [.. StreamTests.Sent(card[..7]), .. "data: {\"actions\": [], \"approval_id\": \"a-"u8, 0xFF, .. "\"}\n"u8, .. StreamTests.Sent(card[8..])];
+        var got = reader.Take(spoiled);
+        Assert.IsTrue(got.OfType<Unreadable>().Any() && got[^1] is Done);
         Assert.IsTrue(CardRules.AfterTheStream(reader.End()) == AfterStream.AskWhatWaits && !reader.End().Whole);
         // Any event that can't be read, not only one named a card: it may have been one.
         var reply = StreamTests.Lines(Contract.Named("chat-turn"));

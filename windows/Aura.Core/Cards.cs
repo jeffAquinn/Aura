@@ -142,7 +142,7 @@ public enum AfterAnswer
 }
 
 /// <summary>How a turn's stream ended, as the app saw it. Only <see cref="TurnReader"/> makes one,
-/// from the lines it was fed, so one that exists says what was really read.</summary>
+/// from the bytes it was given, so one that exists says what was really read.</summary>
 public sealed class StreamEnd
 {
     internal StreamEnd(bool whole, bool failed, bool stopped, IReadOnlyList<Card> cards) =>

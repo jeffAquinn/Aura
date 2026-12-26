@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 
 namespace Aura.Core;
@@ -43,21 +44,116 @@ public sealed record Unknown(string Name, string Data) : TurnEvent;
 /// the library's own sentences, and never text from the stream.</summary>
 public sealed record Unreadable(string Why) : TurnEvent;
 
-/// <summary>Reads one turn's stream from its first line to wherever it stops, and says how it ended.
-/// The app feeds it every line as it comes, and asks for <see cref="End"/> when the connection
-/// closes, however it closed. An event that can't be read doesn't stop the reading: it comes back
-/// as <see cref="Unreadable"/>, and the end says the stream was not whole.</summary>
-public sealed class TurnReader
+/// <summary>Cuts a turn's raw stream into its lines. The server ends every line with a line feed and
+/// with nothing else. Inside a line's JSON it writes other characters that some readers take for
+/// the end of a line as they are (U+2028, U+2029, U+0085), and a carriage return ends no line.
+/// .NET's own ways of reading lines cut at some of those, which would cut one event in two (Aura's
+/// review, 2026-12-25). So the library does the cutting itself, on the bytes as they come, however
+/// they were cut up on the way: a line feed is one byte and is part of no other character, so a
+/// character that arrives in two pieces is whole again by the time its line is read. A line may be
+/// only so long: one that goes on past that is not kept, so a stream with no line feed in it can't
+/// fill the app's memory (code review, 2026-12-26).</summary>
+public sealed class StreamLines(int longest = StreamLines.Longest)
+{
+    /// <summary>The longest line taken, in bytes, unless another limit is given. The longest lines
+    /// the server writes are cards that carry a file's content.</summary>
+    public const int Longest = 16 * 1024 * 1024;
+
+    private static readonly UTF8Encoding Text = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private readonly int longest = longest > 0 ? longest : throw new ArgumentOutOfRangeException(nameof(longest), "A line may be at least one byte long.");
+    private readonly List<byte> line = [];
+    private bool over;
+
+    /// <summary>Takes the next bytes. Returns the lines they complete, each without its line feed. A
+    /// line that can't be read comes back as null: one whose bytes are not text, for which nothing
+    /// is made up, and one longer than the limit, of which nothing is kept.</summary>
+    public IReadOnlyList<string?> Take(ReadOnlySpan<byte> bytes)
+    {
+        var lines = new List<string?>();
+        foreach (var one in bytes)
+        {
+            if (one == (byte)'\n')
+            {
+                lines.Add(over ? null : Read());
+                line.Clear();
+                over = false;
+            }
+            else if (!over && line.Count < longest)
+            {
+                line.Add(one);
+            }
+            else if (!over)
+            {
+                over = true;  // too long: what there is of it is let go, and the rest is passed over to its end
+                line.Clear();
+            }
+        }
+        return lines;
+    }
+
+    /// <summary>Whether the stream stopped inside a line.</summary>
+    public bool Unfinished => over || line.Count > 0;
+
+    private string? Read()
+    {
+        try
+        {
+            return Text.GetString([.. line]);
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
+    }
+}
+
+/// <summary>Reads one turn's stream from its first byte to wherever it stops, and says how it ended.
+/// The app hands it the stream as it comes (<see cref="Take"/>), and asks for <see cref="End"/> when
+/// the connection closes, however it closed. An event that can't be read doesn't stop the reading:
+/// it comes back as <see cref="Unreadable"/>, and the end says the stream was not whole.</summary>
+public sealed class TurnReader(int longestLine = StreamLines.Longest)
 {
     private readonly EventStreamParser parser = new();
+    private readonly StreamLines lines = new(longestLine);
     private readonly List<Card> cards = [];
     private bool done;
     private bool failed;
     private bool stopped;
     private bool broken;
 
+    /// <summary>Takes the next bytes of the stream, as the connection gave them. Returns the events
+    /// they complete. This is the only way in: the lines are cut here, at line feeds alone, so no
+    /// reader's own idea of a line can cut an event in two or make one up.</summary>
+    public IReadOnlyList<TurnEvent> Take(ReadOnlySpan<byte> bytes)
+    {
+        var events = new List<TurnEvent>();
+        try
+        {
+            foreach (var text in lines.Take(bytes))
+            {
+                if ((text is null ? NotRead() : Feed(text)) is { } read)
+                {
+                    events.Add(read);
+                }
+            }
+        }
+        catch
+        {
+            broken = true;  // whatever it was, part of the stream is lost: an app that reads on still ends at "ask"
+            throw;
+        }
+        return events;
+    }
+
+    private Unreadable NotRead()
+    {
+        parser.Drop();
+        broken = true;
+        return new Unreadable("A line of the stream is not text, or is longer than a line may be.");
+    }
+
     /// <summary>Takes the next line, without its line ending. Returns an event when the line ends one.</summary>
-    public TurnEvent? Feed(string line)
+    private TurnEvent? Feed(string line)
     {
         TurnEvent? read;
         try
@@ -107,13 +203,13 @@ public sealed class TurnReader
 
     /// <summary>How the stream ended, from what was fed so far. Asked before `done`, or in the middle
     /// of an event, it says the stream was not whole.</summary>
-    public StreamEnd End() => new(done && !broken && !parser.Unfinished, failed, stopped, [.. cards]);
+    public StreamEnd End() => new(done && !broken && !parser.Unfinished && !lines.Unfinished, failed, stopped, [.. cards]);
 }
 
 /// <summary>Reads a turn's event stream a line at a time. An event is one `event:` line and one
 /// `data:` line, ended by an empty line. A line that begins with a colon is a comment, which the
 /// server sends to keep the connection open, and is passed over.</summary>
-public sealed class EventStreamParser
+internal sealed class EventStreamParser
 {
     private string? name;
     private string? data;
@@ -159,6 +255,9 @@ public sealed class EventStreamParser
         }
         throw Broken("A line of the stream is an event line, a data line, a comment or empty.");
     }
+
+    /// <summary>Drops the event in hand: a line of it couldn't be read at all.</summary>
+    internal void Drop() => (name, data) = (null, null);
 
     /// <summary>The event in hand is dropped with the error, so the parser starts clean at the next line.</summary>
     private FormatException Broken(string why)

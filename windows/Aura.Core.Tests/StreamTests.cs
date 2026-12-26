@@ -20,6 +20,16 @@ public sealed class StreamTests
         }),
     ];
 
+    /// <summary>One example's stream as the bytes the server sends: each event is its event line, its
+    /// data line and an empty line, every line ended by a line feed, in UTF-8.</summary>
+    public static byte[] Bytes(Example example) => Sent(Lines(example));
+
+    /// <summary>These lines as the server sends them: each ended by a line feed, in UTF-8.</summary>
+    public static byte[] Sent(params string[] lines) => System.Text.Encoding.UTF8.GetBytes(string.Concat(lines.Select(line => line + "\n")));
+
+    /// <summary>An event as text, to compare two readings of the same stream.</summary>
+    private static string Shown(TurnEvent read) => $"{read.GetType().Name} {System.Text.Json.JsonSerializer.Serialize(read, read.GetType())}";
+
     /// <summary>The fields of a recorded event that the library reads into nothing, by example, each
     /// as `event: path`. A field the server adds to an event fails here until it is read or written
     /// down, as with the answers. A plan and a step are held through the types that read them.</summary>
@@ -30,18 +40,17 @@ public sealed class StreamTests
             "approval: actions[].plan.steps[].check_line"],
     };
 
-    /// <summary>One example's stream through the parser, a line at a time, as the client feeds it.</summary>
+    /// <summary>One example's stream through the library's reader, an event at a time, as the bytes come.</summary>
     public static List<TurnEvent> Read(Example example)
     {
-        var (parser, events) = (new EventStreamParser(), new List<TurnEvent>());
+        var (reader, events) = (new TurnReader(), new List<TurnEvent>());
         foreach (var recorded in example.Response.GetProperty("events").EnumerateArray())
         {
-            string[] lines = [$"event: {recorded.GetProperty("event").GetString()}", $"data: {Contract.Filled(recorded.GetProperty("data"))}", ""];
-            var read = lines.Select(parser.Feed).Where(read => read is not null).ToArray();
-            Assert.AreEqual(1, read.Length, $"{example.Name}: one event for each event, data and empty line");
-            events.Add(read[0]!);
+            var read = reader.Take(Sent($"event: {recorded.GetProperty("event").GetString()}", $"data: {Contract.Filled(recorded.GetProperty("data"))}", ""));
+            Assert.AreEqual(1, read.Count, $"{example.Name}: one event for each event, data and empty line");
+            events.Add(read[0]);
         }
-        Assert.IsFalse(parser.Unfinished);
+        Assert.IsTrue(reader.End().Whole, $"{example.Name}: read to its end, with nothing left in hand");
         return events;
     }
 
@@ -115,36 +124,175 @@ public sealed class StreamTests
     }
 
     [TestMethod]
+    public void TheRawStreamIsCutIntoLinesByTheLibraryHoweverItArrives()
+    {
+        foreach (var example in Streams.Select(Contract.Named))
+        {
+            var (bytes, expected) = (Bytes(example), Read(example).Select(Shown).ToArray());
+            // All at once, a byte at a time, and in two pieces cut at every place there is.
+            var whole = new TurnReader();
+            CollectionAssert.AreEqual(expected, whole.Take(bytes).Select(Shown).ToArray(), example.Name);
+            Assert.IsTrue(whole.End().Whole, example.Name);
+            var slow = new TurnReader();
+            var one = new List<string>();
+            foreach (var piece in bytes)
+            {
+                one.AddRange(slow.Take([piece]).Select(Shown));
+            }
+            CollectionAssert.AreEqual(expected, one, $"{example.Name}, a byte at a time");
+            Assert.IsTrue(slow.End().Whole, example.Name);
+            for (var cut = 0; cut <= bytes.Length; cut++)
+            {
+                var two = new TurnReader();
+                string[] read = [.. two.Take(bytes.AsSpan(0, cut)).Select(Shown), .. two.Take(bytes.AsSpan(cut)).Select(Shown)];
+                CollectionAssert.AreEqual(expected, read, $"{example.Name}, cut at {cut}");
+                Assert.IsTrue(two.End().Whole, $"{example.Name}, cut at {cut}");
+                // And a stream that stops at that place is not whole, unless that place is its end.
+                var stopped = new TurnReader();
+                stopped.Take(bytes.AsSpan(0, cut));
+                Assert.AreEqual(cut == bytes.Length, stopped.End().Whole, $"{example.Name}, stopped at {cut}");
+            }
+        }
+    }
+
+    [TestMethod]
+    public void ALineEndsAtALineFeedAndNowhereElse()
+    {
+        // The server writes these three inside a reply as they are. Each is the end of a line to some reader,
+        // .NET's own among them, and none is one here: the reply is one event, with every character in it.
+        var said = "one\u2028two\u2029three\u0085four";
+        var count = 0;
+        foreach (var _ in said.AsSpan().EnumerateLines())
+        {
+            count++;
+        }
+        Assert.IsTrue(count > 1, "a reader that cuts at these would cut this reply's event in two");
+        var reader = new TurnReader();
+        var read = reader.Take(Sent("event: text", $"data: {{\"text\": \"{said}\"}}", "", "event: done", "data: {}", ""));
+        Assert.IsTrue(read is [ReplyText text, Done] && text.Text == said && reader.End().Whole);
+        // Characters of two, three and four bytes, with the stream cut inside each of them.
+        var wide = "caf\u00e9 \u6f22\u5b57 \ud83d\ude00";
+        var bytes = Sent("event: text", $"data: {{\"text\": \"{wide}\"}}", "", "event: done", "data: {}", "");
+        for (var cut = 0; cut <= bytes.Length; cut++)
+        {
+            var pieces = new TurnReader();
+            TurnEvent[] got = [.. pieces.Take(bytes.AsSpan(0, cut)), .. pieces.Take(bytes.AsSpan(cut))];
+            Assert.IsTrue(got is [ReplyText reply, Done] && reply.Text == wide && pieces.End().Whole, $"cut at {cut}");
+        }
+        // A line ended by a carriage return and a line feed is the same line: some servers and proxies write both.
+        var both = new TurnReader();
+        Assert.IsTrue(both.Take(System.Text.Encoding.UTF8.GetBytes("event: text\r\ndata: {\"text\": \"Hi\"}\r\n\r\nevent: done\r\ndata: {}\r\n\r\n")) is [ReplyText { Text: "Hi" }, Done] && both.End().Whole);
+        // A carriage return by itself ends no line: what follows it is the same line, and that line is none of the stream's.
+        var alone = new TurnReader();
+        var odd = alone.Take(System.Text.Encoding.UTF8.GetBytes("event: text\rdata: {\"text\": \"Hi\"}\n\nevent: done\ndata: {}\n\n"));
+        Assert.IsTrue(odd.OfType<Unreadable>().Any() && odd[^1] is Done && !alone.End().Whole);
+        Assert.AreEqual(AfterStream.AskWhatWaits, CardRules.AfterTheStream(alone.End()));
+        // The keep-alive comment, as bytes.
+        var kept = new TurnReader();
+        Assert.IsTrue(kept.Take(Sent(": working", "", "event: done", "data: {}", "", ": working", "")) is [Done] && kept.End().Whole);
+    }
+
+    [TestMethod]
+    public void BytesThatAreNotTextAreAnEventThatCantBeReadAndNeverMadeUp()
+    {
+        var card = Bytes(Contract.Named("approval-card"));
+        var at = card.AsSpan().IndexOf("create_folder"u8);
+        Assert.IsTrue(at > 0);
+        // One byte of the card's own line is no UTF-8. Nothing is put in its place: the card is not read, the
+        // rest of the stream is, and the stream's end says to ask what waits.
+        foreach (byte bad in new byte[] { 0xFF, 0xC0, 0x80 })
+        {
+            var spoiled = (byte[])card.Clone();
+            spoiled[at] = bad;
+            var reader = new TurnReader();
+            var read = reader.Take(spoiled);
+            Assert.IsTrue(read.OfType<Unreadable>().Any(unreadable => unreadable.Why.Length > 0) && !read.OfType<CardRaised>().Any() && read[^1] is Done, $"{bad:X2}");
+            Assert.IsTrue(!reader.End().Whole && CardRules.AfterTheStream(reader.End()) == AfterStream.AskWhatWaits, $"{bad:X2}");
+        }
+        // A stream that stops inside a character, after its last event: not whole.
+        var cut = new TurnReader();
+        Assert.IsTrue(cut.Take([.. Bytes(Contract.Named("chat-turn")), 0xE2, 0x80]) is [.., Done] && !cut.End().Whole);
+        // The lines themselves: whole lines only, a line that is not text as null, and what is left over.
+        var lines = new StreamLines();
+        Assert.IsTrue(lines.Take("a\nb"u8) is ["a"] && lines.Unfinished);
+        Assert.IsTrue(lines.Take("c\n\n"u8) is ["bc", ""] && !lines.Unfinished);
+        Assert.IsTrue(lines.Take([0xFF, (byte)'\n', (byte)'x', (byte)'\n']) is [null, "x"]);
+    }
+
+    [TestMethod]
+    public void BytesAreTheOnlyWayIntoAReader()
+    {
+        // An app can hand the reader bytes and ask how the stream ended, and nothing else: there is no way
+        // to hand it lines that the app cut for itself, and the line-by-line parser is not the app's to use.
+        var open = typeof(TurnReader).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly)
+            .Select(method => method.Name).Order(StringComparer.Ordinal).ToArray();
+        CollectionAssert.AreEqual(new[] { "End", "Take" }, open);
+        var takes = typeof(TurnReader).GetMethod("Take")!.GetParameters().Single().ParameterType;
+        Assert.AreEqual(typeof(ReadOnlySpan<byte>), takes);
+        Assert.IsFalse(typeof(TurnReader).Assembly.GetExportedTypes().Any(type => type.Name.Contains("Parser")));
+    }
+
+    [TestMethod]
+    public void ALineThatNeverEndsIsNotKept()
+    {
+        // A line may be only so long. One that goes on is let go and passed over to its end, where it counts
+        // as a line that can't be read; the lines after it are read as ever.
+        var lines = new StreamLines(longest: 8);
+        Assert.IsTrue(lines.Take("12345678\n"u8) is ["12345678"] && !lines.Unfinished);
+        Assert.IsTrue(lines.Take("123456789"u8).Count == 0 && lines.Unfinished);
+        Assert.IsTrue(lines.Take(new byte[100_000]).Count == 0 && lines.Unfinished);  // and still nothing is kept of it
+        Assert.IsTrue(lines.Take("\nok\n"u8) is [null, "ok"] && !lines.Unfinished);
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new StreamLines(longest: 0));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new TurnReader(longestLine: -1));
+        // In a turn: the card's own line is too long. It is not read, the stream's end is, and the end says to ask.
+        var card = Lines(Contract.Named("approval-card"));
+        var limit = card.Where((_, at) => at != 7).Max(line => line.Length);  // every other line fits, to the byte
+        var reader = new TurnReader(longestLine: limit);
+        Assert.IsTrue(card[7].Length > limit && card[6] == "event: approval");
+        var read = reader.Take(Sent(card));
+        Assert.IsTrue(read.OfType<Unreadable>().Any() && !read.OfType<CardRaised>().Any() && read[^1] is Done);
+        Assert.IsTrue(!reader.End().Whole && CardRules.AfterTheStream(reader.End()) == AfterStream.AskWhatWaits);
+        // A stream that stops inside such a line is not whole either.
+        var endless = new TurnReader(longestLine: 200);  // every line of this stream fits
+        Assert.IsTrue(endless.Take([.. Bytes(Contract.Named("chat-turn")), .. new byte[5_000]]) is [.., Done] && !endless.End().Whole);
+    }
+
+    [TestMethod]
     public void TheKeepAliveCommentIsPassedOverAndIsNoEvent()
     {
-        var parser = new EventStreamParser();
         string[] lines = [": working", "", "event: text", "data: {\"text\": \"Hi\"}", ": working", "", ""];
-        var events = lines.Select(parser.Feed).Where(read => read is not null).ToArray();
-        Assert.IsTrue(events is [ReplyText { Text: "Hi" }] && !parser.Unfinished);
-        // The same stream with each line ending in a carriage return as well, as some readers hand them over.
-        var returned = new EventStreamParser();
-        Assert.IsTrue(lines.Select(line => returned.Feed(line + "\r")).Where(read => read is not null).ToArray() is [ReplyText { Text: "Hi" }] && !returned.Unfinished);
+        Assert.IsTrue(Feed(lines) is [ReplyText { Text: "Hi" }]);
+        // The same stream with each line ended by a carriage return and a line feed, as some servers and proxies write them.
+        Assert.IsTrue(Feed([.. lines.Select(line => line + "\r")]) is [ReplyText { Text: "Hi" }]);
+        // And nothing of it is left in hand: the stream's end follows, and the stream is whole.
+        var reader = new TurnReader();
+        Assert.IsTrue(reader.Take(Sent([.. lines, "event: done", "data: {}", ""])) is [ReplyText, Done] && reader.End().Whole);
     }
 
     [TestMethod]
     public void AStreamThatIsntOneEventLineAndOneDataLineIsRefused()
     {
-        Assert.ThrowsExactly<FormatException>(() => Feed("event: text", "data: {}", "data: {}"));
-        Assert.ThrowsExactly<FormatException>(() => Feed("event: text", "event: text"));
-        Assert.ThrowsExactly<FormatException>(() => Feed("data: {\"text\": \"Hi\"}", ""));
-        Assert.ThrowsExactly<FormatException>(() => Feed("event: text", ""));
-        Assert.ThrowsExactly<FormatException>(() => Feed("text: Hi"));
-        var cut = new EventStreamParser();
-        cut.Feed("event: text");
-        Assert.IsTrue(cut.Unfinished);
+        // Each is an event that can't be read, and says why in the library's own words.
+        string[][] refused = [["event: text", "data: {}", "data: {}"], ["event: text", "event: text"], ["data: {\"text\": \"Hi\"}", ""], ["event: text", ""], ["text: Hi"]];
+        foreach (var lines in refused)
+        {
+            Assert.IsTrue(Feed(lines) is [Unreadable { Why.Length: > 20 }], string.Join("|", lines));
+        }
+        // A stream that stops inside an event is not whole: before its end, and after it.
+        var cut = new TurnReader();
+        Assert.IsTrue(cut.Take(Sent("event: text")).Count == 0 && !cut.End().Whole);
+        var after = new TurnReader();
+        Assert.IsTrue(after.Take(Sent("event: done", "data: {}", "", "event: text")) is [Done] && !after.End().Whole);
+        var ended = new TurnReader();
+        Assert.IsTrue(ended.Take(Sent("event: done", "data: {}", "")) is [Done] && ended.End().Whole);
     }
 
     [TestMethod]
     public void AnEventTheLibraryHasNoTypeForIsKeptAsItCameAndOneThatLacksItsFieldsIsAnError()
     {
         Assert.IsTrue(Feed("event: something_new", "data: {\"a\": 1}", "") is [Unknown { Name: "something_new", Data: "{\"a\": 1}" }]);
-        Assert.ThrowsExactly<System.Text.Json.JsonException>(() => Feed("event: thinking", "data: {}", ""));
-        Assert.ThrowsExactly<System.Text.Json.JsonException>(() => Feed("event: approval", "data: {\"actions\": []}", ""));  // a card with no id
+        Assert.IsTrue(Feed("event: thinking", "data: {}", "") is [Unreadable]);
+        Assert.IsTrue(Feed("event: approval", "data: {\"actions\": []}", "") is [Unreadable]);  // a card with no id
     }
 
     [TestMethod]
@@ -155,22 +303,11 @@ public sealed class StreamTests
         string[][] broken = [["event: thinking", "data: {}", ""], ["event: text", "event: text"], ["event: text", "data: {}", "data: {}"], ["text: Hi"], ["event: text", ""]];
         foreach (var lines in broken)
         {
-            var parser = new EventStreamParser();
-            try
-            {
-                foreach (var line in lines)
-                {
-                    parser.Feed(line);
-                }
-                Assert.Fail($"'{string.Join("|", lines)}' was read");
-            }
-            catch (Exception error) when (error is FormatException or System.Text.Json.JsonException)
-            {
-            }
-            Assert.IsFalse(parser.Unfinished, string.Join("|", lines));
-            string[] next = ["event: text", "data: {\"text\": \"Hi\"}", "", "event: done", "data: {}", ""];
-            var read = next.Select(parser.Feed).Where(read => read is not null).ToArray();
+            var reader = new TurnReader();
+            Assert.IsTrue(reader.Take(Sent(lines)) is [Unreadable], string.Join("|", lines));
+            var read = reader.Take(Sent("event: text", "data: {\"text\": \"Hi\"}", "", "event: done", "data: {}", ""));
             Assert.IsTrue(read is [ReplyText { Text: "Hi" }, Done], string.Join("|", lines));
+            Assert.IsFalse(reader.End().Whole, string.Join("|", lines));  // read to its end, and still not whole
         }
     }
 
@@ -184,12 +321,8 @@ public sealed class StreamTests
         Assert.IsTrue(Read(Contract.Named("chat-stopped")) is [ModelNamed, Thinking, TurnStopped { Partial: false }, Done]);
         Assert.IsTrue(Feed("event: stopped", "data: {\"turn_id\": \"t-1\", \"tools\": 1, \"partial\": true}", "") is [TurnStopped { Partial: true }]);
         Assert.IsTrue(Feed("event: stopped", "data: {}", "") is [TurnStopped { Partial: false }]);
-        Assert.ThrowsExactly<System.Text.Json.JsonException>(() => Feed("event: error", "data: {}", ""));  // a failure with no words is not one
+        Assert.IsTrue(Feed("event: error", "data: {}", "") is [Unreadable]);  // a failure with no words is not one
     }
 
-    private static TurnEvent[] Feed(params string[] lines)
-    {
-        var parser = new EventStreamParser();
-        return [.. lines.Select(parser.Feed).Where(read => read is not null).Select(read => read!)];
-    }
+    private static TurnEvent[] Feed(params string[] lines) => [.. new TurnReader().Take(Sent(lines))];
 }
