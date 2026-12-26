@@ -1,0 +1,20 @@
+Aura PC proofs, commit a583f9f, 2026-12-26T22:44:25Z
+kernel: 6.6.87.2-microsoft-standard-WSL2   machine: x86_64   distro: Ubuntu 24.04.3 LTS
+PASS  disk-home-accepted
+PASS  disk-windows-drive-refused
+PASS  settings-may-start
+PASS  creation-time
+PASS  device-number
+PASS  machine
+PASS  secrets-refused-without-a-store
+PASS  secrets-scratch-store-says-so
+PASS  removed-files
+PASS  suite
+SKIPPED [1] tests/test_vault_map.py: needs the Mac's creation time: proves the half of decision 6 that rests on the creation time the Mac's disk carries over a save. Off the Mac a hold's line is drawn from Aura's own record, and a file Aura didn't make starts at 0: tests/test_first_seen.py
+SKIPPED [2] tests/test_voice.py: needs the Mac's voices: lists the neural voices, which run on MLX and are available on the Mac only (speech.available)
+6979 passed, 51 skipped, 65 deselected in 2021.58s (0:33:41)
+
+Still to do by hand (docs/windows-pc-setup.md, section 5): the device number after a wsl --shutdown, the
+loopback port from Windows and from another machine, the token on standard input with interop off, the
+server's lifetime, an edit through \\wsl$, and the hardened containers.
+Logs are in proofs/a583f9f/. Commit them to the windows branch and push.
