@@ -103,9 +103,16 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
 
     var refusesNewChat = false
     var kept: ConversationInfo?  // what the server holds
+    var askedForTheConversation = 0, askedWhatWaits = 0
     func conversation() async throws -> ConversationInfo {
+        askedForTheConversation += 1
         guard let kept else { throw AuraClientError.badResponse }
         return kept
+    }
+    func waitingApproval() async throws -> PendingApproval? {
+        askedWhatWaits += 1
+        guard let kept else { throw AuraClientError.badResponse }
+        return kept.pending
     }
     func newConversation() async throws {
         if refusesNewChat { throw AuraClientError.http(status: 500, message: "Not saved.") }
@@ -990,7 +997,8 @@ struct ChatStoreTests {
             AuraClientError.http(status: 409, message: "That approval card is out of date: it isn't the request Aura is waiting on."),
             AuraClientError.http(status: 422, message: "Expected 1 decisions, got 2."),
             AuraClientError.http(status: 403, message: "Neo can't answer this card."),  // the click was marked as Neo's while he acted
-            AuraClientError.http(status: 500, message: "Internal Server Error"),  // the server failed while it set the turn up
+            // The server failed while it set the turn up: its own sentence (the contract's approval-not-started).
+            AuraClientError.http(status: 500, message: "Aura couldn't act on that answer, so nothing was run. If the request still waits, answer it again."),
             AuraClientError.noCardID,
         ]
         for refusal in refusals {
@@ -1006,6 +1014,8 @@ struct ChatStoreTests {
             let card = s.items.first { $0.role == .approval }
             #expect(card?.decisions == nil && s.phase == .awaitingApproval, "\(refusal)")
             #expect(card?.actions.map(\.tool) == ["create_folder"] && card?.actions.first?.approvalID == "a-2")
+            // Asked by the core route for it, which every client has, and not by the conversation's.
+            #expect(fake.askedWhatWaits == 1 && fake.askedForTheConversation == 0, "\(refusal)")
             #expect(s.items.contains { $0.role == .error })
             // And the next answer names the card that waits now, not the one first shown.
             fake.failChat = nil

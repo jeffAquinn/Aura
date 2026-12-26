@@ -153,7 +153,9 @@ from aura.model_settings import (
     ollama_window,
     reply_tokens,
     request_options,
+    restore_task_settings,
     set_task_settings,
+    task_settings,
 )
 from aura.model_settings import budget as model_budget
 from aura.model_settings import validate as validate_settings
@@ -1369,6 +1371,7 @@ class Aura:
             self.toolbox.continuous.on_change = self.reload_tools  # the server wraps this in its turn lock
         self._pending: Interrupt | None = None
         self.approval_id: str | None = None
+        self._unsettled: str | None = None  # an answer taken and never acted on, still to be written down (_settle)
         saved = self.toolbox.state.get_meta(f"conversation:{self.role}")
         if saved:
             self.thread_id = saved  # the conversation from before the restart
@@ -1523,9 +1526,7 @@ class Aura:
         choice = choice.validate()
         if choice == self.active_model:
             return
-        before = (self.llm, self.active_model, self._budget, self._budget_source, self.context_source)
-        agent = (self._agent, self._summarization, self._interrupt_on)
-        try:
+        with self._switching():
             if self._injected_model:
                 # Test and embedding callers deliberately supplied a model object. Do not replace it
                 # with a network model behind their back; retain the visible choice for the prompt.
@@ -1536,13 +1537,21 @@ class Aura:
                 self.active_model = choice
             self._new_fit()
             self.reload_tools()
+
+    @contextlib.contextmanager
+    def _switching(self) -> Iterator[None]:
+        """A change of model, or of the active model's settings, that either finishes or changes
+        nothing. Aura must not say she is on one model while her turns go to another: a message
+        meant for a local model would be sent to a cloud one, with the records naming the local
+        (code review, 2026-12-25). So where the change doesn't finish, everything goes back
+        together: the model, its budget, and the agent, which the rebuild may already have replaced
+        with one built around the new model before it failed. The agent's signature is forgotten,
+        so the next turn rebuilds it around the model that is back, and the next choice starts again."""
+        before = (self.llm, self.active_model, self._budget, self._budget_source, self.context_source)
+        agent = (self._agent, self._summarization, self._interrupt_on)
+        try:
+            yield
         except Exception:
-            # The switch didn't finish. Aura must not say she is on one model while her turns go to
-            # another: a message meant for a local model would be sent to a cloud one, with the records
-            # naming the local (code review, 2026-12-25). So everything goes back together: the model,
-            # its budget, and the agent, which the rebuild may already have replaced with one built
-            # around the new model before it failed. The agent's signature is forgotten, so the next
-            # turn rebuilds it around the model that is back, and the next choice starts again.
             self.llm, self.active_model, self._budget, self._budget_source, self.context_source = before
             self._agent, self._summarization, self._interrupt_on = agent
             self._tool_signature = None
@@ -1551,12 +1560,13 @@ class Aura:
 
     def refresh_model(self) -> None:
         """The active model's settings changed: rebuild it (and the agent around it) between turns."""
-        if self._injected_model:
-            self._budget = self._resolve_budget(self.active_model)
-        else:
-            self._build_llm(self.active_model)
-        self._new_fit()
-        self.reload_tools()
+        with self._switching():
+            if self._injected_model:
+                self._budget = self._resolve_budget(self.active_model)
+            else:
+                self._build_llm(self.active_model)
+            self._new_fit()
+            self.reload_tools()
 
     def _new_fit(self) -> None:
         """A new model or budget: a new record of how it fits (docs/model-advice.md T3)."""
@@ -1594,16 +1604,31 @@ class Aura:
         until the task ends. Between turns only (the server checks)."""
         previous = self.task_override.previous if self.task_override else self.active_model
         checked = validate_settings(choice, settings)  # first: a bad value changes nothing
-        clear_task_settings()
-        if checked:
-            set_task_settings(choice, checked)
-        self.task_override = TaskOverride(previous, choice)
-        if choice == self.active_model:
-            self.refresh_model()  # the same model, new settings (its budget, its effort)
-        else:
-            self.select_model(choice)
+        with self._advice_or_nothing():
+            clear_task_settings()
+            if checked:
+                set_task_settings(choice, checked)
+            self.task_override = TaskOverride(previous, choice)
+            if choice == self.active_model:
+                self.refresh_model()  # the same model, new settings (its budget, its effort)
+            else:
+                self.select_model(choice)
         self.toolbox.audit.record("model_advice_used", scope="task", model=f"{choice.provider}:{choice.model}",
                                   settings=settings)
+
+    @contextlib.contextmanager
+    def _advice_or_nothing(self) -> Iterator[None]:
+        """Advice for a task taken up or ended, with the model switch it needs: where the switch
+        fails, the task's record and its settings go back too. Written first and left, they named
+        a model Aura wasn't on: an advised model with no task recorded, or a task's settings on the
+        model before it (Aura's review, 2026-12-25)."""
+        override, kept = self.task_override, task_settings()
+        try:
+            yield
+        except Exception:
+            self.task_override = override
+            restore_task_settings(kept)
+            raise
 
     def end_task_if_done(self, reason: str = "the task ended") -> Iterator[Event]:
         """Advice accepted for a task ends when a turn ends with no plan running and no card waiting
@@ -1612,21 +1637,38 @@ class Aura:
         override = self.task_override
         if override is None or self._plan_running():
             return
-        self.end_task(reason)
-        yield Changed("advice_ended", {"model": override.previous.public()})
+        if self.end_task_if_possible(reason):
+            yield Changed("advice_ended", {"model": override.previous.public()})
 
-    def end_task(self, reason: str) -> None:
-        """End advice accepted for a task now (the task ended, or the user picked another model)."""
-        override, self.task_override = self.task_override, None
+    def end_task(self, reason: str, to: ModelChoice | None = None) -> None:
+        """End advice accepted for a task now. The model goes back to the one before the advice, or
+        to `to`: the user's own pick, which ends the task without the earlier model being built at
+        all. Where the switch fails nothing changes, the task's record included, and the error goes on."""
+        override = self.task_override
         if override is None:
             return
-        clear_task_settings()
-        if override.previous == self.active_model:
-            self.refresh_model()
-        else:
-            self.select_model(override.previous)
-        self.toolbox.audit.record("model_advice_ended", reason=reason,
-                                  model=f"{override.previous.provider}:{override.previous.model}")
+        target = to or override.previous
+        with self._advice_or_nothing():
+            self.task_override = None
+            clear_task_settings()
+            if target == self.active_model:
+                self.refresh_model()
+            else:
+                self.select_model(target)
+        self.toolbox.audit.record("model_advice_ended", reason=reason, model=f"{target.provider}:{target.model}")
+
+    def end_task_if_possible(self, reason: str) -> bool:
+        """End a task where its end is not what was asked for: before a message, after a turn, at a
+        new conversation. A switch back that fails must not hold those up. The task stays recorded,
+        on the model it runs on, and its end is tried again at the next of them. Raising here made
+        every message and New Chat fail for as long as the earlier model couldn't be built, a
+        removed key for one (code review, 2026-12-25)."""
+        try:
+            self.end_task(reason)
+        except Exception:
+            log.warning("a task's advice couldn't be ended (%s): it is tried again at the next turn", reason, exc_info=True)
+            return False
+        return True
 
     def _task_need(self, tools: list[str]) -> TaskNeed:
         """Where the memory stands now, for a task with these steps' tools."""
@@ -1884,7 +1926,7 @@ class Aura:
         old conversation, so the plan ends with it (T7). Opening a saved chat leaves it running."""
         old = getattr(self, "thread_id", None)
         self.advice = {}  # advice belongs to its conversation's plans
-        self.end_task("a new conversation")  # and advice used for a task ends with its conversation
+        self.end_task_if_possible("a new conversation")  # and advice used for a task ends with its conversation
         if old:  # an approval card of the old conversation can no longer be answered
             if self._pending is not None:  # e.g. a vault review: its working copy is dropped
                 self._settle("The user started a new conversation before answering; nothing was carried out.")
@@ -2119,10 +2161,18 @@ class Aura:
         last = next((m for m in reversed(msgs) if isinstance(m, AIMessage)), None)
         return [tc for tc in (last.tool_calls if last else []) if tc["id"] not in answered]
 
-    def _settle(self, note: str = CUT_SHORT) -> bool:
+    def _settle(self, note: str = CUT_SHORT, record: str = "stale") -> bool:
         """End an unfinished run without running anything: every tool call that has no result yet
-        gets `note` as its result, and a waiting approval is dropped. Returns whether anything
-        needed settling. (No model call: this is safe at startup and before a new message.)"""
+        gets `note` as its result, and a waiting approval is dropped, recorded as `record`. Returns
+        whether anything needed settling. (No model call: this is safe at startup and before a new
+        message.)"""
+        owed = self._unsettled
+        if owed and not self.approval_id:
+            # An answer that failed after it was claimed, whose settling couldn't be written then
+            # (resume): what is unfinished here is that answer's. Left to the default, its approval
+            # stayed "submitted" for good and the model read only that it was cut short (Aura's
+            # review, 2026-12-25).
+            note, record = NOT_CARRIED_OUT, "not_carried_out"
         state = self._state()  # includes the writes of steps that finished
         # A run closed mid-step: a tool that finished has its result only as a pending write of a
         # step that was never committed, and a new message would discard it. Commit it.
@@ -2131,6 +2181,9 @@ class Aura:
         committed = {m.id for m in (saved.checkpoint["channel_values"].get("messages", []) if saved else [])}
         uncommitted = [m for m in state.values.get("messages", []) if m.id not in committed]
         if not (state.interrupts or state.next or uncommitted):
+            if owed:  # its calls were settled then; only the record was left
+                self.toolbox.state.settle_approval(owed, "not_carried_out", NOT_CARRIED_OUT)
+                self._unsettled = None
             return False
         dangling = self._dangling(state)
         for tc in dangling:
@@ -2141,8 +2194,10 @@ class Aura:
             ToolMessage(note, tool_call_id=tc["id"], name=tc["name"], status="error") for tc in dangling)]},
             as_node="tools")  # fmt: skip
         if self.approval_id:
-            self.toolbox.state.settle_approval(self.approval_id, "stale", note)
-        self._pending, self.approval_id = None, None
+            self.toolbox.state.settle_approval(self.approval_id, record, note)
+        if owed:
+            self.toolbox.state.settle_approval(owed, "not_carried_out", NOT_CARRIED_OUT)
+        self._pending, self.approval_id, self._unsettled = None, None, None
         return True
 
     # R2 across a plan (docs/orchestration.md T8). The taint belongs to the conversation, not to a plan
@@ -3034,11 +3089,16 @@ class Aura:
             # The answer is claimed, so it can't be given again, and its run never began: left like this
             # the card would be gone with nothing run and nothing saying so (code review, 2026-12-25). It
             # is settled as not carried out: each call gets that as its result, a search's grant is taken
-            # back, and the approval is marked stale. Where that can't be written either, the next
-            # message's own settling does the first two.
+            # back, and the approval is recorded as "not_carried_out", a state of its own: "stale" is a
+            # card overtaken or cancelled, and this one was answered (Aura's review, 2026-12-25). Where
+            # that can't be written either, the answer's own error still goes on, and the next settling
+            # writes what is owed.
             self.approval_id = answering
             try:
-                self._settle(NOT_CARRIED_OUT)
+                self._settle(NOT_CARRIED_OUT, "not_carried_out")
+            except Exception:
+                log.exception("an answer that failed couldn't be settled yet")
+                self._unsettled = answering
             finally:
                 self._pending, self.approval_id = None, None
             raise
@@ -3055,7 +3115,7 @@ class Aura:
         # After a restart too: the turn may make a plan only if its message asked for one, or its card shows one.
         self._plan_allowed = (not self._plans_on_request or any(a["name"] == "make_plan" for a in actions)
                               or self.toolbox.state.record(self.PLAN_ASKED, self.thread_id) is not None)
-        decisions = []
+        decisions, sites = [], []
         for action, answer, edit, tool_call_id in zip(actions, approvals, edits, calls):
             ok = bool(answer.get("approve")) if isinstance(answer, dict) else bool(answer)
             if ok and action["name"] == "make_plan":  # asked for and started: the next plan needs its own request
@@ -3063,7 +3123,7 @@ class Aura:
             if ok:  # an approved egress (web search) gets its single-use grant (tools/egress.py)
                 self.toolbox.search.gate.grant_for(action["name"], action["args"], answering, tool_call_id)
                 if action["name"] in SITE_READS and self._site_card(action["args"]):  # a new host, approved
-                    self.toolbox.reading.sites.approve(self.toolbox.reading.host(action["args"].get("url")), by="user")
+                    sites.append(self.toolbox.reading.host(action["args"].get("url")))
             if not ok and action["name"] == "run_python":  # T3: a denied card leaves no approval behind
                 getattr(self.toolbox.sandbox, "shown", {}).pop(
                     call_key(str(action["args"].get("code", "")), named_files(action["args"].get("files"))), None)
@@ -3078,7 +3138,28 @@ class Aura:
                 decisions.append({"type": "edit", "edited_action": {"name": action["name"], "args": {**action["args"], **edit}}})
             else:
                 decisions.append({"type": "approve"} if ok else {"type": "reject", "message": REJECTION_NOTE})
+        self._approve_sites(sites)
         return decisions
+
+    def _approve_sites(self, hosts: list[str]) -> None:
+        """The new sites of an answered card, approved last: a site's approval is kept for good, so
+        it is written only once everything else the answer writes has been. Before, a failure after
+        it left the site approved for a read that never happened (Aura's review, 2026-12-25). Where
+        one can't be approved, those this answer added are taken back."""
+        kept, tried = self.toolbox.reading.sites, []
+        try:
+            for host in dict.fromkeys(hosts):
+                if not kept.approved(host):
+                    tried.append(host)  # before it is approved: an approval can be saved and still fail (its audit entry)
+                    kept.approve(host, by="user")
+        except Exception:
+            for host in tried:
+                try:
+                    if kept.approved(host):
+                        kept.remove(host)
+                except Exception:
+                    log.exception("a site this answer added couldn't be taken back")
+            raise
 
     def chat(self, text: str, approve: Callable[[Action], bool] = lambda _: False) -> str:
         """Non-interactive convenience: run a full turn, deciding approvals with `approve`
@@ -3112,7 +3193,7 @@ class Aura:
             if not carded:  # a card keeps the turn open: resume() goes on with its section and check
                 self._synthesis, self._synthesis_turn = None, False
             if not carded and self.task_override is not None and not self._plan_running():
-                self.end_task("the turn ended early")
+                self.end_task_if_possible("the turn ended early")
 
     def _failed_route(self) -> bool:
         active = self.toolbox.plans.active()

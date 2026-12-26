@@ -276,12 +276,13 @@ struct ContractTests {
         #expect(AuraClientError.noCardIDWords.contains("nothing was decided"))
     }
 
-    @Test func aRefusalIsReadAsItsSentence() throws {
+    @MainActor @Test func aRefusalIsReadAsItsSentence() throws {
         struct Refusal: Decodable { let error: String }
         let refusals = try Self.examples().filter { !(200..<300).contains($0.status) }
         #expect(refusals.count >= 10)
         for example in refusals {
-            #expect((400..<500).contains(example.status), "\(example.name)")
+            // One is the server's own failure, not a refusal: a turn that couldn't be started. It has the same shape.
+            #expect(example.name == "approval-not-started" ? example.status == 500 : (400..<500).contains(example.status), "\(example.name)")
             let body = try Self.data(try #require(example.body))
             if example.name == "error-invalid-body" || example.name == "approval-no-id" {
                 // A body the route doesn't take has no `error`: the app shows its text as it came (AuraClient.check).
@@ -293,6 +294,10 @@ struct ContractTests {
         }
         #expect(try Self.example("error-no-token").status == 401 && Self.example("error-wrong-host").status == 421)
         #expect(try Self.example("error-not-json").status == 415 && Self.example("error-busy").status == 409)
+        // The chat panel takes it for an answer that decided nothing, and asks what waits (ChatStore.showAgain).
+        let failed = try Self.example("approval-not-started")
+        let said = try Self.decoder.decode(Refusal.self, from: Self.data(try #require(failed.body))).error
+        #expect(said.contains("nothing was run") && ChatStore.nothingDecided(AuraClientError.http(status: failed.status, message: said)))
     }
 
     @Test func theWordsThatStandForValuesAreTheOnesThisTestCanPutBack() throws {

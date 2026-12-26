@@ -129,6 +129,17 @@ def clear_task_settings() -> None:
     TASK.clear()
 
 
+def task_settings() -> dict[str, dict[str, Any]]:
+    """The task's settings as they are now, for a caller that may have to put them back."""
+    return {name: dict(values) for name, values in TASK.items()}
+
+
+def restore_task_settings(kept: dict[str, dict[str, Any]]) -> None:
+    """Put back what `task_settings` returned: a model switch that failed changes nothing."""
+    TASK.clear()
+    TASK.update({name: dict(values) for name, values in kept.items()})
+
+
 def key(choice: ModelChoice) -> str:
     return f"{choice.provider}:{choice.model}"
 
@@ -229,6 +240,12 @@ class ModelSettingsStore:
         checked = validate(choice.validate(), values)
         with _WRITING:
             return self._write(choice, checked)
+
+    def put_back(self, choice: ModelChoice, stored: dict[str, Any] | None) -> None:
+        """Put back what `stored` returned before a `put` that is being undone, as it was: a value
+        edited by hand that `put` would refuse is the user's, and is not dropped by an undo."""
+        with _WRITING:
+            self._write(choice, dict(stored or {}))
 
     def _write(self, choice: ModelChoice, checked: dict[str, Any]) -> dict[str, Any]:
         everything = self.all()

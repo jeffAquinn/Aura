@@ -271,6 +271,162 @@ def test_the_advice_endpoint_for_this_task_and_from_now_on(settings):
     assert ms.ModelSettingsStore(settings).stored(smaller) == {"effort": "low", "context_budget": 65_536}
 
 
+def test_advice_whose_switch_fails_leaves_nothing_recorded(settings):
+    # Aura's review of the busy-server fix, 2026-12-25: taking advice up, ending a task and saving advice
+    # as the default each wrote their record first and switched after. A switch that failed left the
+    # record naming a model Aura wasn't on.
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.model_routing import ModelRouting
+    from aura.server import create_app
+
+    aura, _ = make_aura(settings, AIMessage("ok"))
+    app = create_app(aura, TOKEN, NoopKeeper())
+    client = TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False)
+    before, smaller, rebuild, budget = aura.active_model, ModelChoice("ollama", "gemma4:12b"), aura.reload_tools, aura._budget
+
+    def full():
+        raise OSError(28, "No space left on device")
+
+    # Taken up for a task: no task is recorded, and none of its settings are in effect.
+    aura.reload_tools = full
+    with pytest.raises(OSError):
+        aura.use_for_task(smaller, {"effort": "low"})
+    assert aura.active_model == before and aura.task_override is None and ms.task_settings() == {}
+    with pytest.raises(OSError):  # the same model with new settings: a refresh, undone the same way
+        aura.use_for_task(before, {"context_budget": 65_536})
+    assert aura.task_override is None and ms.task_settings() == {} and aura._budget == budget
+    aura.reload_tools = rebuild
+
+    # A task that can't be ended is still recorded, with its settings: its end is tried again.
+    aura.use_for_task(smaller, {"effort": "low"})
+    task, kept = aura.task_override, ms.task_settings()
+    aura.reload_tools = full
+    with pytest.raises(OSError):
+        aura.end_task("the task ended")
+    assert aura.active_model == smaller and aura.task_override == task and ms.task_settings() == kept
+    aura.reload_tools = rebuild
+    aura.end_task("the task ended")
+    assert aura.active_model == before and aura.task_override is None and ms.task_settings() == {}
+
+    # Saved as the default while a task is recorded: one switch, and where it fails the task is as it was.
+    aura.use_for_task(smaller, {"effort": "low"})
+    task, third = aura.task_override, ModelChoice("ollama", "qwen3.5:9b")
+    aura.advice["a0"] = Advice("p", third, 65_536, {}, 4, 0, leaves_mac=False)
+    aura.reload_tools = full
+    assert client.post("/v1/advice", json={"id": "a0", "scope": "role"}, headers=AUTH).status_code == 500
+    assert aura.active_model == smaller and aura.task_override == task and ModelRouting(settings).choice("chat") != third
+    aura.reload_tools = rebuild
+    aura.end_task("the task ended")
+    aura.advice.clear()
+
+    # Saved as the default: the stored default and the model's saved settings are as they were.
+    store, chat = ms.ModelSettingsStore(settings), ModelRouting(settings).choice("chat")
+    store.put(smaller, {"effort": "high"})
+    aura.advice["a1"] = Advice("p", smaller, 65_536, {"effort": "low"}, 4, 0, leaves_mac=False)
+    aura.reload_tools = full
+    assert client.post("/v1/advice", json={"id": "a1", "scope": "role"}, headers=AUTH).status_code == 500
+    aura.reload_tools = rebuild
+    assert ModelRouting(settings).choice("chat") == chat and store.stored(smaller) == {"effort": "high"}
+    assert aura.active_model == before and "a1" in aura.advice  # and the advice can be taken again
+    assert not app.state.turn.locked()
+    assert client.post("/v1/advice", json={"id": "a1", "scope": "role"}, headers=AUTH).status_code == 200
+    assert ModelRouting(settings).choice("chat") == smaller and aura.active_model == smaller
+
+
+def test_a_task_that_cant_be_ended_holds_nothing_up(settings):
+    # Code review, 2026-12-25: with the task's record put back when its end fails, a task whose earlier
+    # model could no longer be built (its key removed) could never be ended, and every message and New Chat
+    # failed until a restart. Now its end is tried again at each turn and holds none of them up, and the
+    # user's own pick ends it without the earlier model.
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.server import create_app
+
+    aura, _ = make_aura(settings, AIMessage("one"), AIMessage("two"), AIMessage("three"))
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    before, smaller, switch = aura.active_model, ModelChoice("ollama", "gemma4:12b"), aura.select_model
+
+    def gone(choice):
+        if choice == before:
+            raise ValueError("Add an Anthropic API key in the Models window before using a cloud model.")
+        return switch(choice)
+
+    aura.use_for_task(smaller, {"effort": "low"})
+    aura.select_model = gone
+    answered = client.post("/v1/chat", json={"text": "Go on."}, headers=AUTH)
+    assert answered.status_code == 200 and "one" in answered.text  # answered, by the task's model
+    assert aura.active_model == smaller and aura.task_override is not None and ms.task_settings() != {}
+    assert client.post("/v1/conversation/new", json={}, headers=AUTH).status_code == 204  # and a new chat starts
+    assert aura.task_override is not None
+    aura.select_model = switch  # the earlier model can be built again: the next message ends the task
+    assert client.post("/v1/chat", json={"text": "Go on."}, headers=AUTH).status_code == 200
+    assert aura.active_model == before and aura.task_override is None and ms.task_settings() == {}
+
+    aura.use_for_task(smaller, {"effort": "low"})
+    aura.toolbox.plans.active = lambda: [object()]  # a plan runs: the task goes on
+    aura.select_model = gone
+    picked = client.post("/v1/chat", json={"text": "Go on.", "model": {"provider": "ollama", "model": "qwen3.5:9b"}}, headers=AUTH)
+    assert picked.status_code == 200 and aura.active_model.model == "qwen3.5:9b"  # without the model that can't be built
+    assert aura.task_override is None and ms.task_settings() == {}
+
+    # Advice saved as the default ends a task the same way: straight to its model (the re-check, 2026-12-25).
+    from aura.model_routing import ModelRouting
+    aura.select_model = switch
+    aura.select_model(before)
+    aura.use_for_task(smaller, {"effort": "low"})
+    aura.select_model = gone
+    other = ModelChoice("ollama", "qwen3.5:9b")
+    aura.advice["a1"] = Advice("p", other, 65_536, {}, 4, 0, leaves_mac=False)
+    assert client.post("/v1/advice", json={"id": "a1", "scope": "role"}, headers=AUTH).status_code == 200
+    assert aura.active_model == other and aura.task_override is None and ModelRouting(settings).choice("chat") == other
+
+
+def test_chat_goes_back_to_the_tasks_model_after_a_code_request_left_aura_on_another(settings):
+    # The re-check, 2026-12-25: a code request sends Aura to a small local model while the Developer works.
+    # With a task recorded, "the task's model answers" was then true of that small model for every chat turn
+    # after. A chat turn now puts her back on the task's model first.
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.server import create_app
+
+    aura, _ = make_aura(settings, AIMessage("one"), AIMessage("two"))
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    before, smaller, small = aura.active_model, ModelChoice("ollama", "gemma4:12b"), ModelChoice("ollama", "qwen3.5:9b")
+    aura.toolbox.plans.active = lambda: [object()]  # a plan runs: the task goes on
+    aura.use_for_task(smaller, {})
+    aura.select_model(small)  # as the code request's turn leaves her
+    assert client.post("/v1/chat", json={"text": "Go on."}, headers=AUTH).status_code == 200
+    assert aura.active_model == smaller and aura.task_override is not None
+    aura.select_model(small)
+    client.post("/v1/chat", json={"text": "Go on.", "model": before.public()}, headers=AUTH)  # the chat box still shows the earlier model
+    assert aura.active_model == smaller and aura.task_override is not None
+
+
+def test_saved_advice_is_put_back_even_when_part_of_the_undo_fails(settings, monkeypatch):
+    # Code review, 2026-12-25: the undo put the stored default back and then the model's settings, in one
+    # block. Where the first couldn't be written (the same full drive), the second was never tried.
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.model_routing import ModelRouting
+    from aura.server import create_app
+
+    aura, _ = make_aura(settings, AIMessage("ok"))
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1", raise_server_exceptions=False)
+    smaller, store, chat = ModelChoice("ollama", "gemma4:12b"), ms.ModelSettingsStore(settings), ModelRouting(settings).choice("chat")
+    store.put(smaller, {"effort": "high"})
+    aura.advice["a1"] = Advice("p", smaller, 65_536, {"effort": "low"}, 4, 0, leaves_mac=False)
+
+    def full(self):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(ModelRouting, "_save", full)
+    assert client.post("/v1/advice", json={"id": "a1", "scope": "role"}, headers=AUTH).status_code == 500
+    monkeypatch.undo()
+    assert store.stored(smaller) == {"effort": "high"} and ModelRouting(settings).choice("chat") == chat
+    assert client.get("/v1/models", headers=AUTH).json()["roles"]["chat"]["model"] == chat.model  # nor in the running server's own list
+
+
 def test_a_turn_keeps_the_task_model_unless_the_user_picks_another(settings):
     from test_model_routing import AUTH, TOKEN, NoopKeeper
 

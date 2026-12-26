@@ -232,14 +232,25 @@ class SiteGrants:
 
         host = host_of(f"https://{host.strip().lower()}/")  # a host the reader would refuse is never kept
         with self._lock:
+            before = dict(self._hosts)
             self._hosts[host] = {"approved_at": datetime.now(UTC).isoformat(timespec="seconds"), "by": by}
-            self._save()
+            self._keep(before)
         self._record("site_approved", host=host, by=by)
+
+    def _keep(self, before: dict) -> None:
+        """Save the hosts, or leave them as they were: what is approved here is what the file says.
+        A host written into memory before a save that failed stayed approved until a restart."""
+        try:
+            self._save()
+        except Exception:
+            self._hosts = before
+            raise
 
     def remove(self, host: str) -> None:
         with self._lock:
+            before = dict(self._hosts)
             removed = self._hosts.pop(host.strip().lower(), None)
-            self._save()
+            self._keep(before)
         if removed is not None:
             self._record("site_removed", host=host.strip().lower())
 

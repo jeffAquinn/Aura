@@ -29,7 +29,7 @@ import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import asdict
 from itertools import chain
 from pathlib import Path
@@ -90,6 +90,7 @@ from aura.llama_server import (
 from aura.local_server import LocalModelServer
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.mlx_server import MlxServerError, mlx_models
+from aura.model_advice import TaskOverride
 from aura.model_routing import (
     LOCAL_HOSTS,
     LOCAL_PROVIDERS,
@@ -782,6 +783,15 @@ def automatic_model_choice(
 
 def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
+
+
+# What a client is told when a turn fails while it is set up (Aura's review, 2026-12-25): Aura's own
+# sentence in the shape of every other refusal, with nothing of the error in it. The error is in
+# server.log, and masked in the turn's record and in /v1/health. Nothing was run in either case: a
+# message's turn never began its stream, and an answer either still waits or was settled as not
+# carried out, which GET /v1/approvals/pending tells apart.
+MESSAGE_NOT_STARTED = "Aura couldn't start on that message, so nothing was run. Try again."
+ANSWER_NOT_STARTED = "Aura couldn't act on that answer, so nothing was run. If the request still waits, answer it again."
 
 
 _HOL_START_ACTIONS = {
@@ -2038,19 +2048,24 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def busy() -> JSONResponse:
         return _error(409, "Aura is busy with another turn.")
 
-    @contextmanager
-    def setting_up(t: Turn) -> Iterator[None]:
-        """From a turn's beginning until its stream takes it over (stream_turn ends it from there).
-        Whatever goes wrong in between ends the turn before the error goes on. A turn that was begun
-        and never ended holds the turn lock, and every later message is then refused as busy until
-        the server is restarted (code review, 2026-12-25: only the refusals each route names ended
-        it, so the state store failing as a message arrived did not). Ending a turn twice is a no-op,
-        so the refusals that end it themselves are unchanged."""
+    def set_up(t: Turn, work: Callable[[], Response], said: str) -> Response:
+        """A turn from its beginning until its stream takes it over (stream_turn ends it from there).
+        Whatever goes wrong in between ends the turn and is answered with `said`. A turn that was
+        begun and never ended holds the turn lock, and every later message is then refused as busy
+        until the server is restarted (code review, 2026-12-25: only the refusals each route names
+        ended it, so the state store failing as a message arrived did not). Ending a turn twice is a
+        no-op, so the refusals that end it themselves are unchanged. Where the turn's end can't be
+        recorded either, the lock is free all the same and health names the turn's own error
+        (Lifecycle.end), and the answer is still `said`."""
         try:
-            yield
+            return work()
         except Exception as e:
-            lifecycle.end(t, "failed", f"{type(e).__name__}: {masker.mask(str(e))}")
-            raise
+            log.exception("a turn failed while it was set up")  # the detail stays in server.log
+            try:
+                lifecycle.end(t, "failed", f"{type(e).__name__}: {masker.mask(str(e))}")
+            except Exception:
+                log.exception("the failed turn couldn't be recorded")
+            return _error(500, said)
 
     def lifecycle_state() -> dict:
         return {**lifecycle.status(), "recoverable": len(aura.toolbox.developer.recovery()),
@@ -2101,6 +2116,14 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             **lifecycle_state(),
         }
 
+    def task_model(override: TaskOverride) -> ModelChoice:
+        """The model of the task that is recorded, with Aura on it. A code request in between leaves
+        her on the small local model it chose, and "the task's model answers" was then true of that
+        one for every chat turn after, for as long as the task stayed recorded (code review,
+        2026-12-25). Nothing is switched where she is on the task's model already."""
+        aura.select_model(override.choice)
+        return aura.active_model
+
     def choose_turn_model(text: str, developer_choice: str | None, model: ModelChoiceIn | None,
                           ) -> tuple[ModelChoice, str | None, str | None]:
         """The model for one turn, the same way for the Mac panel and Slack: the user's pick, or
@@ -2117,7 +2140,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if select_capabilities((row.name for row in available), text, available):
                 role = "chat"
         if aura.task_override is not None and not aura._plan_running() and aura._pending is None:
-            aura.end_task("the task ended")  # e.g. its plan was stopped from the progress line
+            aura.end_task_if_possible("the task ended")  # e.g. its plan was stopped from the progress line
         if model is not None:
             if developer_choice is not None:
                 raise ValueError("Choose either an Aura chat model or a Developer, not both.")
@@ -2136,13 +2159,16 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if override is not None and chosen in (override.choice, override.previous):
                 # The chat box still shows the model it had before the advice (or the advised one):
                 # not a new pick, so the task's model answers until the task ends (T7).
-                return aura.active_model, None, None
+                return task_model(override), None, None
             if override is not None:
-                aura.end_task("the user picked another model")  # the user's own pick wins
+                # The user's own pick wins, and ends the task by going straight to it: the model from
+                # before the advice isn't built on the way, so one that no longer can be doesn't stand
+                # between the user and another model (code review, 2026-12-25).
+                aura.end_task("the user picked another model", to=chosen)
             aura.select_model(chosen)
         elif (aura.task_override is not None and developer_choice is None
               and role != "coding"):  # a code request still goes to the Developer
-            return aura.active_model, None, None
+            return task_model(aura.task_override), None, None
         else:
             # A code request is delegated through the user's preferred Developer harness.
             # Use the smallest ready local model while the Developer works. The Developer
@@ -2197,8 +2223,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         t = lifecycle.begin("chat", "mac", aura.thread_id)
         if t is None:
             return busy()
-        with setting_up(t):
-            return chat_turn(body, t)
+        return set_up(t, lambda: chat_turn(body, t), MESSAGE_NOT_STARTED)
 
     def chat_turn(body: ChatIn, t: Turn) -> Response:
         """The message's turn, begun: set it up and hand it to its stream."""
@@ -2297,8 +2322,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         t = lifecycle.begin("approval", "mac", aura.thread_id)
         if t is None:
             return busy()
-        with setting_up(t):
-            return answer_turn(body, t)
+        return set_up(t, lambda: answer_turn(body, t), ANSWER_NOT_STARTED)
 
     def answer_turn(body: ApprovalsIn, t: Turn) -> Response:
         """The answer's turn, begun: set it up and hand it to its stream."""
@@ -2978,13 +3002,32 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if body.scope == "task":
                 aura.use_for_task(choice, settings)
             else:
+                # Saved as the default, then switched to: where the switch fails, what was saved goes
+                # back. Left, the stored default named a model Aura wasn't on, and the next start
+                # would have used it (Aura's review, 2026-12-25).
+                stored, roles = store.stored(choice), {role: routing.choice(role) for role in ROLES}
                 store.put(choice, {**saved, **settings})
-                routing.replace({**{role: routing.choice(role) for role in ROLES}, "chat": choice})
-                aura.end_task("the advice was saved as the default")
-                if choice == aura.active_model:
-                    aura.refresh_model()
-                else:
-                    aura.select_model(choice)
+                try:
+                    routing.replace({**roles, "chat": choice})
+                    if aura.task_override is not None:
+                        # A task's advice ends by going straight to this model: the one from before
+                        # the task isn't built on the way, so one that no longer can be doesn't make
+                        # this fail every time, and one switch either happens or doesn't (code
+                        # review, 2026-12-25).
+                        aura.end_task("the advice was saved as the default", to=choice)
+                    elif choice == aura.active_model:
+                        aura.refresh_model()
+                    else:
+                        aura.select_model(choice)
+                except Exception:
+                    # Each on its own: one that can't be put back doesn't stop the other, and the
+                    # switch's own error is the one that goes on (code review, 2026-12-25).
+                    for put_back in (lambda: routing.replace(roles), lambda: store.put_back(choice, stored)):
+                        try:
+                            put_back()
+                        except Exception:
+                            log.exception("saved model advice couldn't be put back after its switch failed")
+                    raise
                 aura.toolbox.audit.record("model_advice_used", scope="role", role="chat",
                                           model=f"{choice.provider}:{choice.model}", settings=settings)
         finally:

@@ -84,13 +84,16 @@ class Lifecycle:
             turn.state, turn.error = state, cap(error, 500)
             if self.current is turn:
                 self.current = None
+            if state == "failed":
+                # Named here, before the store is asked for anything: where the store itself is what
+                # failed (a full drive), health still says what happened (Aura's review, 2026-12-25).
+                self.last_failure = f"{now()}: {turn.error or 'the turn failed'}"
         try:
             contained = self.store.contained(turn.id)
             self.store.finish_turn(turn.id, state, turn.tools, turn.chars, turn.error)
             if contained:  # Security T5: a hold stopped this turn, and it has now reached its end
                 self.store.settle_stop("thread:" + turn.conversation, "confirmed")
             if state == "failed":
-                self.last_failure = f"{now()}: {turn.error or 'the turn failed'}"
                 self.store.set_meta("last_failure", self.last_failure)
         finally:
             turn.released.set()

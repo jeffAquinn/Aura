@@ -1,0 +1,25 @@
+{
+  "name": "approval-not-started",
+  "about": "The server failed before the answer's turn could start: 500, in the shape of every refusal, with a sentence for the person and nothing of the failure in it. Nothing ran. The status doesn't say whether the card still waits, so a client asks `GET /v1/approvals/pending` before it shows the card as answered or lets it be answered again. A message that can't be started is answered the same way, with its own sentence.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/approvals",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approvals": [
+        true
+      ],
+      "approval_id": "<id>"
+    }
+  },
+  "response": {
+    "status": 500,
+    "content_type": "application/json",
+    "body": {
+      "error": "Aura couldn't act on that answer, so nothing was run. If the request still waits, answer it again."
+    }
+  }
+}

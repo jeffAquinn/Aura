@@ -18,8 +18,8 @@ from langchain_core.messages import AIMessage
 from aura.middleware import DENIAL
 from aura.brain import Changed
 from aura.model_routing import ModelChoice
-from aura.server import (CHAT_INPUT_TRANSPORT_MAX_CHARS, ActiveModelKeeper, ModelKeeper, create_app, encode,
-                         hol_start_diagnostic)
+from aura.server import (ANSWER_NOT_STARTED, CHAT_INPUT_TRANSPORT_MAX_CHARS, MESSAGE_NOT_STARTED, ActiveModelKeeper, ModelKeeper,
+                         create_app, encode, hol_start_diagnostic)
 
 TOKEN = "t0ken-" + "x" * 40
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -483,8 +483,10 @@ def test_a_message_that_fails_while_its_turn_is_set_up_doesnt_leave_the_server_b
         raise sqlite3.OperationalError("database or disk is full")
 
     setattr(aura, breaks, full)
-    assert post(client, "/v1/chat", {"text": "Hi"}).status_code == 500
+    refused = post(client, "/v1/chat", {"text": "Hi"})
     setattr(aura, breaks, real)
+    # In Aura's words, not the framework's, and with nothing of the error in it (Aura's review, 2026-12-25).
+    assert refused.status_code == 500 and refused.json() == {"error": MESSAGE_NOT_STARTED}
     health = client.get("/v1/health", headers=AUTH).json()
     assert health["busy"] is False and health["active_turn"] is None
     assert "OperationalError" in health["last_failure"]  # the turn is on record as failed, with why
@@ -504,8 +506,9 @@ def test_an_answer_that_fails_while_its_turn_is_set_up_doesnt_leave_the_server_b
         raise sqlite3.OperationalError("database or disk is full")
 
     setattr(aura, breaks, full)
-    assert post(client, "/v1/approvals", {"approvals": [True], "approval_id": card}).status_code == 500
+    refused = post(client, "/v1/approvals", {"approvals": [True], "approval_id": card})
     setattr(aura, breaks, real)
+    assert refused.status_code == 500 and refused.json() == {"error": ANSWER_NOT_STARTED}
     health = client.get("/v1/health", headers=AUTH).json()
     assert health["busy"] is False and "OperationalError" in health["last_failure"]
     assert waiting(client) == card and not (settings.vault_dir / "Project Aura").exists()  # the card still waits; nothing ran
@@ -536,13 +539,163 @@ def test_an_answer_that_fails_after_it_was_claimed_is_settled_as_not_carried_out
     health = client.get("/v1/health", headers=AUTH).json()
     assert health["busy"] is False and health["awaiting_approval"] is False and "OSError" in health["last_failure"]
     assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None}
-    assert aura.toolbox.state.approval(card)["state"] == "stale"  # not left claimed with nothing run
+    # Not left claimed with nothing run, and not "stale" either: that is a card overtaken or cancelled, and
+    # this one was answered (Aura's review, 2026-12-25).
+    assert aura.toolbox.state.approval(card)["state"] == "not_carried_out"
     assert not (settings.vault_dir / "Project Aura").exists()
     assert post(client, "/v1/approvals", {"approvals": [True], "approval_id": card}).status_code == 409  # it can't be given again
     evs = events(post(client, "/v1/chat", {"text": "What happened?"}))
     assert kinds(evs)[-1] == "done" and not (settings.vault_dir / "Project Aura").exists()
     told = [m for m in aura._state().values["messages"] if isinstance(m, ToolMessage)]
     assert told and told[0].content == NOT_CARRIED_OUT and told[0].status == "error"
+
+
+def test_a_failed_turn_is_named_in_health_even_when_the_store_itself_refuses_writes(settings):
+    # Aura's review of the busy-server fix, 2026-12-25: the tests above fail the route and leave the store
+    # working. Where the store itself refuses writes (a full drive), ending the turn fails too. The lock was
+    # freed, but the failure was named only after the store's write, so health named nothing, and the store's
+    # error took the place of the turn's own.
+    import sqlite3
+    aura, _ = make_aura(settings, AIMessage("Hello again."))
+    app = create_app(aura, TOKEN, FakeKeeper())
+    client = TestClient(app, base_url="http://127.0.0.1")
+    store, stream = app.state.lifecycle.store, aura.stream
+    finish = store.finish_turn
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    def read_only(*args, **kwargs):
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    aura.stream, store.finish_turn = full, read_only
+    refused = post(client, "/v1/chat", {"text": "Hi"})
+    aura.stream, store.finish_turn = stream, finish
+    assert refused.status_code == 500 and refused.json() == {"error": MESSAGE_NOT_STARTED}
+    health = client.get("/v1/health", headers=AUTH).json()
+    assert health["busy"] is False and "database or disk is full" in health["last_failure"]  # the turn's own error
+    assert kinds(events(post(client, "/v1/chat", {"text": "Hi"})))[-1] == "done"
+
+
+def test_an_answer_that_couldnt_be_settled_is_settled_by_the_next_message(settings):
+    # Aura's review, 2026-12-25: where settling a failed answer fails too, its approval stayed "submitted"
+    # for good. The next message's settling had no id to mark, and told the model only that it was cut short.
+    import sqlite3
+
+    from langchain_core.messages import ToolMessage
+
+    from aura.brain import NOT_CARRIED_OUT
+    aura, _ = make_aura(settings, tool_turn(call("create_folder", path="Project Aura")), AIMessage("I couldn't do that."))
+    client = TestClient(create_app(aura, TOKEN, FakeKeeper()), base_url="http://127.0.0.1")
+    post(client, "/v1/chat", {"text": "Create a folder named Project Aura."})
+    card, record, update = waiting(client), aura.toolbox.audit.record, aura._update_state
+
+    def full(event, *args, **kwargs):
+        if event == "approval":
+            raise OSError(28, "No space left on device")
+        return record(event, *args, **kwargs)
+
+    def cant(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    aura.toolbox.audit.record, aura._update_state = full, cant
+    refused = post(client, "/v1/approvals", {"approvals": [True], "approval_id": card})
+    aura.toolbox.audit.record, aura._update_state = record, update
+    assert refused.status_code == 500 and refused.json() == {"error": ANSWER_NOT_STARTED}
+    health = client.get("/v1/health", headers=AUTH).json()
+    assert health["busy"] is False and "No space left" in health["last_failure"]  # the answer's own error, not the settling's
+    assert aura.toolbox.state.approval(card)["state"] == "submitted"  # it couldn't be written then
+    assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None}
+    assert post(client, "/v1/approvals", {"approvals": [True], "approval_id": card}).status_code == 409
+    evs = events(post(client, "/v1/chat", {"text": "What happened?"}))
+    assert kinds(evs)[-1] == "done" and not (settings.vault_dir / "Project Aura").exists()
+    assert aura.toolbox.state.approval(card)["state"] == "not_carried_out"
+    told = [m for m in aura._state().values["messages"] if isinstance(m, ToolMessage)]
+    assert told and told[0].content == NOT_CARRIED_OUT and told[0].status == "error"
+
+
+def test_a_site_isnt_left_approved_by_an_answer_that_failed(settings):
+    # Aura's review, 2026-12-25: a new site on a card was approved, for good, before the answer's audit
+    # entry was written. Where that write failed, the read never happened and the site stayed approved:
+    # more access than was used. A site is now approved last, after everything else the answer writes.
+    aura, _ = make_aura(settings, tool_turn(call("read_page", url="https://example.com/")), AIMessage("I couldn't read it."))
+    client = TestClient(create_app(aura, TOKEN, FakeKeeper()), base_url="http://127.0.0.1")
+    post(client, "/v1/chat", {"text": "Read example.com."})
+    card, record, sites = waiting(client), aura.toolbox.audit.record, aura.toolbox.reading.sites
+    assert not sites.approved("example.com")
+
+    def full(event, *args, **kwargs):
+        if event == "approval":
+            raise OSError(28, "No space left on device")
+        return record(event, *args, **kwargs)
+
+    aura.toolbox.audit.record = full
+    assert post(client, "/v1/approvals", {"approvals": [True], "approval_id": card}).status_code == 500
+    aura.toolbox.audit.record = record
+    assert not sites.approved("example.com") and aura.toolbox.state.approval(card)["state"] == "not_carried_out"
+
+
+def test_a_site_saved_and_then_failing_its_audit_entry_is_taken_back(settings):
+    # Code review, 2026-12-25: an approval is saved and then written to the audit log. Where that entry
+    # failed, the site was approved on disk, and it wasn't among those this answer knew it had added.
+    aura, _ = make_aura(settings, tool_turn(call("read_page", url="https://example.com/")), AIMessage("I couldn't read it."))
+    client = TestClient(create_app(aura, TOKEN, FakeKeeper()), base_url="http://127.0.0.1")
+    post(client, "/v1/chat", {"text": "Read example.com."})
+    card, sites = waiting(client), aura.toolbox.reading.sites
+    record = sites._record
+
+    def full(event, **said):
+        if event == "site_approved":
+            raise OSError(28, "No space left on device")
+        return record(event, **said)
+
+    sites._record = full
+    assert post(client, "/v1/approvals", {"approvals": [True], "approval_id": card}).status_code == 500
+    sites._record = record
+    assert not sites.approved("example.com") and aura.toolbox.state.approval(card)["state"] == "not_carried_out"
+
+
+def test_sites_this_answer_added_are_taken_back_when_a_later_one_cant_be_approved(settings):
+    # Two new sites on one card: the second can't be saved. The first, which this answer added, is taken
+    # back; a site the user had approved before stays.
+    aura, _ = make_aura(settings, tool_turn(call("read_page", url="https://example.com/"), call("read_page", url="https://example.org/")),
+                        AIMessage("I couldn't read them."))  # fmt: skip
+    client = TestClient(create_app(aura, TOKEN, FakeKeeper()), base_url="http://127.0.0.1")
+    sites = aura.toolbox.reading.sites
+    sites.approve("example.net", by="user")
+    post(client, "/v1/chat", {"text": "Read both."})
+    card, approve = waiting(client), sites.approve
+
+    def second_fails(host, by):
+        if host == "example.org":
+            raise OSError(28, "No space left on device")
+        return approve(host, by)
+
+    sites.approve = second_fails
+    assert post(client, "/v1/approvals", {"approvals": [True, True], "approval_id": card}).status_code == 500
+    sites.approve = approve
+    assert sites.hosts() == ["example.net"]
+
+
+def test_a_site_that_cant_be_saved_isnt_approved_in_memory_either(settings):
+    # The store wrote the host into memory before the file: a failed save left it approved until a restart.
+    aura, _ = make_aura(settings)
+    sites, save = aura.toolbox.reading.sites, aura.toolbox.reading.sites._save
+
+    def full():
+        raise OSError(28, "No space left on device")
+
+    sites._save = full
+    with pytest.raises(OSError):
+        sites.approve("example.com", by="user")
+    sites._save = save
+    assert not sites.approved("example.com")
+    sites.approve("example.com", by="user")
+    sites._save = full
+    with pytest.raises(OSError):
+        sites.remove("example.com")
+    sites._save = save
+    assert sites.approved("example.com")  # and one that couldn't be removed is still what the file says
 
 
 def test_a_model_switch_that_fails_leaves_aura_on_the_model_her_agent_still_runs(settings):

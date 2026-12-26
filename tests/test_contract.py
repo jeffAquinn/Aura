@@ -32,7 +32,7 @@ SOURCE = Path(__file__).read_text()
 # Every example in contract/v1/, by name. The folder holds exactly these, and each is held by one
 # exchange below.
 EXAMPLES = {"status", "chat-turn", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
-            "approval-no-id", "approval-waiting", "approval-none-waiting", "stop-nothing-running",
+            "approval-no-id", "approval-not-started", "approval-waiting", "approval-none-waiting", "stop-nothing-running",
             "error-no-token", "error-wrong-host", "error-not-json", "error-invalid-body", "error-busy",
             "permissions-list", "permissions-change", "permissions-floor-refused",
             "connections-list", "connection-one", "connection-unknown", "connection-connect-refused", "connection-check-refused",
@@ -116,6 +116,22 @@ def test_an_approval_card_and_its_answers_deny_first(settings, tmp_path):
                     "since being the wrong one is the point.",
                     "POST", "/v1/approvals", {**answer(card, "allow"), "approval_id": "a-0123456789abcdef"},
                     varies={"request.body.approval_id": contract.AS_WRITTEN})
+    assert not (settings.vault_dir / "Project Aura").exists()
+    resume = server.aura.resume
+
+    def full(*args, **kwargs):  # the server's own trouble, as a drive with no room gives it
+        raise OSError(28, "No space left on device")
+
+    server.aura.resume = full
+    try:
+        server.exchange("approval-not-started", "The server failed before the answer's turn could start: 500, in the shape of "
+                        "every refusal, with a sentence for the person and nothing of the failure in it. Nothing ran. The "
+                        "status doesn't say whether the card still waits, so a client asks `GET /v1/approvals/pending` "
+                        "before it shows the card as answered or lets it be answered again. A message that can't be started "
+                        "is answered the same way, with its own sentence.",
+                        "POST", "/v1/approvals", answer(card, "allow"))
+    finally:
+        server.aura.resume = resume
     assert not (settings.vault_dir / "Project Aura").exists()
     server.exchange("approval-waiting", "The card that waits now, with its id: what a client asks when it starts or connects "
                     "again, so that it can show the card and answer that card and no other.", "GET", "/v1/approvals/pending")

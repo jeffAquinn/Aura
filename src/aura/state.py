@@ -349,7 +349,8 @@ class StateStore:
                               "AND turns.cancel_requested & ?)", (now(), approval_id, CONTAINED)).rowcount == 1  # fmt: skip
 
     def settle_approval(self, approval_id: str, state: str, reason: str | None = None) -> None:
-        """submitted → done (the continuation finished), or any open state → stale/unrecoverable."""
+        """submitted → done (the continuation finished), or any open state → stale (overtaken or
+        cancelled), not_carried_out (answered, and the answer couldn't be acted on) or unrecoverable."""
         with self.durable_tx() as db:
             db.execute("UPDATE approvals SET state = ?, reason = COALESCE(?, reason), decided = COALESCE(decided, ?) "
                        "WHERE id = ? AND state IN ('pending', 'submitted')", (state, reason, now(), approval_id))  # fmt: skip

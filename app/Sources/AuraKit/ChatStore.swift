@@ -879,14 +879,17 @@ public final class ChatStore {
     }
 
     /// A card whose answer decided nothing is not left looking answered (code review, 2026-12-25).
-    /// The server is asked what waits now. Its card, with its id, takes this one's place and can be
-    /// answered; if nothing waits any more, the card goes. If the server can't be asked, the card
-    /// is only made answerable again.
+    /// The server is asked what waits now, by the contract's core route for it, the one a second
+    /// client is told to use (Aura's review, 2026-12-25). Its card, with its id, takes this one's
+    /// place and can be answered; if nothing waits any more, the card goes. If the server can't be
+    /// asked, the card is only made answerable again.
     func showAgain(_ card: UUID) async {
         var asked = false, waiting: PendingApproval?
-        if let transport, let info = try? await transport.conversation() {
-            asked = true
-            waiting = info.pending.flatMap { $0.actions.isEmpty ? nil : $0 }
+        if let transport {
+            do {  // not `try?`: no card waiting and no answer from the server are different things here
+                waiting = try await transport.waitingApproval().flatMap { $0.actions.isEmpty ? nil : $0 }
+                asked = true
+            } catch {}
         }
         guard let i = items.firstIndex(where: { $0.id == card && $0.role == .approval }) else { return }
         if asked, waiting == nil {

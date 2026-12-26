@@ -154,6 +154,9 @@ public protocol AuraTransport: ComputerChannel {
     func securityCases() async throws -> SecurityCaseList
     /// The conversation the server kept (after a restart: the history, and any approval still waiting).
     func conversation() async throws -> ConversationInfo
+    /// The card that waits now, or nil: the contract's core route for it (`GET /v1/approvals/pending`),
+    /// which every client has. Asked after an answer that decided nothing.
+    func waitingApproval() async throws -> PendingApproval?
     /// The local models for the Models window's Local page.
     func localModels() async throws -> LocalModels
     /// One model's settings, and saving them (empty: back to its recommended values or defaults).
@@ -402,6 +405,7 @@ extension AuraTransport {
     public func integrity() async throws -> IntegrityReport { throw AuraClientError.badResponse }
     public func securityCases() async throws -> SecurityCaseList { throw AuraClientError.badResponse }
     public func conversation() async throws -> ConversationInfo { throw AuraClientError.badResponse }
+    public func waitingApproval() async throws -> PendingApproval? { try await conversation().pending }
     public func chats() async throws -> SavedChats { throw AuraClientError.badResponse }
     public func activePlan() async throws -> ActivePlan? { nil }
     public func stopPlan() async throws -> String? { nil }
@@ -612,6 +616,13 @@ public final class AuraClient: AuraTransport {
         let info = try Self.decoder.decode(ConversationInfo.self, from: await send(request("/v1/conversation")))
         ids.approval = info.pending?.approvalId
         return info
+    }
+
+    public func waitingApproval() async throws -> PendingApproval? {
+        struct Waiting: Decodable { let pending: PendingApproval? }
+        let waiting = try Self.decoder.decode(Waiting.self, from: await send(request("/v1/approvals/pending"))).pending
+        ids.approval = waiting?.approvalId
+        return waiting
     }
 
     public func chats() async throws -> SavedChats {
