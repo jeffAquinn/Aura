@@ -158,8 +158,9 @@ public sealed class StreamTests
     [TestMethod]
     public void ALineEndsAtALineFeedAndNowhereElse()
     {
-        // The server writes these three inside a reply as they are. Each is the end of a line to some reader,
-        // .NET's own among them, and none is one here: the reply is one event, with every character in it.
+        // Each of these three is the end of a line to some reader, .NET's own among them, and none is one
+        // here: the reply is one event, with every character in it. The server writes them escaped since
+        // 2026-12-26; the library reads a stream that holds them raw all the same, whoever wrote it.
         var said = "one\u2028two\u2029three\u0085four";
         var count = 0;
         foreach (var _ in said.AsSpan().EnumerateLines())

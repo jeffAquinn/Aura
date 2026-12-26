@@ -270,6 +270,49 @@ struct ContractTests {
         #expect(steps[0].step == PlanStepRef(plan: "<id>", goal: "Write a note on tides", step: "s2", index: 2, total: 2, does: "Save the note"))
     }
 
+    /// The bytes of a stream, to put through the line reader the app itself reads with (`bytes.lines`).
+    struct Wire: AsyncSequence {
+        typealias Element = UInt8
+        let bytes: [UInt8]
+        struct Iterator: AsyncIteratorProtocol {
+            var at = 0
+            let bytes: [UInt8]
+            mutating func next() async -> UInt8? {
+                guard at < bytes.count else { return nil }
+                defer { at += 1 }
+                return bytes[at]
+            }
+        }
+        func makeAsyncIterator() -> Iterator { Iterator(bytes: bytes) }
+    }
+
+    /// A stream as the app reads it: Apple's line reader, then the app's parser.
+    static func read(_ stream: String) async throws -> [AuraEvent] {
+        var parser = SSEParser()
+        var events: [AuraEvent] = []
+        for try await line in Wire(bytes: Array(stream.utf8)).lines {
+            if let event = parser.feed(line) { events.append(event) }
+        }
+        return events
+    }
+
+    /// The server writes U+0085, U+2028 and U+2029 escaped (`sse`, 2026-12-26). The app's line reader
+    /// takes each for the end of a line, so one written raw cut a reply's event in two: the piece was
+    /// lost, and the words after it were read as lines of the stream.
+    @Test func aReplyWithACharacterThatEndsALineToTheAppsReaderIsReadWhole() async throws {
+        let whole = "one\u{2028}two\u{2029}three\u{85}four"
+        // As the server writes it: the three escaped. One reply, with every character, and the end.
+        let sent = "event: text\ndata: {\"text\": \"one\\u2028two\\u2029three\\u0085four\"}\n\nevent: done\ndata: {}\n\n"
+        #expect(try await Self.read(sent) == [.text(whole), .done])
+        // The same reply with the three written raw, as the server wrote them before. This is why it
+        // escapes them: the app's reader does not hand the reply on whole. (If the app's reader is ever
+        // made to cut at line feeds alone, this line is the one to change.)
+        let raw = "event: text\ndata: {\"text\": \"\(whole)\"}\n\nevent: done\ndata: {}\n\n"
+        #expect(try await Self.read(raw) != [.text(whole), .done])
+        // The keep-alive comment and an empty line are still no event to this reader.
+        #expect(try await Self.read(": working\n\n" + sent) == [.text(whole), .done])
+    }
+
     @Test func aCardBindsItsActionsToItsIdAndDenyIsTheAnswerWhenNoneIsGiven() throws {
         let card = try Self.example("approval-card")
         let (events, parser) = try Self.parsed(card)

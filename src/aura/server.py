@@ -944,9 +944,25 @@ class Guard:
 # ── the streaming protocol ──────────────────────────────────────────────────────────────────
 
 
+# Characters that are no line feed and that some readers of lines take for the end of one: Apple's
+# line reader, which the Mac app reads its stream with, and some of .NET's. JSON escapes the control
+# characters below U+0020 by itself; these three it writes as they are.
+LINE_ENDS = {"\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"}
+
+
 def sse(kind: str, data: dict | None = None) -> str:
-    """One event: exactly one `event:` line and one `data:` line (JSON keeps it on one line)."""
-    return f"event: {kind}\ndata: {json.dumps(data or {}, ensure_ascii=False, default=str)}\n\n"
+    """One event: exactly one `event:` line and one `data:` line (JSON keeps it on one line).
+
+    One line for every reader: a character a reader might take for the end of a line is written
+    escaped, which is the same text to whoever reads the JSON. Written raw, a reply that held one
+    was cut in two by the Mac app's reader: that piece of the reply was lost, and the words after
+    it were read as lines of the stream, so a reply could carry a made-up event (an end of the
+    turn, a card) into the app (code review, 2026-12-26). Such a character can only stand inside
+    a JSON string, so escaping it wherever it stands is safe."""
+    written = json.dumps(data or {}, ensure_ascii=False, default=str)
+    for raw, escaped in LINE_ENDS.items():
+        written = written.replace(raw, escaped)
+    return f"event: {kind}\ndata: {written}\n\n"
 
 
 def encode(ev: Event) -> str:
