@@ -37,7 +37,7 @@ The server was started with `AURA_SERVER_TOKEN=$(head -c 32 /dev/urandom | base6
 
 WSL's networking here is the default (NAT) with `localhostForwarding=true` in `.wslconfig`.
 
-From another device: the server was started again the same way (`AURA_READY port=52921`). The user opened `http://<the PC's Wi-Fi address>:52921/` on a phone and reported that nothing happened: the page didn't load. Straight after that report, the server still answered 401 on the PC's loopback, so it was up while the phone tried. Whether the phone was on the same Wi-Fi network was not checked by this session.
+From another device: the server was started again the same way (`AURA_READY port=52921`). The user opened `http://<the PC's Wi-Fi address>:52921/` on a phone and reported that nothing happened: the page didn't load. Straight after that report, the server still answered 401 on the PC's loopback, so it was up while the phone tried. The user confirmed afterwards that the phone was on the same Wi-Fi network.
 
 ## 3. The token on standard input
 
