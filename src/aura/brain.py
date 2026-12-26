@@ -223,6 +223,10 @@ NOT_RECORDED = ("Aura couldn't record this request for the user's approval, so i
 # What the model reads for a tool call whose approval was answered and then couldn't be acted on.
 NOT_CARRIED_OUT = ("The user answered this request, but Aura couldn't record the answer, so it was not carried out. "
                    "Say so, and ask again only if the user still wants it.")  # fmt: skip
+# What the model reads for a tool call whose card the turn's stop overtook: it stopped at the card and never ran.
+STOPPED_UNANSWERED = ("The turn was stopped before the user answered this request, so it was not carried out. "
+                      "Ask again only if the user still wants it.")  # fmt: skip
+STOPPED_TURN = "its turn was stopped"  # the reason on such a card's record
 DIRECT_FOLDER = re.compile(r"(?im)^\s*folder:\s*(\.|[A-Za-z0-9][A-Za-z0-9._/-]{0,199})\s*$")
 
 
@@ -2161,11 +2165,12 @@ class Aura:
         last = next((m for m in reversed(msgs) if isinstance(m, AIMessage)), None)
         return [tc for tc in (last.tool_calls if last else []) if tc["id"] not in answered]
 
-    def _settle(self, note: str = CUT_SHORT, record: str = "stale") -> bool:
+    def _settle(self, note: str = CUT_SHORT, record: str = "stale", on_card: str | None = None) -> bool:
         """End an unfinished run without running anything: every tool call that has no result yet
         gets `note` as its result, and a waiting approval is dropped, recorded as `record`. Returns
         whether anything needed settling. (No model call: this is safe at startup and before a new
-        message.)"""
+        message.) `on_card`: the note for the calls on the waiting card, where it differs: they
+        stopped at the card and never ran, while another call of the same message may have."""
         owed = self._unsettled
         if owed and not self.approval_id:
             # An answer that failed after it was claimed, whose settling couldn't be written then
@@ -2186,13 +2191,15 @@ class Aura:
                 self._unsettled = None
             return False
         dangling = self._dangling(state)
+        carded = (set(self._card_calls(self._pending.value["action_requests"]))
+                  if on_card is not None and self._pending is not None else set())
         for tc in dangling:
             self.toolbox.search.gate.revoke(tc["id"])  # an approved search that never ran: no grant left
             if tc["name"] == "ask_developer":  # its working copy: dropped, nothing written
                 self.toolbox.developer.finish_task(tc["id"], self.toolbox.vault)
         self._update_state(self._config, {"messages": [*uncommitted, *(
-            ToolMessage(note, tool_call_id=tc["id"], name=tc["name"], status="error") for tc in dangling)]},
-            as_node="tools")  # fmt: skip
+            ToolMessage(on_card if tc["id"] in carded else note, tool_call_id=tc["id"], name=tc["name"], status="error")
+            for tc in dangling)]}, as_node="tools")  # fmt: skip
         if self.approval_id:
             self.toolbox.state.settle_approval(self.approval_id, record, note)
         if owed:
@@ -3195,6 +3202,49 @@ class Aura:
             if not carded and self.task_override is not None and not self._plan_running():
                 self.end_task_if_possible("the turn ended early")
 
+    def drop_stopped_card(self, turn_id: str | None) -> bool:
+        """A turn that ends stopped leaves no card waiting, whether or not the card was sent (Aura's
+        ruling, 2026-12-26). For whoever drives a turn, once it has closed the run and found the
+        turn stopped, or its client gone, and before the turn is released.
+
+        Why it is needed: a run registers its card, then works out a plan's advice, then yields the
+        card, and its driver looks for a stop after every event. So a Stop could leave a card
+        registered that nobody was shown, and every later message was refused until it was answered.
+
+        Only this turn's own card is dropped, and only while nobody has answered it: its record goes
+        from pending to stale, its calls are told they were not carried out, and a running plan's
+        step goes back to running. A card an answer has claimed, or one a hold has voided, is left as
+        it is. It is called here and not from the run's own end, which can come late (a generator
+        closed after its turn) and reads the stop only once (the reviews of 2026-12-26). Nothing here
+        may keep the turn from ending: a failure is logged. Returns whether a card was dropped."""
+        pending, card = self._pending, self.approval_id
+        if pending is None or not card or not turn_id:
+            return False
+        try:
+            record = self.toolbox.state.approval(card)
+            if not record or record.get("turn_id") != turn_id:
+                return False  # the card of another turn: never this one's to drop
+            if not self.toolbox.state.void_pending(card, STOPPED_TURN):
+                return False
+        except Exception:  # noqa: BLE001: the turn still ends, and the card waits as it did
+            log.exception("couldn't drop the card of a stopped turn, so it still waits")
+            return False
+        with lineage.acting_for(self._holder()):  # this conversation's own work, whoever drives the turn
+            try:
+                self._settle(on_card=STOPPED_UNANSWERED)
+            except Exception:  # noqa: BLE001: the turn still ends
+                # The record is void, so nothing waits whatever failed here. Its calls have no
+                # result yet: the next message's own settling gives them one.
+                log.exception("the card of a stopped turn is void; its calls are told at the next message")
+            finally:
+                self._pending, self.approval_id = None, None
+            try:
+                for request in pending.value["action_requests"]:
+                    self._plan_steps.dropped(request["name"], request["args"])  # no card waits for the step now
+            except Exception:  # noqa: BLE001: bookkeeping, and the turn still ends
+                log.exception("the card of a stopped turn is dropped; its plan's step couldn't be told")
+        return True
+
     def _failed_route(self) -> bool:
         active = self.toolbox.plans.active()
         return bool(active and (active[-1].intent or {}).get("routing") and active[-1].failed_step())
@@ -3205,7 +3255,8 @@ class Aura:
     def _run_once(self, payload: Any, answering: str | None = None, cancel: threading.Event | None = None) -> Iterator[Event]:
         """`cancel`: the turn's token. Checked at every chunk (a model writing a long tool call
         streams no text), so a stop ends the run at the next chunk; the step's open tool calls are
-        settled before the next message (_settle), and no approval is raised by a stopped run."""
+        settled before the next message (_settle), and no approval is raised by a stopped run: one
+        registered just before the stop is dropped by the turn's driver (drop_stopped_card)."""
         if self._held():  # T4d: its context can't be used again; nothing is loaded, asked or run
             yield Text(HELD_CONTEXT)
             return

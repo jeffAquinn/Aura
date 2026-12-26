@@ -31,7 +31,6 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
-from itertools import chain
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
 from urllib.parse import unquote, urlsplit
@@ -957,6 +956,19 @@ def encode(ev: Event) -> str:
 _END = object()
 
 
+def noticed(notice: str, events: Iterator[Event]) -> Iterator[Event]:
+    """`events`, with a notice in front. A generator, so that closing it closes the run behind it:
+    `itertools.chain` has no `close`, and a run wrapped in one was closed only when it was collected,
+    after its turn had been released (the reviews of 2026-12-26)."""
+    try:
+        yield Status(notice)
+        yield from events
+    finally:
+        close = getattr(events, "close", None)
+        if close is not None:
+            close()
+
+
 def turn_step(events: Iterator[Event], actor: str, holder: str | None = None) -> Any:
     """The turn's next event. Its work is the turn's actor's (B5: Aura, or Trinity), though the
     request that started it was the user's or Neo's. For the lineage records (T4) it is the
@@ -974,7 +986,7 @@ def stream_turn(
     cloud_availability: CloudModelAvailability | None = None, vault_root: Path | None = None,
     broadcast: TurnBroadcast | None = None, said: str | None = None, provider: str = "ollama",
     on_end: Callable[[str, str, ApprovalNeeded | None], None] | None = None, actor: str = "aura",
-    holder: str | None = None,
+    holder: str | None = None, on_stop: Callable[[], object] | None = None,
 ) -> StreamingResponse:
     """Stream a turn's events as SSE. The turn ends (and its lock is released) exactly once: when
     the run ends, when it is stopped (POST /v1/stop: a `stopped` event, then `done`), or when the
@@ -988,7 +1000,12 @@ def stream_turn(
     the masked reply and the card it raised, if any (a Slack card answered on the Mac: the rest
     goes back to Slack). Its failure is logged and never stops the turn from ending.
 
-    `actor`: who the turn's work is recorded as (B5), its steps, cleanup and `on_end` included."""
+    `actor`: who the turn's work is recorded as (B5), its steps, cleanup and `on_end` included.
+
+    `on_stop()`: called once the run is closed, when the turn ends stopped or its client has gone,
+    before `on_end` and before the lock is released: a turn that ends stopped leaves no card waiting
+    (Aura.drop_stopped_card). Whether the turn ends stopped is read one last time just before, and
+    what is read there is what the stream, `on_end` and the turn's record all say."""
 
     view = TurnView(turn, masker, broadcast.publish if broadcast is not None else None)
     ended = threading.Event()
@@ -1006,6 +1023,21 @@ def stream_turn(
                     on_end(state or ("stopped" if turn.cancelled else "done"), "".join(view.reply), view.card)
             except Exception:  # noqa: BLE001
                 log.exception("couldn't send the rest of the turn back to where it began")
+
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(run)
+
+    async def stopped_end() -> None:
+        """The turn ends stopped, and its run is closed: nothing of it is left waiting."""
+        if on_stop is None:
+            return
+
+        def run() -> None:
+            try:
+                with acting_as(actor), lineage.acting_for(holder):
+                    on_stop()
+            except Exception:
+                log.exception("couldn't settle what a stopped turn left waiting")
 
         with anyio.CancelScope(shield=True):
             await anyio.to_thread.run_sync(run)
@@ -1088,6 +1120,13 @@ def stream_turn(
                 else:
                     yield out("error", {"message": "Something went wrong while Aura was working. Please try again."})
             await _close(events, pending, actor, holder)
+            if state is None and turn.cancelled:
+                # A Stop that landed after the run's last step: the turn still ends stopped, and says so.
+                state = "stopped"
+                yield sse(*view.stopped())
+            if state == "stopped":
+                await stopped_end()
+            state = state or "done"  # from here on a Stop is too late: the stream, on_end and the record agree
             await finish(state)
             lifecycle.end(turn, state, error)
             yield out("done")
@@ -1097,6 +1136,7 @@ def stream_turn(
                 lifecycle.on_cancel()
                 with anyio.CancelScope(shield=True):  # let the step end before closing the run
                     await _close(events, pending, actor, holder)
+                    await stopped_end()
                     await finish("abandoned")
                 lifecycle.end(turn, "abandoned")
                 view.show("done", {"state": "abandoned"})  # the mirror feed still sees the turn end
@@ -2274,7 +2314,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             aura.validate_chat_input(body.text)
             events = aura.stream(body.text, developer=developer, turn_id=t.id, cancel=t.cancel)
             if route_notice:
-                events = chain((Status(route_notice),), events)
+                events = noticed(route_notice, events)
         except InputLimitError as e:
             lifecycle.end(t, "refused", str(e))
             return _error(422, str(e))
@@ -2293,6 +2333,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     log.warning("Skipped Moment observation (%s)", type(error).__name__)
 
         return stream_turn(events, lifecycle, t, keeper, check_cold=True, masker=masker, holder=aura._holder(),
+                           on_stop=lambda: aura.drop_stopped_card(t.id),
                            selected_model=chosen if body.model is None else None,
                            cloud_availability=cloud_availability, vault_root=aura.settings.vault_dir,
                            broadcast=broadcast, said=body.text, provider=chosen.provider,
@@ -2353,6 +2394,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             lifecycle.end(t, "refused", str(e))
             return _error(422, str(e))
         return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker, holder=aura._holder(),
+                           on_stop=lambda: aura.drop_stopped_card(t.id),
                            vault_root=aura.settings.vault_dir, broadcast=broadcast, on_end=on_end,
                            provider=aura.active_model.provider)
 

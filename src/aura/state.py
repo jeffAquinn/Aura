@@ -355,6 +355,14 @@ class StateStore:
             db.execute("UPDATE approvals SET state = ?, reason = COALESCE(?, reason), decided = COALESCE(decided, ?) "
                        "WHERE id = ? AND state IN ('pending', 'submitted')", (state, reason, now(), approval_id))  # fmt: skip
 
+    def void_pending(self, approval_id: str, reason: str) -> bool:
+        """pending → stale, and from pending only: a card nobody answered, dropped with the turn that
+        raised it. One an answer has already claimed is left exactly as it is, and this says so (False):
+        `settle_approval` would move that one too (Aura's ruling, 2026-12-26)."""
+        with self.durable_tx() as db:
+            return db.execute("UPDATE approvals SET state = 'stale', reason = ?, decided = ? WHERE id = ? AND state = 'pending'",
+                              (reason, now(), approval_id)).rowcount == 1  # fmt: skip
+
     def stale_approvals(self, conversation: str, reason: str) -> int:
         with self.durable_tx() as db:
             return db.execute("UPDATE approvals SET state = 'stale', reason = ?, decided = ? "

@@ -926,6 +926,11 @@ class PlanSteps:
                 p.wait(s.id)
         self._apply(tool_name, change, args)
 
+    def dropped(self, tool_name: str, args: dict[str, Any] | None = None) -> None:
+        """The card went with its stopped turn, unanswered: its step no longer waits for anybody. It
+        is running again, as a step is whose tool a stop cut short, so the next turn takes it up."""
+        self._apply(tool_name, lambda p, s: p.resume(s.id) if s.status == WAITING else None, args)
+
     def answered(self, tool_name: str, allowed: bool, args: dict[str, Any] | None = None) -> None:
         """The user answered the card: Allow, the step runs; Deny, the step fails. On a review card,
         Continue (Allow) ends the review step done, and Stop (Deny) stops the whole plan."""

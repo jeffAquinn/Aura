@@ -216,7 +216,7 @@ class RemoteChat:
                     return
                 events = aura.stream(ask.text, developer=developer, turn_id=turn and turn.id,
                                      cancel=turn and turn.cancel, origin="slack", reply_to=ask.reply_to())  # fmt: skip
-            self._finish(aura, events, ask, turn)
+            outcome = self._finish(aura, events, ask, turn)
         except Exception as e:
             outcome, error = "failed", f"{type(e).__name__}: {self._mask(str(e))}"  # masked, as the Mac's routes record it
             raise
@@ -227,7 +227,9 @@ class RemoteChat:
             else:
                 self._turn.release()
 
-    def _finish(self, aura: Any, events: Any, ask: Ask, turn: Any = None) -> None:
+    def _finish(self, aura: Any, events: Any, ask: Ask, turn: Any = None) -> str:
+        """Run the turn's events and post its reply. Returns how the turn ended ("stopped" or "done"):
+        read once here, before the reply is written, so the reply and the turn's record agree."""
         from types import SimpleNamespace
 
         from aura.broadcast import TurnView
@@ -243,10 +245,20 @@ class RemoteChat:
                 events.close()
                 stopped = True
                 break
+        stopped = stopped or (turn is not None and turn.cancelled)  # a Stop after the run's last step
         view.flush()
         if stopped:
             view.stopped()
-        self._say(ask, self._compose("".join(view.reply) + (STOPPED if stopped else ""), view.card))
+            aura.drop_stopped_card(turn.id)  # a turn that ends stopped leaves no card waiting
+        self._say(ask, self._compose("".join(view.reply) + (STOPPED if stopped else ""), self._waiting(aura, view.card)))
+        return "stopped" if stopped else "done"
+
+    @staticmethod
+    def _waiting(aura: Any, card: Any) -> Any:
+        """The card a reply may show: the one the turn raised, while it still waits. A turn that was
+        stopped leaves none waiting, and a reply that still said "Reply allow or deny" would have the
+        person's "allow" read as a new message with no request behind it (Aura's ruling, 2026-12-26)."""
+        return card if card is not None and aura.awaiting_approval else None
 
     @staticmethod
     def _compose(said: str, card: Any) -> str:
@@ -270,6 +282,7 @@ class RemoteChat:
                   place=str(reply_to.get("place") or "Slack"))  # fmt: skip
         ending = {"stopped": STOPPED, "abandoned": STOPPED,
                   "failed": "\n\nSorry, something went wrong on the Mac. Try again in a moment."}.get(state or "", "")
+        card = self._waiting(self._aura, card)
         body = self._compose(said + ending, card) if (said + ending).strip() or card is not None else "Done."
         self._say(ask, "(Answered on the Mac.)\n\n" + body)
 
