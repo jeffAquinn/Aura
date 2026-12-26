@@ -96,12 +96,17 @@ def stable(value: Any, tmp: Path, field: str = "", holder: str = "", varies: Map
     return value
 
 
-def events(response: httpx.Response) -> list[dict[str, Any]]:
+def events(response: httpx.Response, wire: bool = False) -> list[dict[str, Any]]:
     """A stream's events in order, each with exactly one event line and one data line. A reply may
     arrive in any number of text pieces (the secret masker holds a piece back until it is whole), so
     pieces that follow one another are written as one. A block of comment lines (`: working`, which
     the server sends every twenty seconds while a step runs) is no event: a client passes over it,
-    and so does an example, since whether one comes depends on how long the step took."""
+    and so does an example, since whether one comes depends on how long the step took.
+
+    `wire`: each `text` event also keeps its data line as the server wrote it, and its pieces are
+    not joined. The JSON of an example can't show how a character was written (escaped or as it
+    is), and for some characters that is the point: a client's test then reads the bytes that were
+    sent, not its own writing of the same JSON (Aura's review of packet 10)."""
     out: list[dict[str, Any]] = []
     for block in response.text.split("\n\n"):
         lines = block.split("\n") if block else []
@@ -110,7 +115,9 @@ def events(response: httpx.Response) -> list[dict[str, Any]]:
         if len(lines) != 2 or not lines[0].startswith("event: ") or not lines[1].startswith("data: "):
             raise ContractError(f"not one event line and one data line: {block!r}")
         name, data = lines[0][7:], json.loads(lines[1][6:])
-        if name == "text" and out and out[-1]["event"] == "text" and set(data) == {"text"} == set(out[-1]["data"]):
+        if wire and name == "text":
+            out.append({"event": name, "data": data, "wire": lines[1][6:]})
+        elif name == "text" and out and out[-1]["event"] == "text" and set(data) == {"text"} == set(out[-1]["data"]):
             out[-1]["data"]["text"] += data["text"]
         else:
             out.append({"event": name, "data": data})
@@ -142,14 +149,15 @@ class Recorder:
 
     def exchange(self, name: str, about: str, method: str, path: str, body: Any = None, *, headers: dict[str, str] | None = None,
                  token: bool = True, client: dict[str, Any] | None = None, varies: Mapping[str, tuple[str, type]] | None = None,
-                 shown: Any = None, written: str | None = None) -> httpx.Response:
+                 shown: Any = None, written: str | None = None, wire: bool = False) -> httpx.Response:
         """Send one request and hold the exchange to `contract/v1/<name>.json`. `headers` are sent
         beside the token and the content type and written as sent. `client` is what a client must do
         with the answer, in the contract's own words (a card's default), and is compared to the letter too.
         `varies`: this exchange's own fields that differ each run (see PLACEHOLDERS). `shown`: for a
         long list, the part of the answer's body the example shows; the example's `about` says which.
         `written`: the path as the example writes it, where the one asked holds an id of this run
-        ("/v1/chats/<id>/messages"). It must be the path asked, with `<id>` for that one part."""
+        ("/v1/chats/<id>/messages"). It must be the path asked, with `<id>` for that one part.
+        `wire`: a stream's `text` events keep their data line as the server wrote it (see `events`)."""
         if written is not None and not re.fullmatch(re.escape(written).replace(re.escape(ID[0]), "[^/]+"), path):
             raise ContractError(f"'{name}' is written as {written} and asks {path}")
         sent = {**({"Authorization": f"Bearer {self.token}"} if token else {}),
@@ -158,7 +166,7 @@ class Recorder:
         kind = response.headers.get("content-type", "")
         answer: dict[str, Any] = {"status": response.status_code, "content_type": kind}
         if kind.startswith("text/event-stream"):
-            answer["events"] = events(response)
+            answer["events"] = events(response, wire=wire)
         elif not response.content:  # a 204: the status is the whole answer
             answer["body"] = None
         else:

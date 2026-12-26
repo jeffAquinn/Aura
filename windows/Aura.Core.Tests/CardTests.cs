@@ -391,7 +391,7 @@ public sealed class CardTests
         var after = new Dictionary<string, AfterStream>
         {
             ["approval-card"] = AfterStream.ShowTheCard, ["plan-card"] = AfterStream.ShowTheCard, ["plan-step-card"] = AfterStream.ShowTheCard,
-            ["chat-turn"] = AfterStream.NothingWaits,
+            ["chat-turn"] = AfterStream.NothingWaits, ["chat-line-ends"] = AfterStream.NothingWaits,
             ["approval-denied"] = AfterStream.NothingWaits, ["approval-allowed"] = AfterStream.NothingWaits,
             // A turn the server says failed or was stopped: neither says whether a card still waits.
             ["chat-failed"] = AfterStream.AskWhatWaits, ["chat-stopped"] = AfterStream.AskWhatWaits,

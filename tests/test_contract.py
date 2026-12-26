@@ -36,7 +36,7 @@ EXAMPLES = {"sites-none", "sites-one", "site-request-gone", "site-removed", "mes
             "change-undo-newer", "change-flag", "change-undo", "change-edit", "change-edit-stale",
             "health", "chat-capacity", "conversation", "conversation-new", "chats-list", "chat-messages", "chat-messages-unknown",
             "chat-open", "chat-open-unknown", "chat-archive", "chat-delete", "chat-delete-unknown",
-            "status", "chat-turn", "chat-failed", "chat-stopped", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
+            "status", "chat-turn", "chat-line-ends", "chat-failed", "chat-stopped", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
             "approval-no-id", "approval-not-started", "approval-waiting", "approval-none-waiting", "stop-nothing-running",
             "error-no-token", "error-wrong-host", "error-not-json", "error-invalid-body", "error-busy",
             "permissions-list", "permissions-change", "permissions-floor-refused",
@@ -174,6 +174,25 @@ def test_the_errors_every_client_meets(settings, tmp_path):
                         "POST", "/v1/chat", {"text": "Hi"})
     finally:
         server.client.app.state.turn.release()
+
+
+def test_a_reply_with_a_character_some_readers_take_for_the_end_of_a_line(settings, tmp_path):
+    said = "one\u2028two\u2029three\u0085four"
+    server = serve(settings, tmp_path, AIMessage(said))
+    server.exchange("chat-line-ends", "A reply that holds U+2028, U+2029 and U+0085. Some readers of lines take each for the end "
+                    "of a line. The server writes the three escaped, so an event's data is one line to every reader; JSON reads "
+                    "an escaped character as the character. `wire` is the `text` event's data line as the server wrote it, for "
+                    "a client's test to read the bytes that were sent. A client cuts its lines at the line feed and nowhere else.",
+                    "POST", "/v1/chat", {"text": "Hi"}, wire=True)
+    events = kept("chat-line-ends")["response"]["events"]
+    # The reply comes in two pieces here (it is sent on a line at a time), and each keeps its own line.
+    assert [event["event"] for event in events] == ["model", "thinking", "text", "text", "done"]
+    texts = [event for event in events if event["event"] == "text"]
+    assert "".join(event["data"]["text"] for event in texts) == said
+    assert all(json.loads(event["wire"]) == event["data"] for event in texts)
+    assert texts[0]["wire"] == '{"text": "one\\u2028two\\u2029three\\u0085"}'  # escaped, each of the three
+    assert not any(set(event["wire"]) & set("\u2028\u2029\u0085\n\r") for event in texts)
+    assert [event for event in events if "wire" in event] == texts  # only a reply's text keeps its line
 
 
 # ── a turn that fails, a turn that is stopped, and a plan's cards (Aura's review of packet 8) ──

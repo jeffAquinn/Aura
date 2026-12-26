@@ -12,7 +12,7 @@ public sealed class FolderTests
         "approval-allowed", "approval-card", "approval-denied", "approval-no-id", "approval-none-waiting", "approval-not-started",
         "approval-stale", "approval-waiting", "approval-wrong-count",
         "change-edit", "change-edit-stale", "change-flag", "change-one", "change-undo", "change-undo-newer", "change-unknown", "changes-list",
-        "chat-archive", "chat-capacity", "chat-delete", "chat-delete-unknown", "chat-failed", "chat-messages", "chat-messages-unknown",
+        "chat-archive", "chat-capacity", "chat-delete", "chat-delete-unknown", "chat-failed", "chat-line-ends", "chat-messages", "chat-messages-unknown",
         "chat-open", "chat-open-unknown", "chat-stopped", "chat-turn", "chats-list",
         "connection-chat-not-ready", "connection-chat-refused", "connection-check-refused", "connection-connect-refused", "connection-disconnect", "connection-one", "connection-unknown",
         "connections-list", "conversation", "conversation-new",

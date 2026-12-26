@@ -211,14 +211,20 @@ struct ContractTests {
     }
 
     /// One example's stream through the app's own parser, a line at a time, as the client feeds it.
+    /// A recorded event's data line: as the server wrote it where the example keeps that (`wire`),
+    /// and otherwise this program's own writing of the recorded JSON.
+    static func dataLine(_ event: [String: Any]) throws -> String {
+        if let wire = event["wire"] as? String { return wire }
+        return String(decoding: try JSONSerialization.data(withJSONObject: try #require(event["data"])), as: UTF8.self)
+    }
+
     static func parsed(_ example: Example) throws -> (events: [AuraEvent?], parser: SSEParser) {
         var parser = SSEParser()
         var out: [AuraEvent?] = []
         for event in example.events ?? [] {
             let name = try #require(event["event"] as? String)
             #expect(parser.feed("event: \(name)") == nil)
-            let line = String(decoding: try JSONSerialization.data(withJSONObject: try #require(event["data"])), as: UTF8.self)
-            out.append(parser.feed("data: \(line)"))
+            out.append(parser.feed("data: \(try Self.dataLine(event))"))
         }
         return (out, parser)
     }
@@ -322,6 +328,22 @@ struct ContractTests {
         #expect(Self.read(raw) == [.text(whole), .done])
         // The keep-alive comment and an empty line are still no event to this reader.
         #expect(Self.read(": working\n\n" + sent) == [.text(whole), .done])
+    }
+
+    /// The example the contract keeps for this (`chat-line-ends`): the data lines as the server wrote
+    /// them, the three characters escaped. Read from those bytes the reply is whole, by the app's own
+    /// reader and by Apple's, which is why the server escapes them.
+    @Test func theRecordedReplyWithThoseCharactersIsReadWholeFromTheBytesThatWereSent() async throws {
+        let events = try #require(try Self.example("chat-line-ends").events)
+        let texts = events.filter { $0["event"] as? String == "text" }
+        #expect(!texts.isEmpty && texts.allSatisfy { $0["wire"] is String })
+        let said = texts.compactMap { ($0["data"] as? [String: Any])?["text"] as? String }.joined()
+        #expect(said == "one\u{2028}two\u{2029}three\u{85}four")
+        let sent = try events.map { "event: \(try #require($0["event"] as? String))\ndata: \(try Self.dataLine($0))\n\n" }.joined()
+        #expect(!sent.unicodeScalars.contains { [0x2028, 0x2029, 0x85].contains($0.value) })  // written escaped
+        func reply(_ read: [AuraEvent]) -> String { read.compactMap { if case let .text(text) = $0 { text } else { nil } }.joined() }
+        #expect(reply(Self.read(sent)) == said && Self.read(sent).last == .done)
+        #expect(reply(try await Self.readByApplesLines(sent)) == said)
     }
 
     @Test func aCardBindsItsActionsToItsIdAndDenyIsTheAnswerWhenNoneIsGiven() throws {

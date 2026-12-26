@@ -1,4 +1,5 @@
 <Solution>
   <Project Path="Aura.Core/Aura.Core.csproj" />
+  <Project Path="Aura.Client/Aura.Client.csproj" />
   <Project Path="Aura.Core.Tests/Aura.Core.Tests.csproj" />
 </Solution>

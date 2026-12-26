@@ -8,17 +8,23 @@ public sealed class StreamTests
 {
     /// <summary>Every stream in contract/v1/, by name.</summary>
     public static readonly string[] Streams =
-        ["approval-allowed", "approval-card", "approval-denied", "chat-failed", "chat-stopped", "chat-turn", "plan-card", "plan-step-card"];
+        ["approval-allowed", "approval-card", "approval-denied", "chat-failed", "chat-line-ends", "chat-stopped", "chat-turn", "plan-card", "plan-step-card"];
 
     /// <summary>One example's stream as the lines the server writes: an event line, a data line and
-    /// an empty line for each event.</summary>
+    /// an empty line for each event. Where an event keeps its data line as the server wrote it (`wire`),
+    /// that line is used and not this program's own writing of the same JSON.</summary>
     public static string[] Lines(Example example) =>
     [
         .. example.Response.GetProperty("events").EnumerateArray().SelectMany(recorded => new[]
         {
-            $"event: {recorded.GetProperty("event").GetString()}", $"data: {Contract.Filled(recorded.GetProperty("data"))}", "",
+            $"event: {recorded.GetProperty("event").GetString()}", $"data: {Data(recorded)}", "",
         }),
     ];
+
+    /// <summary>A recorded event's data line: as the server wrote it where the example keeps that
+    /// (`wire`), and otherwise this program's writing of the recorded JSON.</summary>
+    private static string Data(System.Text.Json.JsonElement recorded) =>
+        recorded.TryGetProperty("wire", out var wire) ? wire.GetString()! : Contract.Filled(recorded.GetProperty("data"));
 
     /// <summary>One example's stream as the bytes the server sends: each event is its event line, its
     /// data line and an empty line, every line ended by a line feed, in UTF-8.</summary>
@@ -46,12 +52,32 @@ public sealed class StreamTests
         var (reader, events) = (new TurnReader(), new List<TurnEvent>());
         foreach (var recorded in example.Response.GetProperty("events").EnumerateArray())
         {
-            var read = reader.Take(Sent($"event: {recorded.GetProperty("event").GetString()}", $"data: {Contract.Filled(recorded.GetProperty("data"))}", ""));
+            var read = reader.Take(Sent($"event: {recorded.GetProperty("event").GetString()}", $"data: {Data(recorded)}", ""));
             Assert.AreEqual(1, read.Count, $"{example.Name}: one event for each event, data and empty line");
             events.Add(read[0]);
         }
         Assert.IsTrue(reader.End().Whole, $"{example.Name}: read to its end, with nothing left in hand");
         return events;
+    }
+
+    /// <summary>The example the contract keeps for this: a reply with U+2028, U+2029 and U+0085, and the
+    /// data lines as the server wrote them, the three escaped. Read from the bytes that were sent, the
+    /// reply is whole, character for character.</summary>
+    [TestMethod]
+    public void AReplyWithACharacterSomeReadersTakeForALineEndIsReadWholeFromTheBytesThatWereSent()
+    {
+        var example = Contract.Named("chat-line-ends");
+        var texts = example.Response.GetProperty("events").EnumerateArray().Where(recorded => recorded.GetProperty("event").GetString() == "text").ToArray();
+        Assert.IsTrue(texts.Length >= 1 && texts.All(recorded => recorded.TryGetProperty("wire", out _)));
+        var said = string.Concat(texts.Select(recorded => recorded.GetProperty("data").GetProperty("text").GetString()));
+        Assert.AreEqual("one\u2028two\u2029three\u0085four", said);
+        var sent = System.Text.Encoding.UTF8.GetString(Bytes(example));
+        Assert.IsFalse(sent.Contains('\u2028') || sent.Contains('\u2029') || sent.Contains('\u0085'), "the server wrote the three escaped");
+        Assert.AreEqual(said, string.Concat(Read(example).OfType<ReplyText>().Select(text => text.Text)));
+        // A byte at a time, the same.
+        var reader = new TurnReader();
+        var events = Bytes(example).SelectMany(one => reader.Take([one])).ToArray();
+        Assert.IsTrue(reader.End().Whole && string.Concat(events.OfType<ReplyText>().Select(text => text.Text)) == said);
     }
 
     [TestMethod]

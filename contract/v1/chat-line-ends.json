@@ -1,0 +1,52 @@
+{
+  "name": "chat-line-ends",
+  "about": "A reply that holds U+2028, U+2029 and U+0085. Some readers of lines take each for the end of a line. The server writes the three escaped, so an event's data is one line to every reader; JSON reads an escaped character as the character. `wire` is the `text` event's data line as the server wrote it, for a client's test to read the bytes that were sent. A client cuts its lines at the line feed and nowhere else.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "Hi"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "events": [
+      {
+        "event": "model",
+        "data": {
+          "provider": "ollama",
+          "model": "example-model"
+        }
+      },
+      {
+        "event": "thinking",
+        "data": {
+          "turn_id": "<id>"
+        }
+      },
+      {
+        "event": "text",
+        "data": {
+          "text": "one two three"
+        },
+        "wire": "{\"text\": \"one\\u2028two\\u2029three\\u0085\"}"
+      },
+      {
+        "event": "text",
+        "data": {
+          "text": "four"
+        },
+        "wire": "{\"text\": \"four\"}"
+      },
+      {
+        "event": "done",
+        "data": {}
+      }
+    ]
+  }
+}

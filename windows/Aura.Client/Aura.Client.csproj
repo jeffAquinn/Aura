@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Windows app's link to its server, and the stores that hold what the app shows. It uses the
+       core library and nothing else: System.Net.Http is part of .NET, so there is no package here. -->
+  <PropertyGroup>
+    <RootNamespace>Aura.Client</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Aura.Core/Aura.Core.csproj" />
+    <InternalsVisibleTo Include="Aura.Core.Tests" />
+  </ItemGroup>
+</Project>
