@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Windows app's logic: what it reads from the server and the rules it keeps. No package:
+       JSON is read with System.Text.Json, which is part of .NET. -->
+  <PropertyGroup>
+    <RootNamespace>Aura.Core</RootNamespace>
+  </PropertyGroup>
+</Project>

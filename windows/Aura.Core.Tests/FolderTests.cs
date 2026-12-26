@@ -1,0 +1,55 @@
+namespace Aura.Core.Tests;
+
+/// <summary>The folder, and that these tests know all of it (phase W2, T1).</summary>
+[TestClass]
+public sealed class FolderTests
+{
+    /// <summary>Every example in contract/v1/, by name. An example that is added to the folder fails
+    /// here until it is named, and then in the tests that read answers, streams and refusals until
+    /// the library reads it or a reason says why not.</summary>
+    public static readonly string[] Named =
+    [
+        "approval-allowed", "approval-card", "approval-denied", "approval-no-id", "approval-none-waiting", "approval-not-started",
+        "approval-stale", "approval-waiting", "approval-wrong-count", "chat-turn",
+        "connection-check-refused", "connection-connect-refused", "connection-disconnect", "connection-one", "connection-unknown",
+        "connections-list",
+        "custom-server-add", "custom-server-add-refused", "custom-server-approved", "custom-server-removed", "custom-server-unknown",
+        "custom-servers-none", "custom-servers-one", "custom-servers-review",
+        "error-busy", "error-invalid-body", "error-no-token", "error-not-json", "error-wrong-host",
+        "models-change", "models-change-refused", "models-list", "models-sync-refused",
+        "permissions-change", "permissions-floor-refused", "permissions-list", "status", "stop-nothing-running",
+    ];
+
+    [TestMethod]
+    public void TheFolderHoldsExactlyTheExamplesNamedHere()
+    {
+        var (named, held) = (Named.Order(StringComparer.Ordinal).ToArray(), Contract.Examples.Select(example => example.Name).Order(StringComparer.Ordinal).ToArray());
+        CollectionAssert.AreEqual(named, held,
+            $"in the folder and not named here: [{string.Join(", ", held.Except(named))}]; named here and not in the folder: [{string.Join(", ", named.Except(held))}]");
+    }
+
+    [TestMethod]
+    public void EveryExampleBelongsToACoreRouteAndEveryCoreRouteHasItsExamples()
+    {
+        var listed = Contract.CoreRoutes.Values.SelectMany(names => names).Order(StringComparer.Ordinal).ToArray();
+        CollectionAssert.AreEqual(Named.Order(StringComparer.Ordinal).ToArray(), listed, "core.toml and the folder name the same examples");
+        Assert.IsTrue(Contract.CoreRoutes.Count >= 19 && Contract.CoreRoutes.Values.All(names => names.Length > 0));
+        foreach (var (route, names) in Contract.CoreRoutes)
+        {
+            foreach (var example in names.Select(Contract.Named))
+            {
+                Assert.IsTrue(Matches(route, example.Method, example.Path), $"{example.Name} is listed under {route} and asks {example.Method} {example.Path}");
+            }
+        }
+    }
+
+    /// <summary>Whether a request is one to this route: the method, and the path with any word where
+    /// the route has a name in braces.</summary>
+    private static bool Matches(string route, string method, string path)
+    {
+        var (verb, pattern) = (route.Split(' ')[0], route.Split(' ')[1].Split('/'));
+        var parts = path.Split('/');
+        return verb == method && pattern.Length == parts.Length
+            && pattern.Zip(parts).All(pair => pair.First == pair.Second || (pair.First.StartsWith('{') && pair.Second.Length > 0));
+    }
+}

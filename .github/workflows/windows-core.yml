@@ -1,0 +1,50 @@
+name: Windows core
+
+# The Windows app's logic is a C# library (windows/Aura.Core) that uses nothing only Windows has.
+# Its tests hold it to contract/v1/, the recorded examples the server's tests and the Mac app's
+# tests hold too. This runs them on Windows, where the app will run, and on Linux, on every push
+# to the two branches. On the Mac the same tests run in a container (scripts/verify-windows-core.sh).
+# Every step runs in windows/, so the SDK is the one windows/global.json names and the one source
+# of packages is the one windows/nuget.config names. The packages are those in packages.lock.json,
+# each with the hash of its file: a restore that would change one fails.
+
+on:
+  push:
+    branches: [main, windows]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  TESTINGPLATFORM_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: windows
+
+jobs:
+  windows-core:
+    name: Library tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: windows/global.json
+      - name: Check that every project has its lock file
+        run: for project in */*.csproj; do test -f "$(dirname "$project")/packages.lock.json" || { echo "$project has no packages.lock.json"; exit 1; }; done
+      - name: Restore the locked packages
+        run: dotnet restore Aura.Core.Tests --locked-mode
+      - name: Run the library's tests
+        run: dotnet run --project Aura.Core.Tests --no-restore -c Release

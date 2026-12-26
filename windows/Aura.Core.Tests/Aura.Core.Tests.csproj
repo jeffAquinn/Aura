@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The library's tests, held to contract/v1/ at the top of the repository. MSTest is Microsoft's
+       own. The test project is a program: `dotnet run` runs the tests and fails when one does. -->
+  <PropertyGroup>
+    <RootNamespace>Aura.Core.Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+    <EnableMSTestRunner>true</EnableMSTestRunner>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="MSTest.TestFramework" Version="4.5.3" />
+    <PackageReference Include="MSTest.TestAdapter" Version="4.5.3" />
+    <ProjectReference Include="../Aura.Core/Aura.Core.csproj" />
+  </ItemGroup>
+</Project>

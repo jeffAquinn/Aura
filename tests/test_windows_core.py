@@ -1,0 +1,156 @@
+"""The Windows app's library (windows/Aura.Core) and the check that runs its tests (the Windows
+design, section 4; phase W2, T1 and T5). The C# tests themselves run in a container
+(scripts/verify-windows-core.sh) and on GitHub, not here. What is held here, in the Mac gate, is
+what must not change without someone seeing it: which outside packages the projects restore, down
+to the hash of each file, where they may come from, and the check itself, which is held to its
+recorded form: the image, the Dockerfile, the one container run and what runs in it. A change to
+any of them is made here too, in the same commit, where a reader of the diff meets it."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = ROOT / "windows"
+SCRIPT = (ROOT / "scripts" / "verify-windows-core.sh").read_text()
+WORKFLOW = (ROOT / ".github" / "workflows" / "windows-core.yml").read_text()
+
+SDK = "10.0.405"
+# Microsoft's .NET SDK image of that version, by the digest of its index (read from mcr.microsoft.com on 2026-12-25).
+DIGEST = "sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60"
+
+# Every package the test project restores: its version, and the hash NuGet holds its file to. Each
+# was read through on 2026-12-25 before it was used (CLAUDE.md, "Scan outside code before using it"):
+# all are Microsoft's, each file's signature was verified, the build hooks were read, and the files
+# restored were compared byte for byte with the files read. One that is added, a version that moves
+# or a hash that changes fails here until that file has been read through too and this list says so.
+SCANNED = {
+    "MSTest.Analyzers": ("4.5.3", "2d9suQBg9VeZ9pAStOXLz6l7Co9olPnrb6PpMBadiOZ6ggQpDkKxYXV1Z86Z/7xRij/3/QnzmBEUJ5YgtR6WeQ=="),
+    "MSTest.TestAdapter": ("4.5.3", "FQuJKWlMwcrrVObQ0GcD1A0w9QRRiSlYZ1xLo9Rlt4IO2150A9aoQp1XepTsOgpMYB+UUeMgQsl+GCafzbZbEw=="),
+    "MSTest.TestFramework": ("4.5.3", "i3Ghn0z+fjW65MJ+7De1j38SxdqiN17IEFZFsLOsxoMsf/TLgMoU1v9WiXJHc0Erwd3Vf/dON6a2ArAEs4P1xQ=="),
+    "Microsoft.ApplicationInsights": ("2.23.0", "nWArUZTdU7iqZLycLKWe0TDms48KKGE6pONH2terYNa8REXiqixrMOkf1sk5DHGMaUTqONU2YkS4SAXBhLStgw=="),
+    "Microsoft.TestPlatform.ObjectModel": ("18.10.2", "UkVMcQm9l0HT+bZ41v8gtqD6U5QedrDLT4JdNLMTIOo3tR8a6YR9lJ6U6nGz1CYIhS4FHrz/dRL2Vpy7tXjmIA=="),
+    "Microsoft.Testing.Extensions.Telemetry": ("2.5.3", "5BGGnfS4MRiftGjOhq7WAJqwf6NIpR8WbHidSFzxoJLMzLwERLDPsWO56VNeuKdhmwPrSSNrlNIXiRj40AeXTQ=="),
+    "Microsoft.Testing.Extensions.TrxReport.Abstractions": ("2.5.3", "Z/7g5CX3v4lk60s+QT52PS8SRiu9zNJ7KkICSAOea6UqIzDeGg6blXZO35LF1HKLwa8nITNKKRwHjEFBDBUD4g=="),
+    "Microsoft.Testing.Platform": ("2.5.3", "JG78yapjF3r3GUj5UWv3m6r4L5hhdusumlhSoO+bkUakMW4kAInn4q3ulnNy1tqNLiwfumFoukdd+NVGbC3A7g=="),
+    "Microsoft.Testing.Platform.MSBuild": ("2.5.3", "HmA8NReM+qPtk+CaYVT1WF24r0r0Xs1AXYItMZnjHysmv/5wtWvDamrIE8DCr/gCr4ZjptsmuV0ELoWHwY4l9w=="),
+}
+
+# Everything under windows/ that is not C# source. A project, a build file or a settings file that is
+# added fails here until it is listed, since each can bring in packages or change where they come from.
+NOT_SOURCE = {".gitignore", "Aura.slnx", "Directory.Build.props", "global.json", "nuget.config", "Aura.Core/Aura.Core.csproj",
+              "Aura.Core/packages.lock.json", "Aura.Core.Tests/Aura.Core.Tests.csproj", "Aura.Core.Tests/packages.lock.json"}  # fmt: skip
+# Ways a package reaches a build without being in a lock file, or from somewhere else, or unchecked.
+NEVER = ("restoresources", "restoreadditionalprojectsources", "packagedownload", "msbuild-sdks", "<sdk ", "<import", "restorelockedmode",
+         "nugetaudit", "restorepackagespath", "disableimplicitnugetfallbackfolder", "<exec", "usingtask", "<target ", "<target>", "downloadfile", "<analyzer")  # fmt: skip
+
+# The check, the workflow and every file that says how the projects are built, each held whole by the
+# hash of its bytes. The tests below say what each must hold, in words a reader can follow; they can't
+# rule out every other line that might be added (a second image, a mount, a step that is skipped, a build
+# file imported from elsewhere), and this can. A change to one of these files changes its line here in
+# the same commit (the re-check of 2026-12-25).
+HELD = {
+    "scripts/verify-windows-core.sh": "b765d28cfe6325df24f59882005c403665235bf91e771a334e3b1295cc7b6534",
+    ".github/workflows/windows-core.yml": "65b1dc25a608447f8dd3a3aa3ba43a74adfd0276158abf9291a0b943fa20e65e",
+    "windows/.gitignore": "6c5082c7e6de3e350189c67a1aacf757485ecc26e0a3cf96683528565f3e5f12",
+    "windows/Aura.slnx": "600097f90bbed3732e03e5923daa2b00d3ed74c9464f4b7eaf33bd84c8d55486",
+    "windows/Directory.Build.props": "76d998b55e67a69b780d44032b2a64eb7d33c886f1564f516de4c8947547e80a",
+    "windows/global.json": "f6d7a4064608b374f57a00a671aebced05c259feeb666f9ab365d7b211594308",
+    "windows/nuget.config": "f16a7c749bd0ca361a8fc4b47f8ad02fcdb9f325cc4e753456f56a8917a719f3",
+    "windows/Aura.Core/Aura.Core.csproj": "05c7ca5ac727b0c3a20f499b8116acc311ad56cdb94f1fa84b74fc8aec2193b0",
+    "windows/Aura.Core.Tests/Aura.Core.Tests.csproj": "2097eabe94fc88740bbf5d5ffda6d5c4e5c04e9ef56ca8f8c0be03d75bd921b2",
+}
+
+DOCKERFILE = """FROM $base
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 TESTINGPLATFORM_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 NUGET_XMLDOC_MODE=skip
+USER app
+WORKDIR /deps/windows
+COPY --chown=app windows/ /deps/windows/
+RUN dotnet restore Aura.Core.Tests --locked-mode
+"""
+RUN = """  | "$docker" run --rm -i --init --network none --name "$name" -e AURA_WINDOWS_CORE_SECONDS="${AURA_WINDOWS_CORE_SECONDS:-900}" "$image" sh -c '
+      mkdir -p /tmp/Aura && tar -xf - -C /tmp/Aura && cd /tmp/Aura/windows \\
+      && dotnet restore Aura.Core.Tests --locked-mode -p:NuGetAudit=false >/tmp/restore.log 2>&1 || { cat /tmp/restore.log; exit 1; } \\
+      && dotnet build Aura.Core.Tests --no-restore -c Release -clp:NoSummary -v quiet \\
+      && timeout -k 30 "$AURA_WINDOWS_CORE_SECONDS" dotnet run --project Aura.Core.Tests --no-build -c Release -- "$@"\' sh "$@" &
+"""
+
+
+def files() -> dict[str, Path]:
+    """Every file under windows/, but the Finder's own."""
+    return {path.relative_to(WINDOWS).as_posix(): path for path in WINDOWS.rglob("*") if path.is_file() and path.name != ".DS_Store"}
+
+
+def test_the_check_and_the_build_files_are_the_ones_recorded():
+    import hashlib
+    assert {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in HELD} == HELD
+    # Nothing built is ever here: the C# is built in a container, on GitHub or on the PC's own checkout. A
+    # build folder holds files the build reads back in, so one in this checkout fails until it is removed.
+    assert not [name for name in files() if {"bin", "obj"} & set(Path(name).parts)]
+    assert (WINDOWS / ".gitignore").read_text() == "bin/\nobj/\n"
+    # And nothing above windows/ that every project below would pick up by its name alone.
+    above = {"Directory.Build.props", "Directory.Build.targets", "Directory.Build.rsp", "Directory.Packages.props", "nuget.config", "global.json"}
+    assert not [path.name for path in ROOT.iterdir() if path.name.lower() in {name.lower() for name in above}]
+
+
+def locked(path: Path) -> dict[str, tuple[str, str]]:
+    (packages,) = json.loads(path.read_text())["dependencies"].values()  # one target framework
+    return {name: (entry["resolved"], entry["contentHash"]) for name, entry in packages.items() if entry["type"] != "Project"}
+
+
+def test_every_package_is_one_that_was_read_through_down_to_the_hash_of_its_file():
+    assert locked(WINDOWS / "Aura.Core.Tests" / "packages.lock.json") == SCANNED
+    assert locked(WINDOWS / "Aura.Core" / "packages.lock.json") == {}  # the library itself takes no package
+    assert sorted(name for name in files() if name.endswith("packages.lock.json")) == ["Aura.Core.Tests/packages.lock.json", "Aura.Core/packages.lock.json"]
+
+
+def test_nothing_under_windows_can_bring_a_package_in_another_way():
+    there = files()
+    assert {name for name in there if not name.endswith(".cs")} == NOT_SOURCE
+    for name in NOT_SOURCE - {".gitignore", "Aura.Core.Tests/packages.lock.json", "Aura.Core/packages.lock.json"}:
+        text = there[name].read_text().lower()  # MSBuild takes its names in any case
+        assert not [word for word in NEVER if word in text], name
+    for project in ("Aura.Core/Aura.Core.csproj", "Aura.Core.Tests/Aura.Core.Tests.csproj"):
+        assert re.findall(r"<Project(?:\s[^>]*)?>", there[project].read_text()) == ['<Project Sdk="Microsoft.NET.Sdk">'], project
+    assert "PackageReference" not in there["Aura.Core/Aura.Core.csproj"].read_text()
+    asked = re.findall(r"<PackageReference ([^>]*)/>", there["Aura.Core.Tests/Aura.Core.Tests.csproj"].read_text())
+    assert asked == ['Include="MSTest.TestFramework" Version="4.5.3" ', 'Include="MSTest.TestAdapter" Version="4.5.3" ']
+    assert "<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>" in there["Directory.Build.props"].read_text()
+    assert "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>" in there["Directory.Build.props"].read_text()  # an audit warning fails a restore
+    # One SDK, exactly, wherever this is built; and one source of packages, with none a machine's settings might add.
+    assert json.loads(there["global.json"].read_text()) == {"sdk": {"version": SDK, "rollForward": "disable"}}
+    sources = re.sub(r"<!--.*?-->", "", there["nuget.config"].read_text(), flags=re.DOTALL)
+    assert re.findall(r"<(?!\?|/)[^>]+>", sources) == ["<configuration>", "<packageSources>", "<clear />",
+                                                       '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />']  # fmt: skip
+
+
+def test_the_check_is_held_to_its_recorded_form():
+    # The image: one line names it, by digest, and the Dockerfile is built from that line and nothing else.
+    assert re.findall(r"^\s*base=.*$", SCRIPT, re.MULTILINE) == [f'base="mcr.microsoft.com/dotnet/sdk:{SDK}@{DIGEST}"']
+    assert SCRIPT.count("<<DOCKERFILE\n" + DOCKERFILE + "DOCKERFILE\n") == 1 and SCRIPT.count("DOCKERFILE") == 2
+    # Docker is asked five things, once each: whether it is up, whether the image exists, to build it, to run it, and to stop the run.
+    assert sorted(re.findall(r'"\$docker" (\w+)', SCRIPT)) == ["build", "image", "info", "kill", "run"]
+    code = "\n".join(line for line in SCRIPT.splitlines() if not line.lstrip().startswith("#"))
+    assert not re.findall(r"\bdocker\s+(?:run|build|cp|exec|pull|create|start|compose)\b", code)  # and never by another name
+    assert '"$docker" build -q -t "$image" "$context" >/dev/null\n' in SCRIPT
+    # The one run: no network, nothing of this machine mounted, not root (the image's user), and exactly these commands.
+    assert SCRIPT.count(RUN) == 1
+    # What is copied in: the files git knows under the two folders, never an ignored one.
+    assert SCRIPT.count("git ls-files") == 1 and "done < <(git ls-files -co --exclude-standard -z -- windows contract)\n" in SCRIPT
+    assert 'if [[ ! -f "${project:h}/packages.lock.json" ]]; then' in SCRIPT  # a project with no lock file stops the check
+
+
+def test_github_runs_the_same_tests_on_windows_and_on_linux():
+    assert re.findall(r"^\s*(?:- )?uses: (.+)$", WORKFLOW, re.MULTILINE) == ["actions/checkout@v4", "actions/setup-dotnet@v4"]
+    assert re.findall(r"^\s*run: (.+)$", WORKFLOW, re.MULTILINE) == [
+        'for project in */*.csproj; do test -f "$(dirname "$project")/packages.lock.json" || { echo "$project has no packages.lock.json"; exit 1; }; done',
+        "dotnet restore Aura.Core.Tests --locked-mode",
+        "dotnet run --project Aura.Core.Tests --no-restore -c Release",
+    ]
+    for held in ("os: [windows-latest, ubuntu-latest]", "branches: [main, windows]", "global-json-file: windows/global.json",
+                 "defaults:\n  run:\n    shell: bash\n    working-directory: windows\n", "permissions:\n  contents: read\n",
+                 'env:\n  DOTNET_CLI_TELEMETRY_OPTOUT: "1"\n  TESTINGPLATFORM_TELEMETRY_OPTOUT: "1"\n  DOTNET_NOLOGO: "1"\n'):  # fmt: skip
+        assert WORKFLOW.count(held) == 1, held
+    assert WORKFLOW.count("permissions:") == 1 and WORKFLOW.count("run:") == 4 and "continue-on-error" not in WORKFLOW

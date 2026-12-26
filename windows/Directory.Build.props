@@ -1,0 +1,15 @@
+<Project>
+  <!-- Aura on Windows: what every project here shares. The library uses nothing that only Windows
+       has, so it builds and its tests run on the Mac (in a container), on Linux and on the PC. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Every package, with the hash of its file, is in packages.lock.json beside each project.
+         A restore that would change one fails (the check restores with locked mode). -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>
