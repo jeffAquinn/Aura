@@ -7,11 +7,11 @@ Each step of `docs/windows-pc-setup.md` section 5 is below with what was done an
 | Step | Result |
 |---|---|
 | 1. The device number across a restart | Done. **It changed: 2112 before, 2096 after** |
-| 2. The loopback port | Done from the PC. From another device: not done |
+| 2. The loopback port | Done from the PC, and from the user's phone: no answer there |
 | 3. The token on standard input with interop off | Done, with interop and automount off, and before that with them on |
 | 4. The server's lifetime | Done, by killing the process that held the pipe. Whether WSL then stops the distro: not settled |
 | 5. An edit from Windows | Done with Notepad and two PowerShell writers. Other editors: not done |
-| 6. The hardened containers | Not done (the guide says later) |
+| 6. The hardened containers | Done under rootless Docker, at the next commit: `proofs/1baa819/by-hand.md` |
 
 ## 1. The device number across a restart: it changed
 
@@ -37,7 +37,7 @@ The server was started with `AURA_SERVER_TOKEN=$(head -c 32 /dev/urandom | base6
 
 WSL's networking here is the default (NAT) with `localhostForwarding=true` in `.wslconfig`.
 
-**Not done:** the request from another device on the network. The two refused connections above were made from the PC itself, which is not the same thing.
+From another device: the server was started again the same way (`AURA_READY port=52921`). The user opened `http://<the PC's Wi-Fi address>:52921/` on a phone and reported that nothing happened: the page didn't load. Straight after that report, the server still answered 401 on the PC's loopback, so it was up while the phone tried. Whether the phone was on the same Wi-Fi network was not checked by this session.
 
 ## 3. The token on standard input
 
@@ -92,9 +92,9 @@ Notepad on this PC (Windows 11 build 26300) saves in place through `\\wsl$`: the
 
 **Not done:** any other editor the user uses (VS Code, Obsidian).
 
-## 6. The hardened containers: not done
+## 6. The hardened containers
 
-The guide says later. Web reading and `run_python` stay off in the Windows release until it passes.
+Done after these logs were committed, so it is under the next commit: `proofs/1baa819/by-hand.md`. The sandbox's ten tests against real containers pass under rootless Docker in a distro of its own. Web reading is not proved by any of them.
 
 ## Also seen
 
