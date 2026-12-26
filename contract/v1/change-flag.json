@@ -1,0 +1,22 @@
+{
+  "name": "change-flag",
+  "about": "The person marks a change as wrong, with a note. No file changes.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/changes/<id>/flag",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "note": "Not what I asked for."
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "flagged": "<id>"
+    }
+  }
+}

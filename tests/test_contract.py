@@ -31,7 +31,10 @@ KEY = "tvly-" + "k" * 28  # a stored key, so that a test can see none is ever wr
 SOURCE = Path(__file__).read_text()
 # Every example in contract/v1/, by name. The folder holds exactly these, and each is held by one
 # exchange below.
-EXAMPLES = {"health", "chat-capacity", "conversation", "conversation-new", "chats-list", "chat-messages", "chat-messages-unknown",
+EXAMPLES = {"sites-none", "sites-one", "site-request-gone", "site-removed", "messages-none", "messages-one",
+            "connection-chat-refused", "connection-chat-not-ready", "changes-list", "change-one", "change-unknown",
+            "change-undo-newer", "change-flag", "change-undo", "change-edit", "change-edit-stale",
+            "health", "chat-capacity", "conversation", "conversation-new", "chats-list", "chat-messages", "chat-messages-unknown",
             "chat-open", "chat-open-unknown", "chat-archive", "chat-delete", "chat-delete-unknown",
             "status", "chat-turn", "chat-failed", "chat-stopped", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
             "approval-no-id", "approval-not-started", "approval-waiting", "approval-none-waiting", "stop-nothing-running",
@@ -305,6 +308,85 @@ def test_the_conversation_and_the_saved_chats(settings, tmp_path):
     assert kept("conversation-new")["response"] == {"status": 204, "content_type": "", "body": None}
     assert kept("chat-messages")["request"]["path"] == "/v1/chats/<id>/messages"
     assert kept("chat-open-unknown")["request"]["body"] == {"id": "nope"}  # written as sent: being unknown is the point
+
+
+# ── settings, the approved sites, the remote messages, and an agent's changes (W2, T3) ──────
+
+
+def test_the_approved_sites_the_remote_messages_and_the_chat_switch(settings, tmp_path):
+    server = serve(settings, tmp_path)
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    server.exchange("sites-none", "The sites the person approved for reading, and the requests to read one that wait for an "
+                    "answer. Here there are none of either.", "GET", "/v1/web/sites")
+    server.aura.toolbox.reading.sites.approve("example.com", by="user")
+    server.exchange("sites-one", "One approved site, by its host. A site is approved on a card, never by this route.",
+                    "GET", "/v1/web/sites")
+    server.exchange("site-request-gone", "An answer to a request that no longer waits is refused: it was answered, stopped, "
+                    "or it timed out. The answer a client gives when the person gives none is `allow` false.",
+                    "POST", "/v1/web/sites/requests/nope", {"allow": True})
+    server.exchange("site-removed", "The person takes back a site's approval. It is safe to repeat.",
+                    "DELETE", "/v1/web/sites/example.com")
+    assert server.client.get("/v1/web/sites", headers=auth).json() == {"hosts": [], "pending": []}
+    server.exchange("messages-none", "The messages that came in from the connections (Slack, Discord) since the server "
+                    "started. `latest` is the newest one's number. With `after` a client asks for those newer than a number, "
+                    "and with `wait` (seconds, 25 at most) the server holds the answer until one comes.", "GET", "/v1/messages")
+    server.aura.toolbox.live.inbox.add("Slack", "#aura-chat", "Sam", "Lunch at noon?", "channel")
+    server.exchange("messages-one", "One message: where it came from, who wrote it, its text, its kind (`dm`, `mention`, "
+                    "`channel`, or `reply` for an answer Aura couldn't post) and when (`at`, seconds since 1970).",
+                    "GET", "/v1/messages", varies={"messages.at": contract.SECONDS})
+    switch = {"enabled": True, "channel": "aura-chat"}
+    server.exchange("connection-chat-refused", "Talking to Aura from a connection is switched on and off here, with the "
+                    "channel where every message of the person's is for her. Only Slack has it. A client always sends the "
+                    "channel: the server keeps the one it is given, and given none it puts `aura-chat` in its place.",
+                    "PUT", "/v1/connections/google/chat", switch)
+    server.exchange("connection-chat-not-ready", "It can't be switched on before the connection's live messages are set up.",
+                    "PUT", "/v1/connections/slack/chat", switch)
+    assert kept("site-request-gone")["response"]["status"] == 409 and kept("messages-one")["response"]["body"]["latest"] == 1
+
+
+def test_an_agents_change_shown_flagged_undone_and_edited(settings, tmp_path):
+    import hashlib
+
+    from aura.audit import acting_as
+
+    server = serve(settings, tmp_path)
+    vault = server.aura.toolbox.vault
+    with acting_as("aura"):
+        vault.write("notes/a.md", "one\n")
+        vault.write("notes/a.md", "Aura's version\n", overwrite=True)
+    one = {"change.ts": contract.TIME, "change.id": contract.ID, "change.prev": contract.ID}
+    listed = server.exchange("changes-list", "What Aura and her agents changed in the Vault, newest first: the file, what "
+                             "kind of change, who made it, and the file's fingerprint before and after. `flag` is the "
+                             "person's note where they marked one as wrong, and `followed_by` says where one was undone or "
+                             "edited since.", "GET", "/v1/changes",
+                             varies={"changes.ts": contract.TIME, "changes.id": contract.ID, "changes.prev": contract.ID})
+    change, first = (entry["id"] for entry in listed.json()["changes"])
+    server.exchange("change-one", "One change, with the file's earlier content and what it holds now.",
+                    "GET", f"/v1/changes/{change}", written="/v1/changes/<id>", varies=one)
+    server.exchange("change-unknown", "No change has that id.", "GET", "/v1/changes/nope")
+    server.exchange("change-undo-newer", "An undo over a later change is refused until the person has seen what the file "
+                    "holds now: the answer carries it with its fingerprint, and the undo is sent again with that "
+                    "fingerprint as `confirm_sha256`.", "POST", f"/v1/changes/{first}/undo", {}, written="/v1/changes/<id>/undo")
+    assert (settings.vault_dir / "notes/a.md").read_text() == "Aura's version\n"
+    server.exchange("change-flag", "The person marks a change as wrong, with a note. No file changes.",
+                    "POST", f"/v1/changes/{change}/flag", {"note": "Not what I asked for."}, written="/v1/changes/<id>/flag",
+                    varies={"body.flagged": contract.ID})
+    server.exchange("change-undo", "The person undoes a change: the file holds its earlier content again, exactly.",
+                    "POST", f"/v1/changes/{change}/undo", {}, written="/v1/changes/<id>/undo")
+    assert (settings.vault_dir / "notes/a.md").read_text() == "one\n"
+    with acting_as("aura"):
+        vault.write("notes/a.md", "Aura's second version\n", overwrite=True)
+    again = server.client.get("/v1/changes", headers={"Authorization": f"Bearer {TOKEN}"}).json()["changes"][0]["id"]
+    seen = hashlib.sha256(b"Aura's second version\n").hexdigest()
+    server.exchange("change-edit", "The person saves their own version over a change. `expected_sha256` is the fingerprint "
+                    "of the content they opened, so nothing written since is overwritten unseen.",
+                    "POST", f"/v1/changes/{again}/edit", {"content": "mine\n", "expected_sha256": seen},
+                    written="/v1/changes/<id>/edit")
+    server.exchange("change-edit-stale", "The file changed after the person opened it: the edit is refused, and the answer "
+                    "carries what the file holds now with its fingerprint.",
+                    "POST", f"/v1/changes/{again}/edit", {"content": "x\n", "expected_sha256": seen},
+                    written="/v1/changes/<id>/edit")
+    assert (settings.vault_dir / "notes/a.md").read_text() == "mine\n"
 
 
 # ── Settings: Permissions, the connections, custom servers, the cloud model (T2) ────────────
@@ -610,6 +692,18 @@ def test_a_card_whose_default_became_allow_fails():
     ("chat-messages", "the path", lambda e: e["request"].update(path="/v1/chats/<id>")),
     ("chat-open-unknown", "the status", lambda e: e["response"].update(status=200)),
     ("chat-delete", "the conversation it leaves", lambda e: e["response"]["body"]["messages"].append({"role": "user", "text": "x"})),
+    ("sites-one", "which site is approved", lambda e: e["response"]["body"]["hosts"].append("other.example")),
+    ("site-request-gone", "the status", lambda e: e["response"].update(status=200)),
+    ("messages-one", "who wrote a message", lambda e: e["response"]["body"]["messages"][0].update(author="Aura")),
+    ("messages-one", "a time's type", lambda e: e["response"]["body"]["messages"][0].update(at="<time>")),
+    ("connection-chat-refused", "the refusal's words", lambda e: e["response"]["body"].update(error="No.")),
+    ("changes-list", "who made a change", lambda e: e["response"]["body"]["changes"][0].update(actor="user")),
+    ("changes-list", "a fingerprint", lambda e: e["response"]["body"]["changes"][0].update(after_sha256="0" * 64)),
+    ("change-one", "the earlier content", lambda e: e["response"]["body"].update(earlier="two\n")),
+    ("change-undo-newer", "what the file holds now", lambda e: e["response"]["body"].pop("current_sha256")),
+    ("change-undo", "the method", lambda e: e["request"].update(method="GET")),
+    ("change-edit", "the fingerprint the person saw", lambda e: e["request"]["body"].pop("expected_sha256")),
+    ("change-edit-stale", "the status", lambda e: e["response"].update(status=200)),
     ("plan-step-card", "the step the card serves", lambda e: e["response"]["events"][3]["data"]["actions"][0]["step"].update(step="s1")),
     ("error-no-token", "the status", lambda e: e["response"].update(status=403)),
     ("error-no-token", "the error's words", lambda e: e["response"]["body"].update(error="No.")),
@@ -640,6 +734,14 @@ def test_a_field_that_varies_is_still_held_to_its_type(tmp_path):
     assert contract.stable({"anthropic_models": ["a", "b"], "ollama_models": []}, tmp_path) == {"anthropic_models": "<names>", "ollama_models": "<names>"}
     with pytest.raises(ContractError, match="of strings"):
         contract.stable({"anthropic_models": ["a", 3]}, tmp_path)
+    # A seventh word, for a time written as a number with a fraction. It is on no list by name: only an
+    # exchange that has such a field says so, and the value is still held to its type.
+    at = {"messages.at": contract.SECONDS}
+    assert contract.stable({"messages": [{"at": 1766700000.25, "id": 1}]}, tmp_path, varies=at) == {"messages": [{"at": "<seconds>", "id": 1}]}
+    assert contract.stable({"messages": [{"at": 1.5}]}, tmp_path) == {"messages": [{"at": 1.5}]}
+    for wrong in (1766700000, "1766700000.25", True):
+        with pytest.raises(ContractError, match="at"):
+            contract.stable({"messages": [{"at": wrong}]}, tmp_path, varies=at)
 
 
 def test_a_field_can_be_kept_as_written_in_one_exchange(tmp_path):

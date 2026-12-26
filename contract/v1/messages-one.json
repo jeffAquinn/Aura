@@ -1,0 +1,30 @@
+{
+  "name": "messages-one",
+  "about": "One message: where it came from, who wrote it, its text, its kind (`dm`, `mention`, `channel`, or `reply` for an answer Aura couldn't post) and when (`at`, seconds since 1970).",
+  "request": {
+    "method": "GET",
+    "path": "/v1/messages",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "messages": [
+        {
+          "id": 1,
+          "source": "Slack",
+          "place": "#aura-chat",
+          "author": "Sam",
+          "text": "Lunch at noon?",
+          "kind": "channel",
+          "at": "<seconds>"
+        }
+      ],
+      "latest": 1
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "change-undo",
+  "about": "The person undoes a change: the file holds its earlier content again, exactly.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/changes/<id>/undo",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "output": "Replaced 'notes/a.md' (4 B)."
+    }
+  }
+}

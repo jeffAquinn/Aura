@@ -1,0 +1,23 @@
+{
+  "name": "connection-chat-not-ready",
+  "about": "It can't be switched on before the connection's live messages are set up.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/connections/slack/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "enabled": true,
+      "channel": "aura-chat"
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "Set up live messages first: Aura hears you through them."
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "change-edit-stale",
+  "about": "The file changed after the person opened it: the edit is refused, and the answer carries what the file holds now with its fingerprint.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/changes/<id>/edit",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "content": "x\n",
+      "expected_sha256": "d39c248b14c6d3be01d7bf924420ef70adc3c22758757a1535cf6952c2af0873"
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "'notes/a.md' changed since you opened it. Look at it again first.",
+      "current": "mine\n",
+      "current_sha256": "fcbc800db3f1867000b852f1ce0044b8f1584f76ade1ed6e65189824f95c3cda"
+    }
+  }
+}

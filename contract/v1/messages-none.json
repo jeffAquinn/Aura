@@ -1,0 +1,20 @@
+{
+  "name": "messages-none",
+  "about": "The messages that came in from the connections (Slack, Discord) since the server started. `latest` is the newest one's number. With `after` a client asks for those newer than a number, and with `wait` (seconds, 25 at most) the server holds the answer until one comes.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/messages",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "messages": [],
+      "latest": 0
+    }
+  }
+}

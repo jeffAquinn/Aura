@@ -1,0 +1,22 @@
+{
+  "name": "site-request-gone",
+  "about": "An answer to a request that no longer waits is refused: it was answered, stopped, or it timed out. The answer a client gives when the person gives none is `allow` false.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/web/sites/requests/nope",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "allow": true
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "That request is no longer waiting: it was answered, stopped, or timed out."
+    }
+  }
+}

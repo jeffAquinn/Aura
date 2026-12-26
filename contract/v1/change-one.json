@@ -1,0 +1,35 @@
+{
+  "name": "change-one",
+  "about": "One change, with the file's earlier content and what it holds now.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/changes/<id>",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "change": {
+        "ts": "<time>",
+        "event": "agent_change",
+        "actor": "aura",
+        "id": "<id>",
+        "path": "notes/a.md",
+        "kind": "changed",
+        "before_sha256": "2c8b08da5ce60398e1f19af0e5dccc744df274b826abe585eaba68c525434806",
+        "after_sha256": "3904014a8aa229e1d28351b0cf8dc3fcd43d19a68fea553417c435b0105c0113",
+        "lines_before": 1,
+        "lines_after": 1,
+        "prev": "<id>"
+      },
+      "earlier": "one\n",
+      "earlier_expired": false,
+      "current": "Aura's version\n",
+      "current_sha256": "3904014a8aa229e1d28351b0cf8dc3fcd43d19a68fea553417c435b0105c0113"
+    }
+  }
+}

@@ -159,6 +159,96 @@ public sealed record ChatMessages
     public required IReadOnlyList<Message> Messages { get; init; }
 }
 
+/// <summary>GET /v1/web/sites: the sites the person approved for reading, by host, and the requests
+/// to read one that wait. A request is kept as it came: contract/v1/ holds no example of one.</summary>
+public sealed record ApprovedSites
+{
+    public required IReadOnlyList<string> Hosts { get; init; }
+    public required IReadOnlyList<JsonElement> Pending { get; init; }
+}
+
+/// <summary>GET /v1/messages: what came in from the connections, and the newest one's number.</summary>
+public sealed record RemoteMessages
+{
+    public required IReadOnlyList<RemoteMessage> Messages { get; init; }
+    public required int Latest { get; init; }
+}
+
+public sealed record RemoteMessage
+{
+    public required int Id { get; init; }
+    /// <summary>"Slack" or "Discord".</summary>
+    public required string Source { get; init; }
+    public required string Place { get; init; }
+    public required string Author { get; init; }
+    public required string Text { get; init; }
+    /// <summary>"dm", "mention", "channel", or "reply" for an answer Aura couldn't post.</summary>
+    public required string Kind { get; init; }
+    /// <summary>When, in seconds since 1970.</summary>
+    public required double At { get; init; }
+}
+
+/// <summary>GET /v1/changes: what Aura and her agents changed in the Vault, newest first.</summary>
+public sealed record ChangeList
+{
+    public required IReadOnlyList<Change> Changes { get; init; }
+}
+
+public sealed record Change
+{
+    public required string Id { get; init; }
+    public required string Ts { get; init; }
+    public required string Path { get; init; }
+    /// <summary>"created", "changed" or "deleted".</summary>
+    public required string Kind { get; init; }
+    public required string Actor { get; init; }
+    /// <summary>Who approved it, where someone did.</summary>
+    public string? By { get; init; }
+    public string? Session { get; init; }
+    /// <summary>The file's fingerprint before and after. None before where the change created the file.</summary>
+    public string? BeforeSha256 { get; init; }
+    public string? AfterSha256 { get; init; }
+    public int? LinesBefore { get; init; }
+    public int? LinesAfter { get; init; }
+    /// <summary>The person's note, where they marked the change as wrong.</summary>
+    public string? Flag { get; init; }
+    public bool? EarlierExpired { get; init; }
+    /// <summary>Where the change was undone or edited since, in words.</summary>
+    public string? FollowedBy { get; init; }
+}
+
+/// <summary>GET /v1/changes/{id}: one change, with the file's earlier content and what it holds now.</summary>
+public sealed record ChangeDetail
+{
+    public required Change Change { get; init; }
+    public string? Earlier { get; init; }
+    public bool? EarlierExpired { get; init; }
+    public string? Current { get; init; }
+    public string? CurrentSha256 { get; init; }
+}
+
+/// <summary>The answer to an undo or an edit: what was done, in words.</summary>
+public sealed record ChangeDone
+{
+    public required string Output { get; init; }
+}
+
+/// <summary>An undo or an edit that was refused because the file has changed since (409): the
+/// sentence, and what the file is now. An undo is sent again with <see cref="CurrentSha256"/> only
+/// once the person has seen that state.</summary>
+public sealed record ChangeConflict
+{
+    /// <summary>The word that stands for a fingerprint where the file is no longer there.</summary>
+    public const string Absent = "absent";
+
+    public required string Error { get; init; }
+    /// <summary>What the file holds now. Null where it isn't text, or is gone.</summary>
+    public required string? Current { get; init; }
+    /// <summary>The file's fingerprint now. For a refused undo of a file that is gone it is
+    /// <see cref="Absent"/>; for a refused edit of one it is null.</summary>
+    public required string? CurrentSha256 { get; init; }
+}
+
 /// <summary>GET and PUT /v1/permissions. A change answers with what changed, then the list.</summary>
 public sealed record Permissions
 {

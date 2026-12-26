@@ -1,0 +1,19 @@
+{
+  "name": "site-removed",
+  "about": "The person takes back a site's approval. It is safe to repeat.",
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/web/sites/example.com",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "ok": true
+    }
+  }
+}

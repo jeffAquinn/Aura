@@ -1,0 +1,20 @@
+{
+  "name": "sites-none",
+  "about": "The sites the person approved for reading, and the requests to read one that wait for an answer. Here there are none of either.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/web/sites",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "hosts": [],
+      "pending": []
+    }
+  }
+}

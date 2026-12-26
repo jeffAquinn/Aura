@@ -1,0 +1,23 @@
+{
+  "name": "connection-chat-refused",
+  "about": "Talking to Aura from a connection is switched on and off here, with the channel where every message of the person's is for her. Only Slack has it. A client always sends the channel: the server keeps the one it is given, and given none it puts `aura-chat` in its place.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/connections/google/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "enabled": true,
+      "channel": "aura-chat"
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "Talking to Aura works from Slack only (for now), not Google."
+    }
+  }
+}

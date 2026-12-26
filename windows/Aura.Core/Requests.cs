@@ -28,19 +28,73 @@ public sealed class Requests(string token)
     /// itself would take is written there.</summary>
     public Request ChatMessages(string id) => Get($"/v1/chats/{Named(id)}/messages");
 
+    /// <summary>The messages from the connections. After: only those newer than this number. Wait:
+    /// how long the server may hold the answer for one to come, 25 seconds at most.</summary>
+    public Request Messages(int after = 0, int waitSeconds = 0) =>
+        Get(after <= 0 && waitSeconds <= 0 ? "/v1/messages" : $"/v1/messages?after={Math.Max(0, after)}&wait={Math.Clamp(waitSeconds, 0, 25)}");
+
+    /// <summary>Take back a site's approval. Only a host name is written into the path.</summary>
+    public Request RemoveSite(string host) => new("DELETE", $"/v1/web/sites/{Host(host)}", Headers(body: false), null);
+
+    /// <summary>The person's answer to a request to read a site. With no answer from the person, a
+    /// client sends `allow` false.</summary>
+    public Request AnswerSiteRequest(string requestId, bool allow) => Post($"/v1/web/sites/requests/{Named(requestId)}", new { allow });
+
+    /// <summary>Switch talking to Aura from a connection on or off, in this channel. The channel is
+    /// always sent: the server keeps the one it is given, and given none it would put its usual one
+    /// in place of the person's (code review, 2026-12-26).</summary>
+    public Request SwitchChat(string connectionId, bool enabled, string channel) =>
+        new("PUT", $"/v1/connections/{Named(connectionId)}/chat", Headers(body: true), JsonSerializer.Serialize(new { enabled, channel = Channel(channel) }));
+
+    public Request Change(string id) => Get($"/v1/changes/{Named(id)}");
+
+    public Request FlagChange(string id, string note) => Post($"/v1/changes/{Named(id)}/flag", new { note });
+
+    /// <summary>Undo a change. Over a later change the server refuses until the undo carries the
+    /// fingerprint of what the file holds now (<see cref="ChangeConflict"/>), which the person has seen.</summary>
+    public Request UndoChange(string id, string? confirmSha256 = null) => confirmSha256 is null
+        ? Post($"/v1/changes/{Named(id)}/undo", new { })
+        : Post($"/v1/changes/{Named(id)}/undo", new { confirm_sha256 = confirmSha256 == ChangeConflict.Absent ? confirmSha256 : Fingerprint(confirmSha256) });
+
+    /// <summary>Save the person's own version over a change. The fingerprint is that of the content
+    /// they opened, or none where there was no file.</summary>
+    public Request EditChange(string id, string content, string? expectedSha256) =>
+        Post($"/v1/changes/{Named(id)}/edit", new { content, expected_sha256 = expectedSha256 is null ? null : Fingerprint(expectedSha256) });
+
     public Request OpenChat(string id) => Post("/v1/chats/open", new { id = Named(id) });
 
     public Request ArchiveChat(string id, bool archived) => Post("/v1/chats/archive", new { id = Named(id), archived });
 
     public Request DeleteChat(string id) => Post("/v1/chats/delete", new { id = Named(id) });
 
-    /// <summary>A saved chat's id, as the server takes one: 1 to 64 letters, digits, `_` and `-`.
-    /// The list of chats passes on whatever a file in the Vault says its id is, so one that is
-    /// anything else is refused here: `..` in a path would name another route (code review, 2026-12-26).</summary>
+    /// <summary>An id that goes into a request, as the server takes one: 1 to 64 letters, digits, `_`
+    /// and `-`. The list of chats passes on whatever a file in the Vault says its id is, so one that
+    /// is anything else is refused here: `..` in a path would name another route (code review, 2026-12-26).</summary>
     private static string Named(string id) =>
         id is { Length: >= 1 and <= 64 } && id.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '_' or '-')
             ? id
-            : throw new ArgumentException("A saved chat is named by its id: letters, digits, _ and -.", nameof(id));
+            : throw new ArgumentException("An id is letters, digits, _ and -, 64 at most.", nameof(id));
+
+    /// <summary>A host name that goes into a path: labels of letters, digits, `-` and `_`, with one
+    /// dot between them. So never an empty label: `.` and `..` are no host. The underscore is there
+    /// because the server approves such a host. The server's own rule for a host is looser still (it
+    /// has none for a label), so a name it lists that is no host name can't be taken back from here.</summary>
+    private static string Host(string host) =>
+        host is { Length: >= 1 and <= 253 } && host.Split('.').All(label => label.Length is >= 1 and <= 63 && label.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '-' or '_'))
+            ? host
+            : throw new ArgumentException("A site is named by its host.", nameof(host));
+
+    /// <summary>A Slack channel's name as the server keeps it: lowercase letters, digits, `-` and `_`.</summary>
+    private static string Channel(string channel) =>
+        channel is { Length: >= 1 and <= 80 } && channel.All(letter => letter is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-' or '_')
+            ? channel
+            : throw new ArgumentException("A channel's name is lowercase letters, digits, - and _.", nameof(channel));
+
+    /// <summary>A file's fingerprint: 64 hexadecimal digits.</summary>
+    private static string Fingerprint(string sha256) =>
+        sha256 is { Length: 64 } && sha256.All(char.IsAsciiHexDigit)
+            ? sha256
+            : throw new ArgumentException("A fingerprint is 64 hexadecimal digits.", nameof(sha256));
 
     /// <summary>Stop one turn, by the id its stream began with (<see cref="Thinking"/>). A stop always
     /// names its turn: one that named none would stop whatever runs when it arrives, which may be

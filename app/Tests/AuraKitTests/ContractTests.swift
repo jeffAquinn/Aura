@@ -51,7 +51,7 @@ struct ContractTests {
     /// The words an example writes where a value differs from run to run, each with a value of its
     /// type to put back before decoding. `<id>` stays: it is a string already.
     static var words: [String: Any] {
-        ["<number>": 1, "<flag>": true, "<names>": ["a-name"], "<time>": "2026-01-01T00:00:00+00:00", "<text>": "text", "<id>": "<id>"]
+        ["<seconds>": 1.5, "<number>": 1, "<flag>": true, "<names>": ["a-name"], "<time>": "2026-01-01T00:00:00+00:00", "<text>": "text", "<id>": "<id>"]
     }
 
     static func filled(_ value: Any) -> Any {
@@ -94,7 +94,18 @@ struct ContractTests {
         "chats-list": { try decoder.decode(SavedChats.self, from: $0) },
         "chat-archive": { try decoder.decode(SavedChats.self, from: $0) },
         "chat-messages": { try decoder.decode(ChatMessages.self, from: $0) },
+        "sites-none": { try decoder.decode(WebSites.self, from: $0) },
+        "sites-one": { try decoder.decode(WebSites.self, from: $0) },
+        "messages-none": { try decoder.decode(MessagesPage.self, from: $0) },
+        "messages-one": { try decoder.decode(MessagesPage.self, from: $0) },
+        "changes-list": { try decoder.decode(ChangesReply.self, from: $0) },
+        "change-one": { try decoder.decode(ChangeDetail.self, from: $0) },
+        "change-undo": { try decoder.decode(ChangeOutput.self, from: $0) },
+        "change-edit": { try decoder.decode(ChangeOutput.self, from: $0) },
     ]
+    /// What `AuraClient.changes` reads of the answer, and what an undo or an edit reads of theirs.
+    struct ChangesReply: Decodable { let changes: [ChangeRecord] }
+    struct ChangeOutput: Decodable { let output: String }
     /// What `AuraClient.chatMessages` reads of the answer.
     struct ChatMessages: Decodable { let messages: [ConversationInfo.Message] }
     struct Waiting: Decodable { let pending: PendingApproval? }
@@ -103,6 +114,8 @@ struct ContractTests {
     static let unread = [
         "custom-server-removed": "the app reads nothing from this answer: a 2xx is all it needs",
         "conversation-new": "the answer has no body: the status is all there is",
+        "site-removed": "the app reads nothing from this answer: a 2xx is all it needs",
+        "change-flag": "the app reads nothing from this answer: a 2xx is all it needs",
     ]
 
     /// The fields of an answer that the app's type has no property for, by name, at every level
@@ -122,6 +135,8 @@ struct ContractTests {
         "chat-open": ["conversation"],
         "chat-delete": ["conversation"],
         "chat-messages": ["id"],
+        "changes-list": ["changes[].afterSha256", "changes[].beforeSha256", "changes[].event", "changes[].prev"],
+        "change-one": ["change.afterSha256", "change.beforeSha256", "change.event", "change.prev", "earlierExpired"],
     ]
     /// A field the app reads into a property of another name (its coding key says so): not ignored.
     static let renamed = ["families[].rows[].default": "usual"]

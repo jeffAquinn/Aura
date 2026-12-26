@@ -1,0 +1,23 @@
+{
+  "name": "change-edit",
+  "about": "The person saves their own version over a change. `expected_sha256` is the fingerprint of the content they opened, so nothing written since is overwritten unseen.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/changes/<id>/edit",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "content": "mine\n",
+      "expected_sha256": "d39c248b14c6d3be01d7bf924420ef70adc3c22758757a1535cf6952c2af0873"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "output": "Replaced 'notes/a.md' (5 B)."
+    }
+  }
+}

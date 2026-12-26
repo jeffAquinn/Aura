@@ -1,0 +1,22 @@
+{
+  "name": "change-undo-newer",
+  "about": "An undo over a later change is refused until the person has seen what the file holds now: the answer carries it with its fingerprint, and the undo is sent again with that fingerprint as `confirm_sha256`.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/changes/<id>/undo",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "'notes/a.md' changed after this change. Look at it now, then confirm the undo.",
+      "current": "Aura's version\n",
+      "current_sha256": "3904014a8aa229e1d28351b0cf8dc3fcd43d19a68fea553417c435b0105c0113"
+    }
+  }
+}

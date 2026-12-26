@@ -166,6 +166,69 @@ public sealed class CardTests
         Assert.IsTrue(CardRules.WaitingRoute == "/v1/approvals/pending" && Contract.Named("approval-waiting").Path == CardRules.WaitingRoute);
     }
 
+    [TestMethod]
+    public void TheRequestsForTheSitesTheMessagesAndTheChangesAreTheOnesRecorded()
+    {
+        static JsonElement With(string name) => JsonDocument.Parse(Contract.Named(name).Request.GetRawText().Replace("<id>", "c-0ffee")).RootElement;
+        foreach (var name in new[] { "sites-none", "sites-one", "changes-list" })
+        {
+            Same(Contract.Named(name).Request, App.Get(Contract.Named(name).Path), name);
+        }
+        Same(Contract.Named("messages-none").Request, App.Messages(), "messages-none");
+        Same(Contract.Named("messages-one").Request, App.Messages(), "messages-one");
+        Assert.AreEqual("/v1/messages?after=7&wait=25", App.Messages(after: 7, waitSeconds: 600).Path);  // the server waits 25 seconds at most
+        Assert.AreEqual("/v1/messages?after=0&wait=10", App.Messages(after: -3, waitSeconds: 10).Path);
+        Same(Contract.Named("site-removed").Request, App.RemoveSite("example.com"), "site-removed");
+        Same(Contract.Named("site-request-gone").Request, App.AnswerSiteRequest("nope", true), "site-request-gone");
+        Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse("{\"allow\": false}"), JsonNode.Parse(App.AnswerSiteRequest("r-1", false).Body!)));
+        Same(Contract.Named("connection-chat-refused").Request, App.SwitchChat("google", true, "aura-chat"), "connection-chat-refused");
+        Same(Contract.Named("connection-chat-not-ready").Request, App.SwitchChat("slack", true, "aura-chat"), "connection-chat-not-ready");
+        // The channel is always sent, off as well as on: given none, the server would put its usual one in the person's place.
+        Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse("{\"enabled\": false, \"channel\": \"ops_aura-2\"}"), JsonNode.Parse(App.SwitchChat("slack", false, "ops_aura-2").Body!)));
+        foreach (var bad in new[] { "", " ", "#aura-chat", "Aura-Chat", "aura chat", "caf\u00e9", new string('a', 81) })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => App.SwitchChat("slack", true, bad), bad);
+        }
+        Same(With("change-one"), App.Change("c-0ffee"), "change-one");
+        Same(Contract.Named("change-unknown").Request, App.Change("nope"), "change-unknown");
+        Same(With("change-flag"), App.FlagChange("c-0ffee", "Not what I asked for."), "change-flag");
+        Same(With("change-undo"), App.UndoChange("c-0ffee"), "change-undo");
+        Same(With("change-undo-newer"), App.UndoChange("c-0ffee"), "change-undo-newer");
+        var edit = Contract.Named("change-edit").Request.GetProperty("body");
+        var seen = edit.GetProperty("expected_sha256").GetString()!;
+        Same(With("change-edit"), App.EditChange("c-0ffee", edit.GetProperty("content").GetString()!, seen), "change-edit");
+        Same(With("change-edit-stale"), App.EditChange("c-0ffee", "x\n", seen), "change-edit-stale");
+        Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse("{\"content\": \"new\", \"expected_sha256\": null}"), JsonNode.Parse(App.EditChange("c-0ffee", "new", null).Body!)));
+        // The undo over a later change, confirmed: it carries the state the refusal gave. That is a
+        // fingerprint, or the server's word for a file that is gone, and nothing else.
+        var now = Wire.Read<ChangeConflict>(Contract.Named("change-undo-newer").Body.GetRawText()).CurrentSha256!;
+        Assert.IsTrue(JsonNode.DeepEquals(new JsonObject { ["confirm_sha256"] = now }, JsonNode.Parse(App.UndoChange("c-0ffee", now).Body!)));
+        Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse("{\"confirm_sha256\": \"absent\"}"), JsonNode.Parse(App.UndoChange("c-0ffee", ChangeConflict.Absent).Body!)));
+        foreach (var bad in new[] { "", "abc", "Absent", "absent ", now + "0", now[..63] + "g", "../" + now[3..] })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => App.UndoChange("c-0ffee", bad), bad);
+            Assert.ThrowsExactly<ArgumentException>(() => App.EditChange("c-0ffee", "x", bad), bad);
+        }
+        Assert.ThrowsExactly<ArgumentException>(() => App.EditChange("c-0ffee", "x", ChangeConflict.Absent));  // an edit of a file that is gone names no state
+        // Only an id the server would take goes into a path, and only a host's own name.
+        foreach (var bad in new[] { "", " ", ".", "..", "../stop", "a/b", "a?b", new string('a', 65) })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => App.Change(bad), bad);
+            Assert.ThrowsExactly<ArgumentException>(() => App.FlagChange(bad, "x"), bad);
+            Assert.ThrowsExactly<ArgumentException>(() => App.UndoChange(bad), bad);
+            Assert.ThrowsExactly<ArgumentException>(() => App.EditChange(bad, "x", null), bad);
+            Assert.ThrowsExactly<ArgumentException>(() => App.AnswerSiteRequest(bad, false), bad);
+            Assert.ThrowsExactly<ArgumentException>(() => App.SwitchChat(bad, true, "aura-chat"), bad);
+        }
+        foreach (var bad in new[] { "", " ", ".", "..", "example..com", ".example.com", "example.com.", "example.com/x", "a b.com", "../stop", "example.com?x", new string('a', 64) + ".com" })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => App.RemoveSite(bad), bad);
+        }
+        Assert.AreEqual("/v1/web/sites/docs.example-site.org", App.RemoveSite("docs.example-site.org").Path);
+        Assert.AreEqual("/v1/web/sites/localhost", App.RemoveSite("localhost").Path);
+        Assert.AreEqual("/v1/web/sites/my_docs.example.com", App.RemoveSite("my_docs.example.com").Path);  // the server approves such a host
+    }
+
     /// <summary>What the rules say once these lines have been read and the connection has closed.</summary>
     private static (AfterStream Next, StreamEnd End, TurnEvent[] Events) Ended(IEnumerable<string> lines)
     {

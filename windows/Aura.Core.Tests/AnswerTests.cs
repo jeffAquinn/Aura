@@ -25,6 +25,14 @@ public sealed class AnswerTests
         ["chats-list"] = Wire.Read<SavedChats>,
         ["chat-archive"] = Wire.Read<SavedChats>,
         ["chat-messages"] = Wire.Read<ChatMessages>,
+        ["sites-none"] = Wire.Read<ApprovedSites>,
+        ["sites-one"] = Wire.Read<ApprovedSites>,
+        ["messages-none"] = Wire.Read<RemoteMessages>,
+        ["messages-one"] = Wire.Read<RemoteMessages>,
+        ["changes-list"] = Wire.Read<ChangeList>,
+        ["change-one"] = Wire.Read<ChangeDetail>,
+        ["change-undo"] = Wire.Read<ChangeDone>,
+        ["change-edit"] = Wire.Read<ChangeDone>,
         ["permissions-list"] = Wire.Read<Permissions>,
         ["permissions-change"] = Wire.Read<Permissions>,
         ["connections-list"] = Wire.Read<List<Connection>>,
@@ -43,6 +51,8 @@ public sealed class AnswerTests
     {
         ["custom-server-removed"] = "the app reads nothing from this answer: a 2xx is all it needs",
         ["conversation-new"] = "the answer has no body: the status is all there is",
+        ["site-removed"] = "the app reads nothing from this answer: a 2xx is all it needs",
+        ["change-flag"] = "the app reads nothing from this answer: a 2xx is all it needs",
     };
 
     /// <summary>The fields of an answer that the library's type has no property for, by path. The Mac
@@ -60,6 +70,8 @@ public sealed class AnswerTests
         ["conversation"] = ["conversation"],
         ["chat-open"] = ["conversation"],
         ["chat-delete"] = ["conversation"],
+        ["changes-list"] = ["changes[].event", "changes[].prev"],
+        ["change-one"] = ["change.event", "change.prev"],
     };
 
     [TestMethod]
@@ -151,6 +163,32 @@ public sealed class AnswerTests
         Assert.IsTrue(Wire.Read<ChatCapacity>(room.ToJsonString()) is { ContextTokens: > 0, MaxCharacters: > 0, TransportMaxCharacters: > 0 });
         (room["context_tokens"], room["max_characters"]) = (null, null);
         Assert.IsTrue(Wire.Read<ChatCapacity>(room.ToJsonString()) is { ContextTokens: null, MaxCharacters: null });
+        // The sites, the messages and the changes, as recorded.
+        Assert.IsTrue(Wire.Read<ApprovedSites>(Contract.Filled(Contract.Named("sites-one").Body)) is { Hosts: ["example.com"], Pending.Count: 0 });
+        Assert.IsTrue(Wire.Read<RemoteMessages>(Contract.Filled(Contract.Named("messages-one").Body)) is
+            { Latest: 1, Messages: [{ Id: 1, Source: "Slack", Author: "Sam", Kind: "channel", At: > 0 }] });
+        var listed = Wire.Read<ChangeList>(Contract.Filled(Contract.Named("changes-list").Body)).Changes;
+        Assert.IsTrue(listed is [{ Kind: "changed", Actor: "aura", Path: "notes/a.md", BeforeSha256.Length: 64, AfterSha256.Length: 64, LinesBefore: 1, Flag: null, FollowedBy: null },
+            { Kind: "created", BeforeSha256: null, LinesBefore: null, LinesAfter: 1 }] && listed[0].BeforeSha256 == listed[1].AfterSha256);
+        var shown = Wire.Read<ChangeDetail>(Contract.Filled(Contract.Named("change-one").Body));
+        Assert.IsTrue(shown is { Earlier: "one\n", EarlierExpired: false, Current.Length: > 0 } && shown.CurrentSha256 == shown.Change.AfterSha256);
+        // An undo or an edit over a file that has changed since: the refusal carries what the file holds now.
+        foreach (var name in new[] { "change-undo-newer", "change-edit-stale" })
+        {
+            var example = Contract.Named(name);
+            var conflict = Wire.Read<ChangeConflict>(example.Body.GetRawText());
+            Assert.IsTrue(example.Status == 409 && conflict is { Error.Length: > 0, Current.Length: > 0, CurrentSha256.Length: 64 }, name);
+            // The file may be no text, or gone: the server then sends null for its content, and for a
+            // fingerprint the word "absent" (an undo) or null (an edit). The refusal is read all the same.
+            var gone = JsonNode.Parse(example.Body.GetRawText())!.AsObject();
+            (gone["current"], gone["current_sha256"]) = (null, name == "change-undo-newer" ? ChangeConflict.Absent : null);
+            Assert.IsTrue(Wire.Read<ChangeConflict>(gone.ToJsonString()) is { Error.Length: > 0, Current: null } absent
+                && absent.CurrentSha256 == (name == "change-undo-newer" ? "absent" : null), name);
+            Assert.AreEqual(conflict.Error, Refusal.Read(example.Status, example.Body.GetRawText()).Sentence, name);
+            using var refused = JsonDocument.Parse(example.Body.GetRawText());
+            Assert.AreEqual(0, Contract.Unread(refused.RootElement, conflict).Count, name);
+        }
+        Assert.ThrowsExactly<JsonException>(() => Wire.Read<ChangeConflict>(Contract.Named("change-unknown").Body.GetRawText()));  // a refusal that is no conflict
         // Discord's setup, which the recorded list doesn't hold (it has Google and Slack): its two addresses are read.
         var discord = JsonNode.Parse(Contract.Filled(Contract.Named("connection-one").Body))!.AsObject();
         discord["setup"] = new JsonObject { ["invite_url"] = "https://discord.example/invite", ["portal_url"] = "https://discord.example/bot" };
@@ -163,10 +201,10 @@ public sealed class AnswerTests
     [TestMethod]
     public void TheWordsThatStandForValuesAreTheOnesTheseTestsCanPutBack()
     {
-        var known = new HashSet<string> { "<id>", "<time>", "<text>", "<number>", "<flag>", "<names>", "<tmp>", "Bearer <token>" };
+        var known = new HashSet<string> { "<id>", "<time>", "<text>", "<seconds>", "<number>", "<flag>", "<names>", "<tmp>", "Bearer <token>" };
         foreach (var example in Contract.Examples)
         {
-            foreach (var word in Strings(example.Request).Concat(Strings(example.Response)).Where(text => text.Contains('<') && text.Contains('>') && text.Length <= 16))
+            foreach (var word in Strings(example.Request).Concat(Strings(example.Response)).Where(text => text.Contains('<') && text.Contains('>') && text.Length <= 16 && !text.StartsWith("/v1/", StringComparison.Ordinal)))  // a path that holds <id> is no word
             {
                 // A path into the recording's temporary folders is written from <tmp> on (health's `vault`).
                 Assert.IsTrue(known.Contains(word) || word.StartsWith("<tmp>/", StringComparison.Ordinal), $"{example.Name} writes '{word}', a word these tests don't know");

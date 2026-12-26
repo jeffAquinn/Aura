@@ -1,0 +1,52 @@
+{
+  "name": "changes-list",
+  "about": "What Aura and her agents changed in the Vault, newest first: the file, what kind of change, who made it, and the file's fingerprint before and after. `flag` is the person's note where they marked one as wrong, and `followed_by` says where one was undone or edited since.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/changes",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "changes": [
+        {
+          "ts": "<time>",
+          "event": "agent_change",
+          "actor": "aura",
+          "id": "<id>",
+          "path": "notes/a.md",
+          "kind": "changed",
+          "before_sha256": "2c8b08da5ce60398e1f19af0e5dccc744df274b826abe585eaba68c525434806",
+          "after_sha256": "3904014a8aa229e1d28351b0cf8dc3fcd43d19a68fea553417c435b0105c0113",
+          "lines_before": 1,
+          "lines_after": 1,
+          "prev": "<id>",
+          "flag": null,
+          "earlier_expired": false,
+          "followed_by": null
+        },
+        {
+          "ts": "<time>",
+          "event": "agent_change",
+          "actor": "aura",
+          "id": "<id>",
+          "path": "notes/a.md",
+          "kind": "created",
+          "before_sha256": null,
+          "after_sha256": "2c8b08da5ce60398e1f19af0e5dccc744df274b826abe585eaba68c525434806",
+          "lines_before": null,
+          "lines_after": 1,
+          "prev": "<id>",
+          "flag": null,
+          "earlier_expired": false,
+          "followed_by": null
+        }
+      ]
+    }
+  }
+}

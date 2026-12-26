@@ -85,6 +85,7 @@ public static class Contract
     public static readonly IReadOnlyDictionary<string, string> Words = new Dictionary<string, string>
     {
         ["<number>"] = "0",
+        ["<seconds>"] = "1766700000.25",
         ["<flag>"] = "false",
         ["<names>"] = "[]",
     };

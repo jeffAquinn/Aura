@@ -11,7 +11,11 @@
 #            part of the contract as they are (Aura's ruling, 2026-12-25).
 #   later    part of the first release, and not recorded yet. Each comes in as an addition to v1.
 #            The conversation, the saved chats, health and the chat capacity came in that way
-#            (phase W2, 2026-12-25).
+#            (phase W2, 2026-12-25), then the approved sites, the remote messages, a connection's
+#            chat switch and an agent's changes (2026-12-26). Three wait: settings (most of its
+#            answer is voice, which is outside the first release), attaching files (it takes paths
+#            of the server's machine, and the Windows app runs on another) and staging a site (it
+#            serves Create, which is outside). Whether each comes in is Aura's ruling.
 #   outside  not in the first Windows release (the user's decision, 2026-12-24): voice, computer use,
 #            Create and the HOL Terminal, the Workshop, the Onion, Moments, local models and the rest.
 #            Nothing outside the Mac app may rely on one.
@@ -34,6 +38,16 @@
 "POST /v1/chats/open" = ["chat-open", "chat-open-unknown"]
 "POST /v1/chats/archive" = ["chat-archive"]
 "POST /v1/chats/delete" = ["chat-delete", "chat-delete-unknown"]
+"GET /v1/web/sites" = ["sites-none", "sites-one"]
+"POST /v1/web/sites/requests/{request_id}" = ["site-request-gone"]
+"DELETE /v1/web/sites/{host}" = ["site-removed"]
+"GET /v1/messages" = ["messages-none", "messages-one"]
+"PUT /v1/connections/{connection_id}/chat" = ["connection-chat-not-ready", "connection-chat-refused"]
+"GET /v1/changes" = ["changes-list"]
+"GET /v1/changes/{change_id}" = ["change-one", "change-unknown"]
+"POST /v1/changes/{change_id}/flag" = ["change-flag"]
+"POST /v1/changes/{change_id}/undo" = ["change-undo", "change-undo-newer"]
+"POST /v1/changes/{change_id}/edit" = ["change-edit", "change-edit-stale"]
 "GET /v1/permissions" = ["permissions-list"]
 "PUT /v1/permissions" = ["permissions-change", "permissions-floor-refused"]
 "GET /v1/connections" = ["connections-list"]
@@ -68,17 +82,7 @@ why = "Part of the first Windows release, and not recorded yet. Each is added to
 routes = [
     "POST /v1/chat/attach",
     "GET /v1/settings",
-    "GET /v1/web/sites",
-    "DELETE /v1/web/sites/{host}",
-    "POST /v1/web/sites/requests/{request_id}",
     "POST /v1/web/stage-site",
-    "GET /v1/changes",
-    "GET /v1/changes/{change_id}",
-    "POST /v1/changes/{change_id}/edit",
-    "POST /v1/changes/{change_id}/flag",
-    "POST /v1/changes/{change_id}/undo",
-    "PUT /v1/connections/{connection_id}/chat",
-    "GET /v1/messages",
 ]
 
 [outside]

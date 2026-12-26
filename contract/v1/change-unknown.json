@@ -1,0 +1,19 @@
+{
+  "name": "change-unknown",
+  "about": "No change has that id.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/changes/nope",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "content_type": "application/json",
+    "body": {
+      "error": "There is no change with that id."
+    }
+  }
+}

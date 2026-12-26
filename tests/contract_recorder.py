@@ -38,8 +38,10 @@ SWITCH = "AURA_CONTRACT_RECORD"
 # written in their place and the type a value must still have. Nothing else in an example may vary.
 # The words are few and each has one type, so a client's tests can put a value of that type back:
 # <id> and <time> and <text> are strings, <number> a whole number, <flag> true or false, <names> a
-# list of strings.
+# list of strings. <seconds> is a time as a number with a fraction (a remote message's `at`): only an
+# exchange that has such a field names it.
 ID, TIME, TEXT, NUMBER, FLAG, NAMES = ("<id>", str), ("<time>", str), ("<text>", str), ("<number>", int), ("<flag>", bool), ("<names>", list)
+SECONDS = ("<seconds>", float)
 PLACEHOLDERS: dict[str, tuple[str, type]] = {
     "turn_id": ID,  # a turn's own id, new for each turn
     "approval_id": ID,  # a card's own id, new for each card
