@@ -10,6 +10,8 @@
 #            (the design's section 5), so these wait for that to be proved on the PC and may never be
 #            part of the contract as they are (Aura's ruling, 2026-12-25).
 #   later    part of the first release, and not recorded yet. Each comes in as an addition to v1.
+#            The conversation, the saved chats, health and the chat capacity came in that way
+#            (phase W2, 2026-12-25).
 #   outside  not in the first Windows release (the user's decision, 2026-12-24): voice, computer use,
 #            Create and the HOL Terminal, the Workshop, the Onion, Moments, local models and the rest.
 #            Nothing outside the Mac app may rely on one.
@@ -23,6 +25,15 @@
 "POST /v1/approvals" = ["approval-allowed", "approval-denied", "approval-no-id", "approval-not-started", "approval-stale", "approval-wrong-count", "plan-step-card"]
 "GET /v1/approvals/pending" = ["approval-none-waiting", "approval-waiting"]
 "POST /v1/stop" = ["stop-nothing-running", "stop-running"]
+"GET /v1/health" = ["health"]
+"POST /v1/chat/capacity" = ["chat-capacity"]
+"GET /v1/conversation" = ["conversation"]
+"POST /v1/conversation/new" = ["conversation-new"]
+"GET /v1/chats" = ["chats-list"]
+"GET /v1/chats/{chat_id}/messages" = ["chat-messages", "chat-messages-unknown"]
+"POST /v1/chats/open" = ["chat-open", "chat-open-unknown"]
+"POST /v1/chats/archive" = ["chat-archive"]
+"POST /v1/chats/delete" = ["chat-delete", "chat-delete-unknown"]
 "GET /v1/permissions" = ["permissions-list"]
 "PUT /v1/permissions" = ["permissions-change", "permissions-floor-refused"]
 "GET /v1/connections" = ["connections-list"]
@@ -55,16 +66,7 @@ fields = ["POST /v1/mcp: token"]
 [later]
 why = "Part of the first Windows release, and not recorded yet. Each is added to v1 with its examples; none is changed by that."
 routes = [
-    "GET /v1/health",
-    "GET /v1/conversation",
-    "POST /v1/conversation/new",
-    "POST /v1/chat/capacity",
     "POST /v1/chat/attach",
-    "GET /v1/chats",
-    "GET /v1/chats/{chat_id}/messages",
-    "POST /v1/chats/open",
-    "POST /v1/chats/archive",
-    "POST /v1/chats/delete",
     "GET /v1/settings",
     "GET /v1/web/sites",
     "DELETE /v1/web/sites/{host}",

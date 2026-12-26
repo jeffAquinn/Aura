@@ -1,0 +1,31 @@
+{
+  "name": "chat-messages",
+  "about": "A saved chat's messages, read without opening it. Nothing changes.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/chats/<id>/messages",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "<id>",
+      "messages": [
+        {
+          "role": "user",
+          "text": "Plan my week.",
+          "time": "<time>"
+        },
+        {
+          "role": "aura",
+          "text": "Monday: the gym.",
+          "time": "<time>"
+        }
+      ]
+    }
+  }
+}

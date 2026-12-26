@@ -1,0 +1,25 @@
+{
+  "name": "chat-delete",
+  "about": "A saved chat is deleted. Deleting the open one starts a new conversation. The answer is the conversation as it now is.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chats/delete",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "id": "<id>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "conversation": "<id>",
+      "messages": [],
+      "pending": null,
+      "recovery_note": null
+    }
+  }
+}

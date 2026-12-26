@@ -32,6 +32,133 @@ public sealed record StopAnswer
     public required bool Stopped { get; init; }
 }
 
+/// <summary>GET /v1/health: what the app asks while it waits and watches.</summary>
+public sealed record Health
+{
+    public required string Status { get; init; }
+    public required string Model { get; init; }
+    /// <summary>Null where the server can't say: a cloud model, or a local server that isn't up.</summary>
+    public required bool? ModelLoaded { get; init; }
+    public required string SearchMode { get; init; }
+    /// <summary>The Vault's folder on the server's machine.</summary>
+    public required string Vault { get; init; }
+    public required bool Busy { get; init; }
+    public required bool AwaitingApproval { get; init; }
+    public RuntimeHealth? RuntimeHealth { get; init; }
+    public GovernanceHealth? GovernanceHealth { get; init; }
+}
+
+public sealed record RuntimeHealth
+{
+    public required string State { get; init; }
+    public required string Provider { get; init; }
+    public required string Model { get; init; }
+    public required string Detail { get; init; }
+}
+
+public sealed record GovernanceHealth
+{
+    public required string State { get; init; }
+    public required AgentHealth Agent { get; init; }
+    public required IReadOnlyList<string> OptionalConnectionAttention { get; init; }
+}
+
+public sealed record AgentHealth
+{
+    public required string State { get; init; }
+    public required IReadOnlyDictionary<string, int> Agents { get; init; }
+    public required string Detail { get; init; }
+}
+
+/// <summary>POST /v1/chat/capacity: how much the person can write in the next message.</summary>
+public sealed record ChatCapacity
+{
+    public required string Provider { get; init; }
+    public required string Model { get; init; }
+    /// <summary>Null where Aura keeps no window for the model (a cloud model).</summary>
+    public required int? ContextTokens { get; init; }
+    public required int OverheadTokens { get; init; }
+    public required int HistoryTokens { get; init; }
+    public required int ReplyReserveTokens { get; init; }
+    public required int AvailableInputTokens { get; init; }
+    /// <summary>Null where Aura keeps no limit for the model. The transport's limit always holds.</summary>
+    public required int? MaxCharacters { get; init; }
+    public required int TransportMaxCharacters { get; init; }
+    public required bool Estimated { get; init; }
+}
+
+/// <summary>GET /v1/conversation, and the answer to opening or deleting a saved chat: the
+/// conversation as the server keeps it.</summary>
+public sealed record Conversation
+{
+    public required IReadOnlyList<Message> Messages { get; init; }
+    /// <summary>What waits, kept as it came: null, or the card as in GET /v1/approvals/pending.</summary>
+    public required JsonElement? Pending { get; init; }
+
+    /// <summary>The card that waits, where one does and it can be read. The messages are read either
+    /// way: for a moment the server can name a card before it has given it its id (code review,
+    /// 2026-12-26), and a conversation the person can't see is the worse failure.</summary>
+    public Card? WaitingCard()
+    {
+        if (Pending is not { ValueKind: JsonValueKind.Object } kept)
+        {
+            return null;
+        }
+        try
+        {
+            // A card with a blank id is no card either: no answer can be built for it.
+            return Wire.Read<Card>(kept.GetRawText()) is { } card && !string.IsNullOrWhiteSpace(card.ApprovalId) ? card : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Something waits and this answer doesn't say what: ask GET /v1/approvals/pending.</summary>
+    public bool AskWhatWaits => Pending is { ValueKind: not JsonValueKind.Null } && WaitingCard() is null;
+    /// <summary>What a restart cut short, in words for the person.</summary>
+    public string? RecoveryNote { get; init; }
+}
+
+/// <summary>One message as the person saw it: "user" or "aura".</summary>
+public sealed record Message
+{
+    public required string Role { get; init; }
+    public required string Text { get; init; }
+    /// <summary>Where the person wrote it, when not in this app ("slack").</summary>
+    public string? Origin { get; init; }
+    /// <summary>When it was said. None for a message from before times were kept.</summary>
+    public string? Time { get; init; }
+}
+
+/// <summary>GET /v1/chats, and the answer to archiving one: the saved chats, newest first, and
+/// which one is open.</summary>
+public sealed record SavedChats
+{
+    public required string Current { get; init; }
+    public required IReadOnlyList<SavedChat> Chats { get; init; }
+}
+
+public sealed record SavedChat
+{
+    public required string Id { get; init; }
+    public required string Title { get; init; }
+    public required string Updated { get; init; }
+    /// <summary>The chat's file, by its path from the top of the Vault. Empty for a chat on hold.</summary>
+    public required string File { get; init; }
+    public bool Archived { get; init; }
+    /// <summary>The chat is on hold: it is listed, and its title and file are withheld.</summary>
+    public bool Held { get; init; }
+}
+
+/// <summary>GET /v1/chats/{id}/messages: a saved chat's messages, read without opening it.</summary>
+public sealed record ChatMessages
+{
+    public required string Id { get; init; }
+    public required IReadOnlyList<Message> Messages { get; init; }
+}
+
 /// <summary>GET and PUT /v1/permissions. A change answers with what changed, then the list.</summary>
 public sealed record Permissions
 {

@@ -1,0 +1,28 @@
+{
+  "name": "chats-list",
+  "about": "The saved chats, newest first, and which one is open. `file` is the chat's file by its path from the top of the Vault.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/chats",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "current": "<id>",
+      "chats": [
+        {
+          "id": "<id>",
+          "title": "Plan my week.",
+          "updated": "<time>",
+          "file": "<text>",
+          "archived": false
+        }
+      ]
+    }
+  }
+}

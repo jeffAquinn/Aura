@@ -1,0 +1,22 @@
+{
+  "name": "chat-delete-unknown",
+  "about": "No saved chat has that id: nothing is deleted.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chats/delete",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "id": "nope"
+    }
+  },
+  "response": {
+    "status": 404,
+    "content_type": "application/json",
+    "body": {
+      "error": "There's no saved chat with that id."
+    }
+  }
+}

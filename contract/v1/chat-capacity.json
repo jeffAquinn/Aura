@@ -1,0 +1,29 @@
+{
+  "name": "chat-capacity",
+  "about": "How much the person can write in the next message, for the model in use. `max_characters` is null where Aura keeps no limit for the model; `transport_max_characters` always holds.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/capacity",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "provider": "ollama",
+      "model": "example-model",
+      "context_tokens": 16384,
+      "overhead_tokens": 4000,
+      "history_tokens": 0,
+      "reply_reserve_tokens": 6192,
+      "available_input_tokens": 5680,
+      "max_characters": 11360,
+      "transport_max_characters": 64000,
+      "estimated": true
+    }
+  }
+}

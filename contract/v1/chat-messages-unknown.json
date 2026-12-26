@@ -1,0 +1,19 @@
+{
+  "name": "chat-messages-unknown",
+  "about": "No saved chat has that id.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/chats/nope/messages",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "content_type": "application/json",
+    "body": {
+      "error": "There's no saved chat with that id."
+    }
+  }
+}

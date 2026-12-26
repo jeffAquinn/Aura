@@ -1,0 +1,18 @@
+{
+  "name": "conversation-new",
+  "about": "A new conversation. The one being left is saved first. The answer is the status alone, with no body.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/conversation/new",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 204,
+    "content_type": "",
+    "body": null
+  }
+}

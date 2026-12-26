@@ -63,6 +63,42 @@ public sealed class CardTests
     }
 
     [TestMethod]
+    public void TheRequestsForTheConversationAndTheSavedChatsAreTheOnesRecorded()
+    {
+        foreach (var name in new[] { "health", "conversation", "chats-list" })
+        {
+            Same(Contract.Named(name).Request, App.Get(Contract.Named(name).Path), name);
+        }
+        Same(Contract.Named("chat-capacity").Request, App.ChatCapacity(), "chat-capacity");
+        Same(Contract.Named("conversation-new").Request, App.NewConversation(), "conversation-new");
+        // Where a request names a saved chat, the example writes <id>: the library's request is the same with an id there.
+        static JsonElement With(string name) => JsonDocument.Parse(Contract.Named(name).Request.GetRawText().Replace("<id>", "c0ffee")).RootElement;
+        Assert.IsTrue(Contract.Named("chat-open").Request.GetRawText().Contains("\"<id>\"") && !With("chat-open").GetRawText().Contains("<id>"));
+        Same(With("chat-open"), App.OpenChat("c0ffee"), "chat-open");
+        Same(Contract.Named("chat-open-unknown").Request, App.OpenChat("nope"), "chat-open-unknown");
+        Same(With("chat-archive"), App.ArchiveChat("c0ffee", true), "chat-archive");
+        // Restoring is the same request with `archived` false: the server reads the word, not its absence.
+        Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse("{\"id\": \"c0ffee\", \"archived\": false}"), JsonNode.Parse(App.ArchiveChat("c0ffee", false).Body!)));
+        Same(With("chat-delete"), App.DeleteChat("c0ffee"), "chat-delete");
+        Same(Contract.Named("chat-delete-unknown").Request, App.DeleteChat("nope"), "chat-delete-unknown");
+        Same(Contract.Named("chat-messages-unknown").Request, App.ChatMessages("nope"), "chat-messages-unknown");
+        Assert.AreEqual("/v1/chats/<id>/messages", Contract.Named("chat-messages").Path);
+        Same(With("chat-messages"), App.ChatMessages("c0ffee"), "chat-messages");
+        // Only an id the server itself would take is written into a request. The list of chats passes on
+        // whatever a file says its id is, and `..` as a part of a path names another route: a client
+        // that sent /v1/chats/../messages would be asking /v1/messages (code review, 2026-12-26).
+        foreach (var bad in new[] { "", "  ", ".", "..", "../../stop", "a/b?c", "a b", "a%2Fb", "caf\u00e9", new string('a', 65) })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => App.OpenChat(bad), bad);
+            Assert.ThrowsExactly<ArgumentException>(() => App.DeleteChat(bad), bad);
+            Assert.ThrowsExactly<ArgumentException>(() => App.ArchiveChat(bad, true), bad);
+            Assert.ThrowsExactly<ArgumentException>(() => App.ChatMessages(bad), bad);
+        }
+        Assert.AreEqual($"/v1/chats/{new string('a', 64)}/messages", App.ChatMessages(new string('a', 64)).Path);
+        Assert.AreEqual("/v1/chats/A-z_09/messages", App.ChatMessages("A-z_09").Path);
+    }
+
+    [TestMethod]
     public void AnAnswerIsBuiltOnlyUnderThePressedCardsId()
     {
         var card = Raised();
@@ -124,8 +160,10 @@ public sealed class CardTests
         Assert.IsTrue(new[] { 0, 100, 199, 300, 304 }.All(status => CardRules.After(status) == AfterAnswer.AskWhatWaits));
         Assert.AreEqual(AfterAnswer.AskWhatWaits, Enum.GetValues<AfterAnswer>().Single(value => (int)value == 0));  // a value nobody set asks, too
         // The route it asks is in the contract's core, and the conversation's route is not.
+        // The route it asks is the one that says what waits and nothing else. The conversation's route
+        // holds the same card beside every message: it is never what the library asks after an answer.
         Assert.IsTrue(Contract.CoreRoutes.ContainsKey($"GET {CardRules.WaitingRoute}") && App.WhatWaits().Path == CardRules.WaitingRoute);
-        Assert.IsFalse(Contract.CoreRoutes.Keys.Any(route => route.Contains("/v1/conversation")));
+        Assert.IsTrue(CardRules.WaitingRoute == "/v1/approvals/pending" && Contract.Named("approval-waiting").Path == CardRules.WaitingRoute);
     }
 
     /// <summary>What the rules say once these lines have been read and the connection has closed.</summary>

@@ -10,12 +10,14 @@ public sealed class FolderTests
     public static readonly string[] Named =
     [
         "approval-allowed", "approval-card", "approval-denied", "approval-no-id", "approval-none-waiting", "approval-not-started",
-        "approval-stale", "approval-waiting", "approval-wrong-count", "chat-failed", "chat-stopped", "chat-turn",
+        "approval-stale", "approval-waiting", "approval-wrong-count",
+        "chat-archive", "chat-capacity", "chat-delete", "chat-delete-unknown", "chat-failed", "chat-messages", "chat-messages-unknown",
+        "chat-open", "chat-open-unknown", "chat-stopped", "chat-turn", "chats-list",
         "connection-check-refused", "connection-connect-refused", "connection-disconnect", "connection-one", "connection-unknown",
-        "connections-list",
+        "connections-list", "conversation", "conversation-new",
         "custom-server-add", "custom-server-add-refused", "custom-server-approved", "custom-server-removed", "custom-server-unknown",
         "custom-servers-none", "custom-servers-one", "custom-servers-review",
-        "error-busy", "error-invalid-body", "error-no-token", "error-not-json", "error-wrong-host",
+        "error-busy", "error-invalid-body", "error-no-token", "error-not-json", "error-wrong-host", "health",
         "models-change", "models-change-refused", "models-list", "models-sync-refused",
         "permissions-change", "permissions-floor-refused", "permissions-list", "plan-card", "plan-step-card",
         "status", "stop-nothing-running", "stop-running",
@@ -34,7 +36,7 @@ public sealed class FolderTests
     {
         var listed = Contract.CoreRoutes.Values.SelectMany(names => names).Order(StringComparer.Ordinal).ToArray();
         CollectionAssert.AreEqual(Named.Order(StringComparer.Ordinal).ToArray(), listed, "core.toml and the folder name the same examples");
-        Assert.IsTrue(Contract.CoreRoutes.Count >= 19 && Contract.CoreRoutes.Values.All(names => names.Length > 0));
+        Assert.IsTrue(Contract.CoreRoutes.Count >= 28 && Contract.CoreRoutes.Values.All(names => names.Length > 0));
         foreach (var (route, names) in Contract.CoreRoutes)
         {
             foreach (var example in names.Select(Contract.Named))

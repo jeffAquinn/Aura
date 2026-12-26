@@ -1,0 +1,51 @@
+{
+  "name": "health",
+  "about": "What the app asks while it waits and watches: that the server is up, the model and whether it is loaded, whether a turn runs or a card waits, and what needs attention. `vault` is the Vault's folder on the server's machine.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/health",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "status": "ok",
+      "model": "example-model",
+      "model_loaded": true,
+      "search_mode": "DuckDuckGo (fallback mode: no Tavily key)",
+      "vault": "<tmp>/vault",
+      "busy": false,
+      "awaiting_approval": false,
+      "runtime_health": {
+        "state": "loaded",
+        "provider": "ollama",
+        "model": "example-model",
+        "detail": "Model loaded."
+      },
+      "governance_health": {
+        "state": "healthy",
+        "agent": {
+          "state": "healthy",
+          "agents": {
+            "active": 0,
+            "suspended": 0,
+            "expired": 0,
+            "due": 0,
+            "unaudited": 0
+          },
+          "detail": "No agent lifecycle action is due."
+        },
+        "optional_connection_attention": []
+      },
+      "active_turn": null,
+      "last_failure": null,
+      "interrupted_at_start": 0,
+      "recoverable": 0,
+      "recovery_note": null
+    }
+  }
+}

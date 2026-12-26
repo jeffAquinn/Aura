@@ -86,11 +86,24 @@ struct ContractTests {
         "approval-none-waiting": { try decoder.decode(Waiting.self, from: $0) },
         "stop-nothing-running": { try decoder.decode(Stopped.self, from: $0) },
         "stop-running": { try decoder.decode(Stopped.self, from: $0) },
+        "health": { try decoder.decode(Health.self, from: $0) },
+        "chat-capacity": { try decoder.decode(ChatInputCapacity.self, from: $0) },
+        "conversation": { try decoder.decode(ConversationInfo.self, from: $0) },
+        "chat-open": { try decoder.decode(ConversationInfo.self, from: $0) },
+        "chat-delete": { try decoder.decode(ConversationInfo.self, from: $0) },
+        "chats-list": { try decoder.decode(SavedChats.self, from: $0) },
+        "chat-archive": { try decoder.decode(SavedChats.self, from: $0) },
+        "chat-messages": { try decoder.decode(ChatMessages.self, from: $0) },
     ]
+    /// What `AuraClient.chatMessages` reads of the answer.
+    struct ChatMessages: Decodable { let messages: [ConversationInfo.Message] }
     struct Waiting: Decodable { let pending: PendingApproval? }
     /// What `AuraClient.stopTurn` reads of the answer.
     struct Stopped: Decodable { let stopped: Bool }
-    static let unread = ["custom-server-removed": "the app reads nothing from this answer: a 2xx is all it needs"]
+    static let unread = [
+        "custom-server-removed": "the app reads nothing from this answer: a 2xx is all it needs",
+        "conversation-new": "the answer has no body: the status is all there is",
+    ]
 
     /// The fields of an answer that the app's type has no property for, by name, at every level
     /// (`reviews[].created` is `created` in each item of `reviews`). The Windows app is as free to
@@ -104,6 +117,11 @@ struct ContractTests {
         "custom-servers-one": ["servers[].approvedAt"],
         "stop-nothing-running": ["turn"],
         "stop-running": ["turn"],
+        "health": ["activeTurn", "lastFailure", "interruptedAtStart", "recoverable", "recoveryNote"],
+        "conversation": ["conversation"],
+        "chat-open": ["conversation"],
+        "chat-delete": ["conversation"],
+        "chat-messages": ["id"],
     ]
     /// A field the app reads into a property of another name (its coding key says so): not ignored.
     static let renamed = ["families[].rows[].default": "usual"]

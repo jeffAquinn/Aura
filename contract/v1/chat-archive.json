@@ -1,0 +1,32 @@
+{
+  "name": "chat-archive",
+  "about": "A saved chat is archived, or restored with `archived` false. Its messages don't change. The answer is the list as it now is.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chats/archive",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "id": "<id>",
+      "archived": true
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "current": "<id>",
+      "chats": [
+        {
+          "id": "<id>",
+          "title": "Plan my week.",
+          "updated": "<time>",
+          "file": "<text>",
+          "archived": true
+        }
+      ]
+    }
+  }
+}

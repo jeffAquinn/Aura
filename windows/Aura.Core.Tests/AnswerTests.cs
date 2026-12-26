@@ -17,6 +17,14 @@ public sealed class AnswerTests
         ["approval-none-waiting"] = Wire.Read<Waiting>,
         ["stop-nothing-running"] = Wire.Read<StopAnswer>,
         ["stop-running"] = Wire.Read<StopAnswer>,
+        ["health"] = Wire.Read<Health>,
+        ["chat-capacity"] = Wire.Read<ChatCapacity>,
+        ["conversation"] = Wire.Read<Conversation>,
+        ["chat-open"] = Wire.Read<Conversation>,
+        ["chat-delete"] = Wire.Read<Conversation>,
+        ["chats-list"] = Wire.Read<SavedChats>,
+        ["chat-archive"] = Wire.Read<SavedChats>,
+        ["chat-messages"] = Wire.Read<ChatMessages>,
         ["permissions-list"] = Wire.Read<Permissions>,
         ["permissions-change"] = Wire.Read<Permissions>,
         ["connections-list"] = Wire.Read<List<Connection>>,
@@ -34,6 +42,7 @@ public sealed class AnswerTests
     private static readonly Dictionary<string, string> NotRead = new()
     {
         ["custom-server-removed"] = "the app reads nothing from this answer: a 2xx is all it needs",
+        ["conversation-new"] = "the answer has no body: the status is all there is",
     };
 
     /// <summary>The fields of an answer that the library's type has no property for, by path. The Mac
@@ -47,6 +56,10 @@ public sealed class AnswerTests
         ["custom-servers-one"] = ["servers[].approved_at"],
         ["stop-nothing-running"] = ["turn"],
         ["stop-running"] = ["turn"],
+        ["health"] = ["active_turn", "interrupted_at_start", "last_failure", "recoverable", "recovery_note"],
+        ["conversation"] = ["conversation"],
+        ["chat-open"] = ["conversation"],
+        ["chat-delete"] = ["conversation"],
     };
 
     [TestMethod]
@@ -103,6 +116,41 @@ public sealed class AnswerTests
         Assert.IsNull(Wire.Read<ServerReview>(review.ToJsonString()).Phase);
         review.Remove("phase");
         Assert.IsNull(Wire.Read<ServerReview>(review.ToJsonString()).Phase);
+        // The card that waits, in the conversation as the server keeps it: the same card GET /v1/approvals/pending gives.
+        var talk = JsonNode.Parse(Contract.Filled(Contract.Named("conversation").Body))!.AsObject();
+        var none = Wire.Read<Conversation>(talk.ToJsonString());
+        Assert.IsTrue(none is { Pending: null, AskWhatWaits: false, RecoveryNote: null, Messages: [{ Role: "user" }, { Role: "aura", Origin: null }] } && none.WaitingCard() is null);
+        var waits = JsonNode.Parse(Contract.Filled(Contract.Named("approval-waiting").Body))!["pending"]!;
+        talk["pending"] = waits.DeepClone();
+        talk["recovery_note"] = "Aura was working on your last message when it restarted.";
+        var card = Wire.Read<Conversation>(talk.ToJsonString());
+        Assert.IsTrue(card is { AskWhatWaits: false, RecoveryNote.Length: > 0 } && card.WaitingCard() is { ApprovalId.Length: > 0, Origin: "mac", Actions: [{ Tool: "create_folder" }] });
+        using (var kept = JsonDocument.Parse(waits.ToJsonString()))
+        {
+            Assert.AreEqual(0, Contract.Unread(kept.RootElement, card.WaitingCard()).Count);  // every field of the card is read
+        }
+        // For a moment the server can name a card before it has given it its id. The messages are read
+        // all the same, no card is shown, and the answer says to ask what waits (code review, 2026-12-26).
+        foreach (var odd in new JsonNode?[] { null, "", 7 })
+        {
+            talk["pending"]!["approval_id"] = odd?.DeepClone();
+            var early = Wire.Read<Conversation>(talk.ToJsonString());
+            Assert.IsTrue(early is { AskWhatWaits: true, Messages.Count: 2 } && early.WaitingCard() is null, $"approval_id: {odd?.ToJsonString() ?? "null"}");
+        }
+        talk["pending"] = "soon";
+        Assert.IsTrue(Wire.Read<Conversation>(talk.ToJsonString()) is { AskWhatWaits: true, Messages.Count: 2 });
+        // A chat on hold is listed with its title and file withheld, and says so.
+        var chats = JsonNode.Parse(Contract.Filled(Contract.Named("chats-list").Body))!.AsObject();
+        Assert.IsTrue(Wire.Read<SavedChats>(chats.ToJsonString()) is { Current.Length: > 0, Chats: [{ Held: false, Archived: false, File.Length: > 0 }] });
+        var held = chats["chats"]![0]!.AsObject();
+        (held["held"], held["file"]) = (true, "");
+        Assert.IsTrue(Wire.Read<SavedChats>(chats.ToJsonString()).Chats is [{ Held: true, File: "" }]);
+        Assert.IsTrue(Wire.Read<SavedChats>(Contract.Filled(Contract.Named("chat-archive").Body)).Chats is [{ Archived: true }]);
+        // A cloud model: Aura keeps no window and no limit of its own.
+        var room = JsonNode.Parse(Contract.Filled(Contract.Named("chat-capacity").Body))!.AsObject();
+        Assert.IsTrue(Wire.Read<ChatCapacity>(room.ToJsonString()) is { ContextTokens: > 0, MaxCharacters: > 0, TransportMaxCharacters: > 0 });
+        (room["context_tokens"], room["max_characters"]) = (null, null);
+        Assert.IsTrue(Wire.Read<ChatCapacity>(room.ToJsonString()) is { ContextTokens: null, MaxCharacters: null });
         // Discord's setup, which the recorded list doesn't hold (it has Google and Slack): its two addresses are read.
         var discord = JsonNode.Parse(Contract.Filled(Contract.Named("connection-one").Body))!.AsObject();
         discord["setup"] = new JsonObject { ["invite_url"] = "https://discord.example/invite", ["portal_url"] = "https://discord.example/bot" };
@@ -120,7 +168,8 @@ public sealed class AnswerTests
         {
             foreach (var word in Strings(example.Request).Concat(Strings(example.Response)).Where(text => text.Contains('<') && text.Contains('>') && text.Length <= 16))
             {
-                Assert.IsTrue(known.Contains(word), $"{example.Name} writes '{word}', a word these tests don't know");
+                // A path into the recording's temporary folders is written from <tmp> on (health's `vault`).
+                Assert.IsTrue(known.Contains(word) || word.StartsWith("<tmp>/", StringComparison.Ordinal), $"{example.Name} writes '{word}', a word these tests don't know");
             }
         }
         Assert.IsTrue(Contract.Words.Keys.All(known.Contains));

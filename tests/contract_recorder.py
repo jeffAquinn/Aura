@@ -22,6 +22,7 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -139,12 +140,16 @@ class Recorder:
 
     def exchange(self, name: str, about: str, method: str, path: str, body: Any = None, *, headers: dict[str, str] | None = None,
                  token: bool = True, client: dict[str, Any] | None = None, varies: Mapping[str, tuple[str, type]] | None = None,
-                 shown: Any = None) -> httpx.Response:
+                 shown: Any = None, written: str | None = None) -> httpx.Response:
         """Send one request and hold the exchange to `contract/v1/<name>.json`. `headers` are sent
         beside the token and the content type and written as sent. `client` is what a client must do
         with the answer, in the contract's own words (a card's default), and is compared to the letter too.
         `varies`: this exchange's own fields that differ each run (see PLACEHOLDERS). `shown`: for a
-        long list, the part of the answer's body the example shows; the example's `about` says which."""
+        long list, the part of the answer's body the example shows; the example's `about` says which.
+        `written`: the path as the example writes it, where the one asked holds an id of this run
+        ("/v1/chats/<id>/messages"). It must be the path asked, with `<id>` for that one part."""
+        if written is not None and not re.fullmatch(re.escape(written).replace(re.escape(ID[0]), "[^/]+"), path):
+            raise ContractError(f"'{name}' is written as {written} and asks {path}")
         sent = {**({"Authorization": f"Bearer {self.token}"} if token else {}),
                 **({"Content-Type": "application/json"} if body is not None else {}), **(headers or {})}
         response = self.client.request(method, path, headers=sent, **({"json": body} if body is not None else {}))
@@ -152,9 +157,11 @@ class Recorder:
         answer: dict[str, Any] = {"status": response.status_code, "content_type": kind}
         if kind.startswith("text/event-stream"):
             answer["events"] = events(response)
+        elif not response.content:  # a 204: the status is the whole answer
+            answer["body"] = None
         else:
             answer["body"] = shown(response.json()) if shown is not None and response.status_code < 300 else response.json()
-        request = {"method": method, "path": path,
+        request = {"method": method, "path": written or path,
                    "headers": {key: TOKEN_WORD if key == "Authorization" else value for key, value in sent.items()}, "body": body}
         # A field of the request is named apart ("request.body.task"): the same name in the answer may be fixed.
         asked = {key.removeprefix("request."): kind for key, kind in (varies or {}).items() if key.startswith("request.")}

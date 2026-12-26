@@ -1,0 +1,36 @@
+{
+  "name": "chat-open",
+  "about": "A saved chat becomes the conversation again. The one being left is saved first. The answer is the conversation, with every message of the saved chat.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chats/open",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "id": "<id>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "conversation": "<id>",
+      "messages": [
+        {
+          "role": "user",
+          "text": "Plan my week.",
+          "time": "<time>"
+        },
+        {
+          "role": "aura",
+          "text": "Monday: the gym.",
+          "time": "<time>"
+        }
+      ],
+      "pending": null,
+      "recovery_note": null
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "name": "conversation",
+  "about": "The conversation as the server keeps it, which survives a restart: its messages as the person saw them, the card that waits (`pending`, as in `approval-waiting`), and a note where a restart cut a turn short.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/conversation",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "conversation": "<id>",
+      "messages": [
+        {
+          "role": "user",
+          "text": "Plan my week.",
+          "time": "<time>"
+        },
+        {
+          "role": "aura",
+          "text": "Monday: the gym.",
+          "time": "<time>"
+        }
+      ],
+      "pending": null,
+      "recovery_note": null
+    }
+  }
+}

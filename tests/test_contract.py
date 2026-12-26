@@ -31,7 +31,9 @@ KEY = "tvly-" + "k" * 28  # a stored key, so that a test can see none is ever wr
 SOURCE = Path(__file__).read_text()
 # Every example in contract/v1/, by name. The folder holds exactly these, and each is held by one
 # exchange below.
-EXAMPLES = {"status", "chat-turn", "chat-failed", "chat-stopped", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
+EXAMPLES = {"health", "chat-capacity", "conversation", "conversation-new", "chats-list", "chat-messages", "chat-messages-unknown",
+            "chat-open", "chat-open-unknown", "chat-archive", "chat-delete", "chat-delete-unknown",
+            "status", "chat-turn", "chat-failed", "chat-stopped", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
             "approval-no-id", "approval-not-started", "approval-waiting", "approval-none-waiting", "stop-nothing-running",
             "error-no-token", "error-wrong-host", "error-not-json", "error-invalid-body", "error-busy",
             "permissions-list", "permissions-change", "permissions-floor-refused",
@@ -255,6 +257,54 @@ def test_a_plan_and_a_step_of_it_each_wait_at_a_card(settings, tmp_path):
                     "the card and answers it by its id.", "POST", "/v1/approvals", answer(card, "allow"),
                     varies={"step.plan": contract.ID})
     assert not (settings.vault_dir / "Knowledge" / "tides-note.md").exists()
+
+
+# ── the conversation and the saved chats, and what the server says of itself (W2, T3) ───────
+
+
+def test_the_conversation_and_the_saved_chats(settings, tmp_path):
+    server = serve(settings, tmp_path, AIMessage("Monday: the gym."))
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    talk = {"body.conversation": contract.ID, "messages.time": contract.TIME}
+    saved = {"body.current": contract.ID, "chats.id": contract.ID, "chats.updated": contract.TIME, "chats.file": contract.TEXT}
+    server.exchange("health", "What the app asks while it waits and watches: that the server is up, the model and whether it is "
+                    "loaded, whether a turn runs or a card waits, and what needs attention. `vault` is the Vault's folder on "
+                    "the server's machine.", "GET", "/v1/health")
+    server.exchange("chat-capacity", "How much the person can write in the next message, for the model in use. `max_characters` "
+                    "is null where Aura keeps no limit for the model; `transport_max_characters` always holds.",
+                    "POST", "/v1/chat/capacity", {})
+    assert server.client.post("/v1/chat", json={"text": "Plan my week."}, headers=auth).status_code == 200
+    server.exchange("conversation", "The conversation as the server keeps it, which survives a restart: its messages as the "
+                    "person saw them, the card that waits (`pending`, as in `approval-waiting`), and a note where a restart "
+                    "cut a turn short.", "GET", "/v1/conversation", varies=talk)
+    listed = server.exchange("chats-list", "The saved chats, newest first, and which one is open. `file` is the chat's file by "
+                             "its path from the top of the Vault.", "GET", "/v1/chats", varies=saved)
+    chat = listed.json()["current"]
+    assert listed.json()["chats"][0]["id"] == chat and (settings.vault_dir / listed.json()["chats"][0]["file"]).is_file()
+    server.exchange("chat-messages", "A saved chat's messages, read without opening it. Nothing changes.",
+                    "GET", f"/v1/chats/{chat}/messages", written="/v1/chats/<id>/messages",
+                    varies={"body.id": contract.ID, "messages.time": contract.TIME})
+    server.exchange("chat-messages-unknown", "No saved chat has that id.", "GET", "/v1/chats/nope/messages")
+    server.exchange("conversation-new", "A new conversation. The one being left is saved first. The answer is the status "
+                    "alone, with no body.", "POST", "/v1/conversation/new", {})
+    assert server.client.get("/v1/conversation", headers=auth).json()["messages"] == []
+    server.exchange("chat-open", "A saved chat becomes the conversation again. The one being left is saved first. The answer is "
+                    "the conversation, with every message of the saved chat.", "POST", "/v1/chats/open", {"id": chat},
+                    varies={**talk, "request.body.id": contract.ID})
+    server.exchange("chat-open-unknown", "No saved chat has that id: nothing is opened, and the conversation stays as it is.",
+                    "POST", "/v1/chats/open", {"id": "nope"})
+    server.exchange("chat-archive", "A saved chat is archived, or restored with `archived` false. Its messages don't change. "
+                    "The answer is the list as it now is.", "POST", "/v1/chats/archive", {"id": chat, "archived": True},
+                    varies={**saved, "request.body.id": contract.ID})
+    server.exchange("chat-delete-unknown", "No saved chat has that id: nothing is deleted.", "POST", "/v1/chats/delete", {"id": "nope"})
+    assert len(list((settings.vault_dir / "Chats").glob("*.md"))) == 1
+    server.exchange("chat-delete", "A saved chat is deleted. Deleting the open one starts a new conversation. The answer is the "
+                    "conversation as it now is.", "POST", "/v1/chats/delete", {"id": chat},
+                    varies={**talk, "request.body.id": contract.ID})
+    assert list((settings.vault_dir / "Chats").glob("*.md")) == []
+    assert kept("conversation-new")["response"] == {"status": 204, "content_type": "", "body": None}
+    assert kept("chat-messages")["request"]["path"] == "/v1/chats/<id>/messages"
+    assert kept("chat-open-unknown")["request"]["body"] == {"id": "nope"}  # written as sent: being unknown is the point
 
 
 # ── Settings: Permissions, the connections, custom servers, the cloud model (T2) ────────────
@@ -548,6 +598,18 @@ def test_a_card_whose_default_became_allow_fails():
     ("plan-card", "a step's id", lambda e: e["response"]["events"][2]["data"]["actions"][0]["plan"]["steps"][0].update(id="s9")),
     ("plan-card", "the plan left out", lambda e: e["response"]["events"][2]["data"]["actions"][0].pop("plan")),
     ("plan-card", "the default", lambda e: e["client"].update(default="allow")),
+    ("health", "whether a turn runs", lambda e: e["response"]["body"].update(busy=True)),
+    ("health", "a field left out", lambda e: e["response"]["body"].pop("awaiting_approval")),
+    ("chat-capacity", "a number's type", lambda e: e["response"]["body"].update(transport_max_characters="64000")),
+    ("conversation", "who said a message", lambda e: e["response"]["body"]["messages"][1].update(role="user")),
+    ("conversation", "the card that waits", lambda e: e["response"]["body"].update(pending={})),
+    ("conversation-new", "the status", lambda e: e["response"].update(status=200)),
+    ("conversation-new", "an answer with a body", lambda e: e["response"].update(body={})),
+    ("chats-list", "whether a chat is archived", lambda e: e["response"]["body"]["chats"][0].update(archived=True)),
+    ("chat-archive", "what was asked", lambda e: e["request"]["body"].update(archived=False)),
+    ("chat-messages", "the path", lambda e: e["request"].update(path="/v1/chats/<id>")),
+    ("chat-open-unknown", "the status", lambda e: e["response"].update(status=200)),
+    ("chat-delete", "the conversation it leaves", lambda e: e["response"]["body"]["messages"].append({"role": "user", "text": "x"})),
     ("plan-step-card", "the step the card serves", lambda e: e["response"]["events"][3]["data"]["actions"][0]["step"].update(step="s1")),
     ("error-no-token", "the status", lambda e: e["response"].update(status=403)),
     ("error-no-token", "the error's words", lambda e: e["response"]["body"].update(error="No.")),
@@ -586,6 +648,28 @@ def test_a_field_can_be_kept_as_written_in_one_exchange(tmp_path):
     assert contract.stable(sent, tmp_path, varies={"body.approval_id": contract.AS_WRITTEN}) == sent
     answer = {"body": {"pending": {"approval_id": "a-right"}}}  # and only there: the same name elsewhere still varies
     assert contract.stable(answer, tmp_path, varies={"body.approval_id": contract.AS_WRITTEN}) == {"body": {"pending": {"approval_id": "<id>"}}}
+
+
+def test_a_path_that_holds_an_id_is_written_with_the_word_for_it_and_an_empty_answer_as_none(settings, tmp_path, monkeypatch):
+    monkeypatch.setattr(contract, "CONTRACT", tmp_path / "contract")
+    monkeypatch.setenv(contract.SWITCH, "1")
+    server = serve(settings, tmp_path)
+
+    def written(name: str) -> dict:
+        return json.loads((tmp_path / "contract" / f"{name}.json").read_text())
+
+    server.exchange("one", "x", "GET", "/v1/connections/google", written="/v1/connections/<id>")
+    assert written("one")["request"]["path"] == "/v1/connections/<id>" and written("one")["response"]["body"]["id"] == "google"
+    # Only the path that was asked, with the word in place of one part: never another route's.
+    for wrong in ("/v1/connections/<id>/check", "/v1/status", "/v1/connections", "/v1/connections/<id>x/y", "<id>"):
+        with pytest.raises(ContractError, match="is written as"):
+            server.exchange("two", "x", "GET", "/v1/connections/google", written=wrong)
+    assert not (tmp_path / "contract" / "two.json").exists()
+    # An answer with no body is written as none, with its status: there is nothing else to hold.
+    server.exchange("new", "x", "POST", "/v1/conversation/new", {})
+    assert written("new")["response"] == {"status": 204, "content_type": "", "body": None}
+    monkeypatch.delenv(contract.SWITCH)
+    serve(settings, tmp_path).exchange("new", "x", "POST", "/v1/conversation/new", {})  # and held to it
 
 
 def test_a_field_named_with_what_holds_it_varies_only_there(tmp_path):
