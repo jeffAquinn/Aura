@@ -1,0 +1,13 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/aura/Aura
+configfile: pyproject.toml
+plugins: anyio-4.16.0, langsmith-0.16.0
+collected 3 items
+
+tests/test_containment_demo.py ...                                       [100%]
+[cleanup] removed /tmp/aura-pytest-containers-demo
+
+
+============================== 3 passed in 3.24s ===============================
+exit=0

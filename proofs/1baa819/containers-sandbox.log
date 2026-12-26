@@ -1,0 +1,14 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/aura/Aura
+configfile: pyproject.toml
+plugins: anyio-4.16.0, langsmith-0.16.0
+collected 37 items / 27 deselected / 10 selected
+
+tests/test_sandbox.py ..........                                         [100%]
+[cleanup] removed /tmp/aura-pytest-containers
+
+
+-- generated xml file: /home/aura/Aura/proofs/1baa819/containers-sandbox.xml ---
+====================== 10 passed, 27 deselected in 26.27s ======================
+exit=0

@@ -1,0 +1,36 @@
+--- before, 2026-12-26 15:45:00 -0700
+made /home/<user>/aura-scratch/outside-edit/Vault/Edit me from Windows.md
+file 775400:1798325100881328324
+began 1798325100881328324
+Now edit it from Windows and save: in Explorer, \\wsl$\<the distro>\home\<user>\aura-scratch\outside-edit\Vault\Edit me from Windows.md
+--- after, 2026-12-26 15:45:01 -0700
+the same file, edited in place
+file 775400:1798325100881328324
+the record says it began 1798325100881328324
+it began 1798325100881328324
+a hold's line would start at 1798325100881328324
+PASS: the line is no later than where the note began
+--- before, 2026-12-26 15:45:06 -0700
+made /home/<user>/aura-scratch/outside-edit/Vault/Edit me from Windows.md
+file 761073:1798325106836876194
+began 1798325106836876194
+Now edit it from Windows and save: in Explorer, \\wsl$\<the distro>\home\<user>\aura-scratch\outside-edit\Vault\Edit me from Windows.md
+--- after, 2026-12-26 15:45:07 -0700
+another file in its place: the editor saved by replacing
+file 771637:1798325106868877835
+the record says it began None
+it began 1798325106836876194
+a hold's line would start at 0
+PASS: the line is no later than where the note began
+--- before, 2026-12-26 16:26:20 -0700
+made /home/<user>/aura-scratch/outside-edit/Vault/Edit me from Windows.md
+file 759072:1798327580945233133
+began 1798327580945233133
+Now edit it from Windows and save: in Explorer, \\wsl$\<the distro>\home\<user>\aura-scratch\outside-edit\Vault\Edit me from Windows.md
+--- after, 2026-12-26 16:49:59 -0700
+the same file, edited in place
+file 759072:1798327580945233133
+the record says it began 1798327580945233133
+it began 1798327580945233133
+a hold's line would start at 1798327580945233133
+PASS: the line is no later than where the note began
