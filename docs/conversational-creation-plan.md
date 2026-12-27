@@ -182,13 +182,13 @@ scripts/verify-windows-real-server.sh
 
 Use the [game night rehearsal and blank worksheet](creation-pilot.md) for an internal walkthrough first. The [proposed lifecycle](../tests/test_creation_lifecycle.py) models expiry, interruption, replacement, decline and one-time use with synthetic inputs. Real terminal and synchronous chat answers now carry the displayed card ID through the [local answer path](creation-approval-routes.md). That change does not add the proposed expiry policy to live cards.
 
-Recruit five people with little setup experience and two experienced creators for an initial usability round. Use fictional data and simulated charges. Compare the same tasks with today's interface, alternating which version participants try first. Report counts and observations separately by experience and platform. Treat this as a way to find problems, with larger testing needed before broad rollout.
+Recruit five people with little setup experience and two experienced creators for an initial usability round. Use fictional data and simulated charges. Compare the same tasks with today's interface, alternating which version participants try first. Report counts and observations for the whole pilot group only; do not break results down by experience, platform or any other subgroup. Treat this as a way to find problems, with larger testing needed before broad rollout.
 
 - **Independence** — At least four of five beginners reach a working preview and reopen it without coaching or searching Settings. Track time to first useful result, wrong turns and requests for help.
 - **Understanding** — Each participant who proceeds can name the recipient, data, possible cost and effect of declining in their own words. Record misunderstandings before and after clarification. A deliberate refusal is a successful decision.
 - **Control** — Every tested decline, stale answer, unsupported client and hold prevents the affected action. Any unauthorized execution, secret exposure or duplicate charge stops rollout of that path.
 - **Quality** — Every accepted requirement has a passing check and a creator-visible demonstration. List unresolved failures explicitly. Confirm the creator can request a change and recover the previous version.
-- **Learning** — Both experienced participants can suppress a familiar lesson and deepen another subject without changing permissions. Ask beginners to explain one concept they chose to explore. Track unwanted repetition.
+- **Learning** — A participant can suppress a familiar lesson and deepen another subject without changing permissions. Ask each participant to explain one concept they chose to explore. Track unwanted repetition. Count all seven participants as one total.
 - **Recovery** — Interrupt each external step and restart. Account for every attempted effect. Preserve the brief, disclose unknown outcomes and request fresh decisions when necessary.
 
 Enable new setup, creation and spoken controls independently. If a path fails, disable it, preserve the project and receipts, and return to existing controls with the same enforcement. Never downgrade an unresolved sensitive request to a simpler approval.

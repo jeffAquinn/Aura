@@ -20,7 +20,7 @@ Neither verbal answer is recorded. The facilitator witnesses both decisions. If 
 
 Minimum group size is 6. If fewer agree or a withdrawal drops the group below six, cancel counting and shred all sheets immediately. Shuffle sheets when counting starts. Each measure has two categories. Count Pass versus Fail, Clear versus Unsure, and separately Help checked versus unchecked on attempted tasks only. Omit skipped tasks. Suppress the entire measure if either category has fewer than 3 responses, including zero. Suppress 3/2 and unanimous results. A 3/3 split qualifies.
 
-Never break results down by experience or subgroup. Only the facilitator and project owner may see the paper tally, stored in the owner’s locked project cabinet. Keep no individual rows, session times, demographic groups, names, contact details, quotes, images, recordings, signatures or copies. Do not enter marks in Aura, a Vault, cloud storage or a model.
+Never break results down by experience, platform or any other subgroup; report only groups of six or more, and suppress any measure with a category under three. Only the facilitator and project owner may see the paper tally, stored in the owner’s locked project cabinet. Keep no individual rows, session times, demographic groups, names, contact details, quotes, images, recordings, signatures or copies. Do not enter marks in Aura, a Vault, cloud storage or a model.
 
 ## Withdrawal and deletion
 
