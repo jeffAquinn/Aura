@@ -4,6 +4,8 @@
 
 **Result: the sandbox's ten tests against real containers pass under rootless Docker, in a distro of its own, with none skipped.** gVisor was not tried. Nothing counts until the user has looked at it.
 
+The repository is public, so in these logs the PC's host name, the WSL user's name and the disk's UUID are replaced by placeholders (2026-12-26, after a review). Nothing else in them was changed.
+
 ## What was set up
 
 - A second WSL2 distro, `aura-containers` (Ubuntu 24.04.5, systemd on), made for this with `wsl --install -d Ubuntu-24.04 --name aura-containers --no-launch`. A user `aura` (uid 1000), with no sudo rights.

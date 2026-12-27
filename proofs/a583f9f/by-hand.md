@@ -13,6 +13,8 @@ Each step of `docs/windows-pc-setup.md` section 5 is below with what was done an
 | 5. An edit from Windows | Done with Notepad and two PowerShell writers. Other editors: not done |
 | 6. The hardened containers | Done under rootless Docker, at the next commit: `proofs/1baa819/by-hand.md` |
 
+The repository is public, so in these logs the PC's host name, the WSL user's name and the disk's UUID are replaced by placeholders (2026-12-26, after a review). Nothing else in them was changed.
+
 ## 1. The device number across a restart: it changed
 
 | When | `stat -c %d ~` | The disk |
