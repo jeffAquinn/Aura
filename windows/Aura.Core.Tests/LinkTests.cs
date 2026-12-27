@@ -314,7 +314,12 @@ public sealed class LinkTests
         {
             Assert.AreEqual(LinkFault.Unreadable, Refusal(() => link.Send(Asks.Get("/v1/status"))).Fault);
         }
-        Assert.IsTrue(ServerLink.AnswerLimit == TimeSpan.FromSeconds(60) && ServerLink.Silence == TimeSpan.FromSeconds(120) && ServerLink.LongestAnswer == StreamLines.Longest);
+        Assert.IsTrue(ServerLink.AnswerLimit == TimeSpan.FromSeconds(60) && ServerLink.Silence == TimeSpan.FromSeconds(120));
+        // Every limit on size comes from the contract's one number: the longest line, and four times it for an answer or a body.
+        var limit = File.ReadLines(Path.Combine(Contract.Folder, "core.toml")).Single(line => line.StartsWith("longest_line_bytes", StringComparison.Ordinal));
+        var longest = int.Parse(limit.Split('=')[1].Trim(), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.AreEqual(longest, new[] { StreamLines.Longest }.Single());
+        Assert.IsTrue(new[] { ServerLink.LongestAnswer, ServerLink.LongestRequest }.All(size => size == 4 * longest));
     }
 
     /// <summary>The network as the app uses it, against a real listener on this machine: what goes

@@ -156,9 +156,27 @@ class Plan:
         return self.steps[step_id]
 
     def ready(self) -> list[Step]:
-        """The steps that can start now: pending, with everything they wait for done."""
-        return [s for s in self.steps.values()
-                if s.status == PENDING and all(self.steps[a].status == DONE for a in s.after)]
+        """The steps that can start now: pending, with everything they wait for done, and not behind
+        a review step that is up (`held_back`)."""
+        return [s for s in self.steps.values() if self._clear(s) and self.held_back(s) is None]
+
+    def _clear(self, step: Step) -> bool:
+        """Pending, with everything the step waits for done."""
+        return step.status == PENDING and all(self.steps[a].status == DONE for a in step.after)
+
+    def held_back(self, step: Step) -> Step | None:
+        """The review step that keeps `step` from starting, if one does (Aura's ruling, 2026-12-26).
+        A review that is up holds back every step after it in the plan's own order, whatever they
+        name in `after`: Stop on its card ends the whole plan, so a step that started meanwhile did
+        work the person might have stopped. Up: ready to be raised, waiting on its card, or running
+        again after its card was dropped with a stopped turn. Only a start is held back, a retry's
+        too: a step that was running or waiting before the review came up goes on as it was."""
+        for s in self.steps.values():
+            if s.id == step.id:
+                return None
+            if s.tool == REVIEW and (s.status in (RUNNING, WAITING) or self._clear(s)):
+                return s
+        return None
 
     @property
     def claimed(self) -> set[str]:
@@ -278,7 +296,10 @@ class Plan:
         step = self.step(step_id)
         if step not in self.ready():
             waiting = [a for a in step.after if self.steps[a].status != DONE]
-            why = f"it waits for {', '.join(waiting)}" if waiting and step.status == PENDING else f"it is {step.status}"
+            review = self.held_back(step) if step.status == PENDING and not waiting else None
+            why = (f"it waits for {', '.join(waiting)}" if waiting and step.status == PENDING
+                   else f"it comes after the review step {review.id}, which the user hasn't passed yet" if review is not None
+                   else f"it is {step.status}")
             raise PlanError([f"step {step_id} can't start: {why}"])
         step.status = RUNNING
         step.attempts += 1
@@ -345,6 +366,20 @@ class Plan:
             self.escalate(self.verdict(step)[1])
             return step
         return self.finish(step_id, "failed", summary)
+
+    def fail_held(self, step_id: str, note: str) -> Step:
+        """A security hold voided the card the step waited at. The step fails with the hold's note
+        and, like a denied one, is never retried or re-planned around: the path stops and asks
+        (Aura's ruling, 2026-12-26). Left waiting, it waited for a card that was gone. Running again,
+        it would be taken up at the next turn with nobody asking, after a security event. A failed
+        step too, whose retry raised the card (the card leaves it failed, as for `deny`): left as
+        it was, its retry would be offered again with nobody asking."""
+        step = self._expect(step_id, RUNNING, WAITING, FAILED)
+        step.outcome, step.summary = "failed", _clip(note, MAX_TEXT * 2)
+        step.status = FAILED
+        step.failures = (*step.failures, _reason(step.summary))
+        self.escalate(f"a security hold stopped step {step.id}")
+        return step
 
     def escalate(self, why: str) -> list[str]:
         """The path stops itself and hands the decision to the user: every unfinished step is skipped."""

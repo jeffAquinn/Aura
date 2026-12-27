@@ -10,6 +10,10 @@
   "deny", answered by the owner) and can also be answered on the Mac; a card raised at the Mac is
   never answered from Slack. Aura's answers go back where the owner wrote, as the Aura bot, once
   the turn ends.
+- When: an answer counts only if the owner wrote it after the card was shown in Slack (Aura's
+  ruling, 2026-12-26). Messages wait in a queue while a turn runs, so an "ok" written during the
+  turn would otherwise allow a card nobody had seen yet. Slack's own `ts` of the two messages
+  decides it; when the order isn't known, the message is not an answer.
 
 Gemma's R1 floors gain one channel for approvals (the owner's own Slack account, for Slack's own
 cards only); R2 and R5 apply unchanged. Aura's answers are stored by Slack, like anything else said
@@ -25,6 +29,7 @@ import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +47,14 @@ QUEUE_LIMIT = 5  # messages waiting for their turn (Aura's ruling, 2026-11-26); 
 BUSY = "I'm busy, try again in a moment."
 MAC_CARD = "A request from the Mac is waiting there. Answer it on the Mac."
 STOPPED = "\n\n(Stopped from the Mac before I finished.)"
+WAITING = "I'm still waiting for your answer on the request above. Reply **allow** or **deny**."
+EARLY = ("You sent that before I showed you the request above, so I haven't taken it as your answer. "
+         "I'm still waiting for your answer on it. Reply **allow** or **deny**.")  # fmt: skip
+ELSEWHERE = "A request is waiting for your answer where I asked it. Write to me there and I'll show it again, or answer it on the Mac."
+TOO_LONG = ("I'm still waiting for your answer on a request of {count} actions. It is too long to show whole in Slack, "
+            "so it can't be allowed here. Reply **deny** to deny it, or answer it on the Mac, which shows all of it.")  # fmt: skip
+MAC_ONLY = "That request is too long to show whole in Slack, so it can only be allowed on the Mac. Reply **deny** to deny it here."
+AGAIN = "I'm still waiting for your answer on a request. Here it is again. Nothing sent before it counts as an answer."
 
 
 @dataclass(frozen=True)
@@ -110,6 +123,13 @@ def answer_word(text: str) -> str | None:
     return None
 
 
+def slack_time(ts: Any) -> Decimal | None:
+    """Slack's `ts` of a message ("1766700000.000200": the second, then a count that orders the
+    messages within it) as a number that compares exactly, or None for anything else."""
+    text = ts if isinstance(ts, str) else ""
+    return Decimal(text) if re.fullmatch(r"[0-9]{1,12}(\.[0-9]{1,9})?", text) else None
+
+
 class RemoteChat:
     """Runs the owner's Slack messages through the Mac panel's Aura, one at a time, between the
     Mac's own turns."""
@@ -130,6 +150,12 @@ class RemoteChat:
         self._path = settings_path
         self._queue: queue.Queue[Ask] = queue.Queue(maxsize=QUEUE_LIMIT)
         self._worker: threading.Thread | None = None
+        # The waiting card Slack is known to have shown, and Slack's `ts` of the message that showed
+        # it. Kept only here: after a restart it is unknown, and the card is shown again before
+        # anything can answer it.
+        self._shown: tuple[str, Decimal] | None = None
+        # A waiting card too long for one Slack message: it was shown as a count, and can only be denied here.
+        self._deny_only: str | None = None
 
     # ── the switch (Settings → Connections → Slack) ───────────────────────────────────────
 
@@ -185,13 +211,28 @@ class RemoteChat:
         self._publish(turn, "turn", {"kind": "slack", "text": self._mask(ask.text), "place": ask.place})
         try:
             if aura.awaiting_approval:
-                origin, _ = aura.pending_origin()
+                origin, asked_at = aura.pending_origin()
                 if origin != "slack":  # §4.4: a card raised at the Mac is answered only there
                     self._answer(ask, turn, MAC_CARD)
                     return
-                word = answer_word(ask.text)
-                if word is None:
-                    self._answer(ask, turn, "I'm still waiting for your answer on the request above. Reply **allow** or **deny**.")
+                shown = self._shown_at(aura.approval_id)
+                if shown is None:  # not known to have reached Slack: show it, and decide nothing
+                    # Only where it was asked: a card's tool and arguments are not posted into another
+                    # channel because the owner happened to write there (the security review, 2026-12-26).
+                    if asked_at and asked_at.get("channel") and asked_at.get("channel") != ask.channel:
+                        self._answer(ask, turn, ELSEWHERE)
+                    else:
+                        self._show_again(ask, turn, aura)
+                    return
+                word, sent = answer_word(ask.text), slack_time(ask.ts)
+                if word is None or sent is None:
+                    self._answer(ask, turn, WAITING)
+                    return
+                if sent <= shown:  # written before the card was shown: it can't be an answer to it
+                    self._answer(ask, turn, EARLY)
+                    return
+                if word == "allow" and self._deny_only == aura.approval_id:
+                    self._answer(ask, turn, MAC_ONLY)
                     return
                 actions = aura.pending()["actions"]
                 if word == "allow" and any(self._unshowable(a["tool"], a["args"]) for a in actions):
@@ -250,7 +291,8 @@ class RemoteChat:
         if stopped:
             view.stopped()
             aura.drop_stopped_card(turn.id)  # a turn that ends stopped leaves no card waiting
-        self._say(ask, self._compose("".join(view.reply) + (STOPPED if stopped else ""), self._waiting(aura, view.card)))
+        card = self._waiting(aura, view.card)
+        self._showed(card, self._say(ask, self._compose("".join(view.reply) + (STOPPED if stopped else ""), card)))
         return "stopped" if stopped else "done"
 
     @staticmethod
@@ -261,6 +303,38 @@ class RemoteChat:
         The one card a stopped turn keeps is a Developer's finished change (her amended rule of the
         same day): it still waits, so it is still shown, and its answer has its request behind it."""
         return card if card is not None and aura.awaiting_approval else None
+
+    def _showed(self, card: Any, ts: Any) -> None:
+        """Keep when Slack showed a waiting card: the `ts` Slack gave the message that carried it.
+        A card whose message didn't go out whole, or came back with no `ts`, counts as not shown."""
+        at = slack_time(ts)
+        card_id = getattr(card, "approval_id", "") if card is not None else ""
+        if card_id:
+            self._shown = (card_id, at) if at is not None else None
+
+    def _shown_at(self, approval_id: str | None) -> Decimal | None:
+        """When Slack showed the card that waits now, or None when that isn't known (the server
+        restarted since, its message never went out, or another card waits than the one shown)."""
+        if not approval_id or self._shown is None or self._shown[0] != approval_id:
+            return None
+        return self._shown[1]
+
+    def _show_again(self, ask: Ask, turn: Any, aura: Any) -> None:
+        """A Slack card waits and Slack isn't known to have shown it: show it where the owner just
+        wrote, and take nothing as an answer, this message included. The next one can answer it."""
+        from types import SimpleNamespace
+
+        actions = [SimpleNamespace(tool=a["tool"], args=a["args"], description=a["description"], step=a.get("step"))
+                   for a in aura.pending()["actions"]]  # fmt: skip
+        card = SimpleNamespace(actions=actions, approval_id=aura.approval_id)
+        text = self._compose(AGAIN, card)
+        if len(self._mask(text)) > MAX_REPLY:
+            # The card can't be shown whole here however often it is tried, and a card that wasn't shown
+            # whole is never allowed from Slack. It can still be denied, so that a request too long to
+            # read doesn't hold up every later message (code review, 2026-12-26).
+            self._deny_only = aura.approval_id
+            text = TOO_LONG.format(count=len(actions))
+        self._showed(card, self._answer(ask, turn, text))
 
     @staticmethod
     def _compose(said: str, card: Any) -> str:
@@ -286,7 +360,7 @@ class RemoteChat:
                   "failed": "\n\nSorry, something went wrong on the Mac. Try again in a moment."}.get(state or "", "")
         card = self._waiting(self._aura, card)
         body = self._compose(said + ending, card) if (said + ending).strip() or card is not None else "Done."
-        self._say(ask, "(Answered on the Mac.)\n\n" + body)
+        self._showed(card, self._say(ask, "(Answered on the Mac.)\n\n" + body))
 
     def _unshowable(self, tool: str, args: dict[str, Any]) -> bool:
         """A search Slack can't show exactly: ``` in it, or text the masker would hide on the card
@@ -302,22 +376,29 @@ class RemoteChat:
     def _mask(self, text: str) -> str:
         return self._masker.mask(text) if self._masker is not None else text
 
-    def _answer(self, ask: Ask, turn: Any, text: str) -> None:
-        """A reply that isn't a model turn (a refusal, a reminder): to Slack and the mirror feed."""
-        self._say(ask, text)
+    def _answer(self, ask: Ask, turn: Any, text: str) -> Any:
+        """A reply that isn't a model turn (a refusal, a reminder): to Slack and the mirror feed.
+        Returns what _say does."""
+        ts = self._say(ask, text)
         self._publish(turn, "text", {"text": self._mask(text)})
+        return ts
 
-    def _say(self, ask: Ask, text: str) -> None:
+    def _say(self, ask: Ask, text: str) -> Any:
+        """Post one message. Returns Slack's `ts` of it when all of it went out, and None when the
+        post failed or the text was cut short (a card at its end was then not shown)."""
         if self._masker is not None:
             text = self._masker.mask(text)
-        if len(text) > MAX_REPLY:
+        whole = len(text) <= MAX_REPLY
+        if not whole:
             text = text[:MAX_REPLY] + "\n… (cut: it was too long for one Slack message)"
         try:
             # T4j: the reply is the conversation's content leaving for Slack: on record before it goes.
             aura = getattr(self, "_aura", None)
             with lineage.sending(getattr(getattr(aura, "toolbox", None), "lineage", None),
                                  aura._holder() if aura is not None else None, "connector:slack"):
-                self._post(ask.channel, text, ask.thread_ts)  # the Mac panel has it from the mirror feed
+                ts = self._post(ask.channel, text, ask.thread_ts)  # the Mac panel has it from the mirror feed
         except Exception as e:  # noqa: BLE001
             log.info("couldn't answer in Slack: %s", e)
             self.inbox.add("Slack", ask.place, "Aura", f"(Couldn't answer in Slack: {e})", "reply")
+            return None
+        return ts if whole else None

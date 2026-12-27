@@ -206,3 +206,14 @@ routes = [
 why = "A hold is placed and released, and an owner enrolled, by the owner at the machine: never by a route."
 # Stems, looked for anywhere in a path but a parameter's own name: "releas" finds release, released and releaseHold.
 stems = ["hold", "releas", "enrol", "owner"]
+
+# One number, and every limit on size comes from it (Aura's review, 2026-12-26). It is the longest
+# line of a stream, in bytes, that a client reads: an event is one line. The server raises no card
+# whose `approval` line would be longer (its calls are told the request was too large to show, and
+# nothing is carried out), so a card that waits can always be read. A client takes an answer or sends
+# a body of up to four times this: a change read back holds a file's earlier content and what it
+# holds now.
+[limits]
+why = "Every limit on size is derived from one number, so the server's cap on a card and each client's longest line can't drift apart."
+longest_line_bytes = 16777216
+

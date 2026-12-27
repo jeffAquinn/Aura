@@ -4,6 +4,7 @@ the same rules (approvals asked for and answered in Slack), in the Mac panel's o
 
 from __future__ import annotations
 
+import itertools
 import json
 import threading
 from collections.abc import Callable
@@ -87,15 +88,32 @@ def test_elsewhere_only_an_at_mention_is_for_aura_and_it_answers_in_a_thread(lis
     assert len(socket.chat.asks) == 1 and inbox.recent(1)[0].kind == "dm"
 
 
+def slack_times(posted: list[tuple]) -> tuple[Callable[..., str], Callable[[], str]]:
+    """Slack's clock for a test: (the bot's post into `posted`, the `ts` of the owner's next message).
+    Every message gets the next `ts` when it is written, the owner's and the bot's alike, and a post
+    returns its own, as chat.postMessage does."""
+    count = itertools.count(1)
+
+    def ts() -> str:
+        return f"1766700000.{next(count):06d}"
+
+    def post(*message) -> str:
+        posted.append(message)
+        return ts()
+
+    return post, ts
+
+
 def remote_chat(aura: Aura, env, tmp_path, model=None, **more) -> tuple[RemoteChat, list[tuple], Callable[[str], Ask]]:
     """The Slack chat on `aura` (the primary): (remote, what it posted, a DM from the owner)."""
     posted: list[tuple] = []
     if model is not None:
         aura.llm = model
         aura.reload_tools()
-    remote = RemoteChat(aura=aura, turn=more.pop("turn", threading.Lock()), post=lambda *a: posted.append(a),
+    post, ts = slack_times(posted)
+    remote = RemoteChat(aura=aura, turn=more.pop("turn", threading.Lock()), post=post,
                         inbox=aura.toolbox.live.inbox, settings_path=tmp_path / "slack_chat.json", **more)  # fmt: skip
-    return remote, posted, lambda text: Ask(channel="D1", ts="1.1", thread_ts=None, text=text, place="a direct message")
+    return remote, posted, lambda text: Ask(channel="D1", ts=ts(), thread_ts=None, text=text, place="a direct message")
 
 
 def test_aura_answers_in_slack_with_the_same_rules(env, tmp_path):  # noqa: F811

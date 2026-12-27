@@ -7,12 +7,15 @@ server's keep-alive comments reach a client and keep its stream alive. So one jo
 this and runs the link's tests against it (windows-client-tickets.md, T5).
 
 It is the real server (`aura.server.create_app`) over the real HTTP stack (uvicorn), with the model
-the Python tests use in place of a model: no key, no cloud, no download. Nothing real is reached
-(`isolate`): the store of keys is one in memory, on the Mac too, where the server would otherwise
-open the Keychain, and no request leaves the program. Everything it writes is under the folder it is
-given, which the caller makes and removes.
+the Python tests use in place of a model: no key, no cloud, no download. The store of keys is one
+in memory (`isolate`), and the library's own ways of asking another server are refused, as in
+scripts/check-containment.py; that is not a wall around the program, which is why it runs in a
+container with no network. It does not start on a Mac at all: there the server's own store is the
+Keychain (Aura's review of packet 11). Everything it writes is under the folder it is given, which
+the caller makes and removes.
 
-    uv run --locked python tests/scripted_server.py <an empty folder>
+    python tests/scripted_server.py <an empty folder>      (scripts/verify-windows-real-server.sh runs it,
+                                                             in the Linux suite's image)
 
 The token is read from AURA_SCRIPTED_TOKEN. One line is printed when it answers: `ready <port>`.
 It serves until it is stopped (a signal).
@@ -117,6 +120,9 @@ def isolate() -> None:
 
 
 def main() -> None:
+    if sys.platform == "darwin":
+        sys.exit("scripted_server: not on a Mac, where Aura's store of keys is the Keychain. scripts/verify-windows-real-server.sh "
+                 "runs it in a Linux container.")
     if len(sys.argv) != 2:
         sys.exit("usage: scripted_server.py <an empty folder>")
     folder, token = Path(sys.argv[1]).resolve(), os.environ.get("AURA_SCRIPTED_TOKEN", "")

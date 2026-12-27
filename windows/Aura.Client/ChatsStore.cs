@@ -83,11 +83,20 @@ public sealed class ChatsStore(ServerLink link, Requests asks, ConversationStore
         {
             return await Replace(() => asks.DeleteChat(id));
         }
+        var open = Current;
         if (await Ask(() => asks.DeleteChat(id)) is null)
         {
             return false;
         }
-        await Load();
+        // The chat that is open may have changed since the list was read (it was opened on the Mac, or
+        // the deleted chat was the open one after all, and the server began a new conversation): the
+        // list says so, and the conversation is then read again (Aura's review, 2026-12-26).
+        if (!await Load() || Current != open)
+        {
+            Forget();
+            await conversation.Reload();
+            await Load();
+        }
         return true;
     }
 

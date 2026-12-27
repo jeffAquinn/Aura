@@ -566,6 +566,20 @@ def forbidden(path: str, stems: list[str]) -> bool:
     return any(stem in re.sub(r"\{[^}]*\}", "", path).lower() for stem in stems)
 
 
+def test_every_limit_on_size_comes_from_the_contracts_one_number():
+    """The longest line a client reads, and so the largest card the server raises (Aura's review,
+    2026-12-26). The server's cap is this number; each client's tests hold its own constant to the
+    same line of core.toml, so none of the three can drift from the others."""
+    from aura import brain
+
+    assert CORE["limits"]["longest_line_bytes"] == 16 * 1024 * 1024 == brain.CARD_LINE_MAX_BYTES
+    assert set(CORE["limits"]) == {"why", "longest_line_bytes"}  # one number: a second one is a second thing to keep level
+    windows = (contract.CONTRACT.parents[1] / "windows" / "Aura.Core" / "Events.cs").read_text()
+    assert "public const int Longest = 16 * 1024 * 1024;" in windows
+    mac = (contract.CONTRACT.parents[1] / "app" / "Sources" / "AuraKit" / "Protocol.swift").read_text()
+    assert "public static let longest = 16 * 1024 * 1024" in mac
+
+
 def misplaced(served: set[str], lists: dict[str, list[str]]) -> list[str]:
     """What is wrong between the routes the server has and the four lists: a route in two lists (or
     twice in one), one the server has that no list names, one a list names that the server doesn't have."""
@@ -590,7 +604,7 @@ def test_every_route_the_server_has_is_in_exactly_one_list(settings, tmp_path):
     assert misplaced(served - {gone}, lists) == [f"listed, and the server has no such route: {gone}"]
     assert misplaced(served | {new}, lists) == [f"in no list: {new}"]
     assert misplaced(served, {**lists, "later": [*lists["later"], gone]}) == [f"listed twice: {gone}"]
-    assert set(CORE) == {*LISTS, "never"} and all(len(CORE[name]["why"]) > 60 for name in (*LISTS[1:], "never"))
+    assert set(CORE) == {*LISTS, "never", "limits"} and all(len(CORE[name]["why"]) > 60 for name in (*LISTS[1:], "never", "limits"))
     # Aura's rulings of 2026-12-26: settings is all that still waits to be recorded, and attaching files and
     # staging a site are outside the first release, so no second client may rely on either.
     assert lists["later"] == ["GET /v1/settings"]

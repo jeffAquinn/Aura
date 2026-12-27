@@ -1870,7 +1870,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             try:  # under the turn lock, as every other change to the conversation between turns
                 if conversation == aura.thread_id and aura._pending is not None:
                     with lineage.own_view():
-                        aura._settle(STOPPED_BY_HOLD)
+                        aura.close_held_card(STOPPED_BY_HOLD)
             finally:
                 turn.release()
 

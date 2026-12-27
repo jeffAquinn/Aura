@@ -292,13 +292,14 @@ def test_the_feed_needs_the_token(settings):
 def mac_and_slack(settings, *script):
     """The server, with its Slack chat posting into a list: (aura, client, remote, posted, dm)."""
     from test_server import server as served
+    from test_slack_chat import slack_times
 
     from aura.connections.remote import Ask
 
     client, aura, _ = served(settings, *script)
     remote, posted = client.app.state.remote, []
-    remote._post = lambda *a: posted.append(a)
-    return aura, client, remote, posted, lambda text: Ask(channel="C7", ts="5.1", thread_ts="5.0", text=text,
+    remote._post, ts = slack_times(posted)  # a post returns its `ts`, and each message has a later one
+    return aura, client, remote, posted, lambda text: Ask(channel="C7", ts=ts(), thread_ts="5.0", text=text,
                                                           place="#aura-chat")  # fmt: skip
 
 

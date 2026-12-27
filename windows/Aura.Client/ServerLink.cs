@@ -65,15 +65,18 @@ public sealed class ServerLink : IDisposable
     /// The app asks what waits after such a stream, so ending it early is safe.</summary>
     public static readonly TimeSpan Silence = TimeSpan.FromSeconds(120);
 
-    /// <summary>The longest answer taken, in bytes: the longest line of a stream, which is one event.</summary>
-    public const int LongestAnswer = StreamLines.Longest;
+    /// <summary>The longest answer taken, in bytes: four times the contract's one number, the longest
+    /// line of a stream (`[limits]` in contract/v1/core.toml). An event is one line; an answer can be
+    /// longer, because a change read back holds a file's earlier content and what it holds now, and
+    /// the app can itself save a file of 5,000,000 characters (Aura's review, 2026-12-26).</summary>
+    public const int LongestAnswer = 4 * StreamLines.Longest;
 
     /// <summary>The longest body sent, in bytes. The longest thing the app sends is the person's own
     /// version of a file (<see cref="Requests.EditChange"/>): the server takes 5,000,000 characters
     /// there, and JSON as .NET writes it may take twelve bytes for one (a character outside the
-    /// basic plane is written as two escapes). So 64 MiB: room for that, and a limit all the same
-    /// (code review, 2026-12-26).</summary>
-    public const int LongestRequest = 64 * 1024 * 1024;
+    /// basic plane is written as two escapes). So four times the contract's one number, as for an
+    /// answer: room for that, and a limit all the same (code review, 2026-12-26).</summary>
+    public const int LongestRequest = 4 * StreamLines.Longest;
 
     private static readonly UTF8Encoding Text = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private readonly HttpMessageInvoker http;

@@ -346,6 +346,15 @@ struct ContractTests {
         #expect(reply(try await Self.readByApplesLines(sent)) == said)
     }
 
+    /// The longest line the app reads is the contract's one number (`[limits]` in core.toml), which is
+    /// also the largest card the server raises: a card that waits can always be read.
+    @Test func theLongestLineTheAppReadsIsTheContractsNumber() throws {
+        let routes = try String(contentsOf: Self.folder.appendingPathComponent("core.toml"), encoding: .utf8)
+        let line = try #require(routes.split(separator: "\n").first { $0.hasPrefix("longest_line_bytes") })
+        let number = try #require(Int(line.split(separator: "=")[1].trimmingCharacters(in: .whitespaces)))
+        #expect(number == StreamLines.longest && number == 16 * 1024 * 1024)
+    }
+
     @Test func aCardBindsItsActionsToItsIdAndDenyIsTheAnswerWhenNoneIsGiven() throws {
         let card = try Self.example("approval-card")
         let (events, parser) = try Self.parsed(card)

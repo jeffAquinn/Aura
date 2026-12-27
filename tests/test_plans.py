@@ -552,3 +552,103 @@ def test_a_copy_that_cant_keep_its_creation_time_is_not_published_and_leaves_not
     plan.objective = "Write a different note"
     plans._write_copy(plan)
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == before  # the old copy, and no .tmp
+
+
+# ── a review step holds back every later step (Aura's ruling on packet 10, 2026-12-26) ──
+
+
+def reviewed() -> Plan:
+    """s1; s2, a review after s1; s3, a later step that names nothing in `after`; s4 after s3."""
+    return make("Write a note", [
+        step("Find notes", tool="search_vault"),
+        step("Check the outline with the user", tool="review", after=[1]),
+        step("Fetch a source", tool="web_search"),
+        step("Save the note", tool="write_file", after=[3]),
+    ], TOOLS, plan_id="p-test")
+
+
+def test_a_later_step_cant_start_while_a_review_step_is_ready_waits_or_runs_again_after_a_drop():
+    # The review's Stop ends the whole plan, so a step that starts while the review is up does work the
+    # person might have stopped. "Later" is the plan's own order: s3 names nothing in `after`.
+    plan = reviewed()
+    assert [s.id for s in plan.ready()] == ["s1", "s3"]  # the review isn't up yet: s1 isn't done
+    plan.start("s1")
+    plan.finish("s1", "done", "three notes", evidence="call-1")
+    refused = "step s3 can't start: it comes after the review step s2, which the user hasn't passed yet"
+    assert [s.id for s in plan.ready()] == ["s2"]  # ready to be raised: only the review is next
+    with pytest.raises(PlanError, match=refused):
+        plan.start("s3")
+    plan.start("s2")
+    plan.wait("s2")  # its card waits
+    assert plan.ready() == []
+    with pytest.raises(PlanError, match=refused):
+        plan.start("s3")
+    plan.resume("s2")  # its card was dropped with a stopped turn: running again
+    assert plan.steps["s2"].status == "running" and plan.ready() == []
+    with pytest.raises(PlanError, match=refused):
+        plan.start("s3")
+    assert plan.steps["s3"].status == "pending" and plan.steps["s3"].attempts == 0
+    plan.wait("s2")  # raised again
+    plan.finish("s2", "done", "The user pressed Continue on the review card.")
+    assert [s.id for s in plan.ready()] == ["s3"]  # Continued: the later step starts
+    assert plan.start("s3").status == "running"
+
+
+def test_a_step_that_was_running_before_the_review_came_up_is_left_alone():
+    plan = reviewed()
+    plan.start("s1")
+    plan.start("s3")  # started while the review was not up
+    plan.finish("s1", "done", "three notes", evidence="call-1")
+    assert [s.id for s in plan.ready()] == ["s2"] and plan.steps["s3"].status == "running"
+    plan.wait("s3")  # it goes on as any running step: its own card, the answer, its result
+    plan.resume("s3")
+    plan.start("s2")
+    plan.wait("s2")
+    assert plan.finish("s3", "done", "a source", evidence="call-2").status == "done"
+    # What comes after it is a start, and waits for the review like every later step.
+    assert plan.ready() == []
+    with pytest.raises(PlanError, match="step s4 can't start: it comes after the review step s2"):
+        plan.start("s4")
+    plan.finish("s2", "done", "The user pressed Continue on the review card.")
+    assert [s.id for s in plan.ready()] == ["s4"]
+
+
+def test_a_review_holds_back_a_later_review_and_nothing_that_comes_before_it():
+    plan = make("Write a note", [
+        step("Find notes", tool="search_vault"),
+        step("Check the outline with the user", tool="review"),
+        step("Check the sources with the user", tool="review"),
+    ], TOOLS, plan_id="p-test")
+    assert [s.id for s in plan.ready()] == ["s1", "s2"]  # s1 comes before the review; the second review waits its turn
+    assert plan.start("s1").status == "running"
+    with pytest.raises(PlanError, match="step s3 can't start: it comes after the review step s2"):
+        plan.start("s3")
+    plan.start("s2")
+    plan.wait("s2")
+    plan.finish("s2", "done", "The user pressed Continue on the review card.")
+    assert [s.id for s in plan.ready()] == ["s3"]
+    # A review that failed, was skipped or is blocked holds nothing back: it isn't up.
+    blocked = reviewed()
+    blocked.start("s1")
+    blocked.finish("s1", "failed", "no notes")
+    assert blocked.steps["s2"].status == "blocked" and [s.id for s in blocked.ready()] == ["s3"]
+
+
+def test_a_hold_fails_a_step_whose_retry_was_at_its_card_and_the_plan_stops_itself():
+    # The card a retry raises leaves its step failed. A hold that voids that card ends it as a Deny on
+    # that card does: no further attempt, and the plan stops and asks, here with the hold's note.
+    note = "A security hold stopped this work; nothing was carried out."
+    plan = reviewed()
+    plan.start("s3")
+    plan.finish("s3", "failed", "the site was down")
+    assert plan.state == "running" and plan.verdict(plan.steps["s3"])[0] == "retry"
+    held = plan.fail_held("s3", note)
+    assert (held.status, held.outcome, held.summary, held.attempts) == ("failed", "failed", note, 1)
+    assert plan.state == "escalated" and plan.escalated == "a security hold stopped step s3"
+    assert [s.status for s in plan.steps.values()] == ["skipped", "skipped", "failed", "skipped"]
+    with pytest.raises(PlanError, match="stopped itself"):
+        plan.retry("s3", Ruling("s3", "tried again", "to see", "nothing"))
+    # A step that is done, or hasn't started, was at no card: it is refused.
+    other = reviewed()
+    with pytest.raises(PlanError, match="step s1 is pending, not running or waiting or failed"):
+        other.fail_held("s1", note)
