@@ -43,7 +43,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from aura import changes, disk_caches, lineage, neo_blueprints, sandbox_inputs
+from aura import app_pipe, changes, disk_caches, lineage, neo_blueprints, sandbox_inputs
 from aura.agents import AgentError
 from aura.audit import acting_as, asked_by, asked_by_actor
 from aura.brain import (
@@ -118,6 +118,7 @@ from aura.progress import Progress
 from aura.resolution import ResolutionError
 from aura.scout import ScoutError
 from aura.secrets import GONE, KEYS, LEFT, SecretError, connection_token
+from aura.secrets import app_named as app_store_named
 from aura.secrets import backend_notice as secrets_backend_notice
 from aura.ship_records import prepush_report
 from aura.skills import SkillError
@@ -4586,7 +4587,11 @@ def _log_to(path: Path) -> None:
 def main() -> None:
     token = os.environ.get("AURA_SERVER_TOKEN")
     launched_by_app = token is None
-    if launched_by_app:
+    app_side = None  # the app's pipe, where the app holds Aura's keys (the Windows design, section 5)
+    if launched_by_app and app_store_named():
+        # Before anything else, and before any child process: the pipe becomes the server's alone.
+        token, app_side = app_pipe.start_from_app()
+    elif launched_by_app:
         token = sys.stdin.readline().strip()
     if len(token) < MIN_TOKEN_CHARS:
         sys.exit(
@@ -4639,7 +4644,10 @@ def main() -> None:
     if launched_by_app:
 
         def exit_with_app() -> None:
-            sys.stdin.read()  # returns at EOF: the app quit or crashed
+            if app_side is not None:
+                app_side.closed.wait()  # the pipe's reader saw its end
+            else:
+                sys.stdin.read()  # returns at EOF: the app quit or crashed
             log.info("stdin closed; shutting down")
             server.should_exit = True
 
@@ -4648,7 +4656,11 @@ def main() -> None:
     aura.toolbox.continuous.start(idle=app.state.idle)  # quick pass now; deep pass daily, when idle
     aura.toolbox.live.start()  # Slack and Discord live messages, for whatever is set up
     log.info("listening on 127.0.0.1:%d", sock.getsockname()[1])
-    print(f"AURA_READY port={sock.getsockname()[1]}", flush=True)
+    if app_side is not None:
+        app_side.say(f"AURA_READY port={sock.getsockname()[1]}")
+        app_pipe.errors_to(settings.audit_log.parent / "server.log")  # from here a child's errors stay in the distro
+    else:
+        print(f"AURA_READY port={sock.getsockname()[1]}", flush=True)
     try:
         server.run(sockets=[sock])
     finally:

@@ -17,9 +17,13 @@ public sealed class ServerStartException(string why, string said) : Exception(wh
 /// <summary>The command that starts the server: a program and its arguments, as one line.</summary>
 public sealed record ServerCommand(string Program, string Arguments)
 {
-    /// <summary>The script that starts the server for a run on the PC today: scratch folders and
-    /// keys kept in memory (docs/windows-pc-setup.md). Real keys wait for the app's own store.</summary>
+    /// <summary>The script that starts the server for a proof on the PC: scratch folders and keys
+    /// kept in the server's memory, gone when it stops (docs/windows-pc-setup.md).</summary>
     public const string ScratchScript = "~/Aura/scripts/pc-server-scratch.sh";
+
+    /// <summary>The script the app starts the server with: scratch folders still, and the app's own
+    /// store for keys, which the server asks for on the app's pipe (the design's section 5).</summary>
+    public const string KeysScript = "~/Aura/scripts/pc-server-keys.sh";
 
     /// <summary>The server inside a WSL2 distro: `wsl.exe -d distro -- bash -lc "script"`, the
     /// command the PC's proofs were made with. With no distro named, WSL's default one. Both names
@@ -80,6 +84,8 @@ public sealed class ServerHost : IDisposable
     private readonly Process process;
     private readonly Lock gate = new();
     private readonly Queue<string> said = new();  // the last lines of the server's error stream
+    private readonly Lock pipe = new();  // one writer at a time on the way down
+    private ISecretStore? keys;
     private bool leaving;
 
     private ServerHost(Process process) => this.process = process;
@@ -109,7 +115,11 @@ public sealed class ServerHost : IDisposable
         }
     }
 
-    public static async Task<ServerHost> Start(ServerCommand command, TimeSpan? limit = null, CancellationToken cancel = default)
+    /// <summary>Start the server and wait until it says it is ready. With `keys`, the app's store
+    /// of Aura's secrets, what the server asks for on the pipe is answered from it, before the
+    /// ready line and for as long as the server runs; with none, an ask gets no answer and the
+    /// server goes without (a scratch run keeps its keys in its own memory and never asks).</summary>
+    public static async Task<ServerHost> Start(ServerCommand command, TimeSpan? limit = null, CancellationToken cancel = default, ISecretStore? keys = null)
     {
         var process = new Process
         {
@@ -135,7 +145,7 @@ public sealed class ServerHost : IDisposable
             process.Dispose();
             throw new ServerStartException($"{command.Program} couldn't be started. Is WSL installed?", "");
         }
-        var host = new ServerHost(process);
+        var host = new ServerHost(process) { keys = keys };
         try
         {
             _ = host.KeepWhatItSays();
@@ -177,6 +187,7 @@ public sealed class ServerHost : IDisposable
                     host.Asks = new Requests(token);
                     break;
                 }
+                host.Serve(line);
             }
             _ = host.Drain();
             process.Exited += (_, _) => host.Ended();
@@ -193,13 +204,38 @@ public sealed class ServerHost : IDisposable
         }
     }
 
-    /// <summary>What the server writes after its ready line is read and let go, so its pipe never fills.</summary>
+    /// <summary>Answer a line that asks for one of Aura's secrets, from the app's store. Any other
+    /// line is let go. The answer carries the secret, so it goes down the pipe and nowhere else:
+    /// it is not kept, logged or shown.</summary>
+    private void Serve(string line)
+    {
+        if (keys is null || SecretDesk.Answer(line, keys) is not { } answer)
+        {
+            return;
+        }
+        try
+        {
+            lock (pipe)
+            {
+                process.StandardInput.WriteLine(answer);
+                process.StandardInput.Flush();
+            }
+        }
+        catch (Exception fault) when (fault is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The server has gone, or is being let go: there is nobody to answer.
+        }
+    }
+
+    /// <summary>What the server writes after its ready line: an ask is answered, and the rest is read
+    /// and let go, so its pipe never fills.</summary>
     private async Task Drain()
     {
         try
         {
-            while (await process.StandardOutput.ReadLineAsync() is not null)
+            while (await process.StandardOutput.ReadLineAsync() is { } line)
             {
+                Serve(line);
             }
         }
         catch (Exception fault) when (fault is IOException or ObjectDisposedException or InvalidOperationException)
@@ -254,7 +290,10 @@ public sealed class ServerHost : IDisposable
         }
         try
         {
-            process.StandardInput.Close();
+            lock (pipe)
+            {
+                process.StandardInput.Close();
+            }
         }
         catch (Exception fault) when (fault is IOException or ObjectDisposedException or InvalidOperationException)
         {

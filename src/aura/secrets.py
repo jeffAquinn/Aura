@@ -98,7 +98,8 @@ class SecretError(ValueError):
     pass
 
 
-MEMORY = "memory"  # AURA_SECRETS_BACKEND: the one store Aura names off the Mac, for a scratch run
+MEMORY = "memory"  # AURA_SECRETS_BACKEND: kept in the process, for a scratch run
+APP = "app"  # AURA_SECRETS_BACKEND: the Windows app's store (Credential Manager), asked over the app's pipe
 
 
 class MemoryStore:
@@ -130,6 +131,14 @@ def process_store() -> MemoryStore:
 
 
 _scratch_store: Callable[[], Any] = process_store  # the test suite gives each Secrets its own
+_app_store: Any = None  # the app's store, in the one process the app started with its pipe (app_pipe.start_from_app)
+
+
+def install_app_store(store: Any) -> None:
+    """Make `store` the app's store for this process. Called once, by the server the app started,
+    when it has taken the app's pipe: no other process has that pipe, so no other has this store."""
+    global _app_store
+    _app_store = store
 
 
 def backend_problem(mac: bool | None = None, env: Mapping[str, str] = os.environ) -> str | None:
@@ -137,7 +146,8 @@ def backend_problem(mac: bool | None = None, env: Mapping[str, str] = os.environ
     None. On the Mac there always is one: the Keychain. Off the Mac the keyring library is never
     asked, because it answers with whatever it finds, which in a WSL distro may be nothing or a
     backend that keeps secrets in a file of plain text (Aura's review of the Windows design,
-    2026-12-24). The store there is one Aura names, or none."""
+    2026-12-24). The store there is one Aura names, or none: the Windows app's, which only the
+    server the app started can ask, or memory for a scratch run."""
     if MAC if mac is None else mac:
         return None
     named = env.get("AURA_SECRETS_BACKEND", "")
@@ -145,10 +155,20 @@ def backend_problem(mac: bool | None = None, env: Mapping[str, str] = os.environ
         return None
     scratch = (f"For a scratch run with test keys, set AURA_SECRETS_BACKEND={MEMORY}: they are kept in memory "
                "and are gone when the server stops.")
+    if named == APP:
+        if _app_store is not None:
+            return None
+        return (f"AURA_SECRETS_BACKEND={APP} names the Windows app's store, which is asked over the pipe the app holds: "
+                f"only the server the app starts can reach it, and this wasn't started that way. {scratch}")
     if not named:
-        return ("no store for Aura's keys is set up on this system. On Windows the app will hold them and hand them "
-                f"to the server; that isn't built yet. {scratch}")
+        return ("no store for Aura's keys is set up on this system. On Windows the app holds them and hands them to "
+                f"the server it starts (AURA_SECRETS_BACKEND={APP}). {scratch}")
     return f"AURA_SECRETS_BACKEND is {named!r}, which isn't a store Aura uses. {scratch}"
+
+
+def app_named(mac: bool | None = None, env: Mapping[str, str] = os.environ) -> bool:
+    """Whether the store named for this run is the Windows app's. Never on the Mac."""
+    return not (MAC if mac is None else mac) and env.get("AURA_SECRETS_BACKEND", "") == APP
 
 
 def backend_notice(mac: bool | None = None, env: Mapping[str, str] = os.environ) -> str | None:
@@ -169,7 +189,7 @@ def default_backend(mac: bool | None = None, env: Mapping[str, str] = os.environ
         import keyring
 
         return keyring.get_keyring()
-    return _scratch_store()
+    return _app_store if env.get("AURA_SECRETS_BACKEND", "") == APP else _scratch_store()
 
 
 class Secrets:

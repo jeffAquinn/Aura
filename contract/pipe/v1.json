@@ -1,0 +1,209 @@
+{
+  "about": "The lines Aura's server and the Windows app exchange on the pipe the app holds (the Windows design, section 5). A frame is one line: AURA_FRAME, its kind, the count of its JSON's bytes, and the JSON, which is ASCII. The server asks (get, set, delete, each with an id) and the app answers with the same id. Any other line is not a frame and is ignored by both ends. Held by tests/test_app_pipe.py and by windows/Aura.Core.Tests; no value here is a key.",
+  "max_frame_bytes": 65536,
+  "names": [
+    "anthropic_api_key",
+    "claude_oauth_token",
+    "discord_bot_token",
+    "discord_profile",
+    "google_client_id",
+    "google_client_secret",
+    "google_tokens",
+    "slack_app",
+    "slack_app_refresh",
+    "slack_app_rotation",
+    "slack_app_token",
+    "slack_bot",
+    "slack_bot_token",
+    "slack_client_id",
+    "slack_client_secret",
+    "slack_tokens",
+    "tavily_api_key"
+  ],
+  "connection_token_pattern": "conn\\.([a-z][a-z0-9]{0,15})\\.token",
+  "settable_keys": [
+    {
+      "name": "claude_oauth_token",
+      "label": "Claude sign-in token (Claude Code, your Claude plan)",
+      "prefix": "sk-ant-oat",
+      "min_length": 40
+    },
+    {
+      "name": "anthropic_api_key",
+      "label": "Anthropic API key (Aura cloud models)",
+      "prefix": "sk-ant-",
+      "min_length": 20
+    },
+    {
+      "name": "tavily_api_key",
+      "label": "Tavily API key (web search)",
+      "prefix": "tvly-",
+      "min_length": 20
+    }
+  ],
+  "frames": [
+    {
+      "kind": "ask",
+      "payload": {
+        "op": "get",
+        "name": "anthropic_api_key",
+        "id": "0123456789abcdef"
+      },
+      "line": "AURA_FRAME ask 63 {\"op\":\"get\",\"name\":\"anthropic_api_key\",\"id\":\"0123456789abcdef\"}"
+    },
+    {
+      "kind": "ask",
+      "payload": {
+        "op": "set",
+        "name": "tavily_api_key",
+        "value": "example-value-not-a-key",
+        "id": "0123456789abcdef"
+      },
+      "line": "AURA_FRAME ask 94 {\"op\":\"set\",\"name\":\"tavily_api_key\",\"value\":\"example-value-not-a-key\",\"id\":\"0123456789abcdef\"}"
+    },
+    {
+      "kind": "ask",
+      "payload": {
+        "op": "set",
+        "name": "google_tokens",
+        "value": "{\"a\": \"line\\nbreak, a quote \\\" and \u00e9\u2028\"}",
+        "id": "0123456789abcdef"
+      },
+      "line": "AURA_FRAME ask 126 {\"op\":\"set\",\"name\":\"google_tokens\",\"value\":\"{\\\"a\\\": \\\"line\\\\nbreak, a quote \\\\\\\" and \\u00e9\\u2028\\\"}\",\"id\":\"0123456789abcdef\"}"
+    },
+    {
+      "kind": "ask",
+      "payload": {
+        "op": "delete",
+        "name": "conn.notes.token",
+        "id": "0123456789abcdef"
+      },
+      "line": "AURA_FRAME ask 65 {\"op\":\"delete\",\"name\":\"conn.notes.token\",\"id\":\"0123456789abcdef\"}"
+    },
+    {
+      "kind": "answer",
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": true,
+        "value": "example-value-not-a-key"
+      },
+      "line": "AURA_FRAME answer 69 {\"id\":\"0123456789abcdef\",\"ok\":true,\"value\":\"example-value-not-a-key\"}"
+    },
+    {
+      "kind": "answer",
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": true,
+        "value": null
+      },
+      "line": "AURA_FRAME answer 48 {\"id\":\"0123456789abcdef\",\"ok\":true,\"value\":null}"
+    },
+    {
+      "kind": "answer",
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": true
+      },
+      "line": "AURA_FRAME answer 35 {\"id\":\"0123456789abcdef\",\"ok\":true}"
+    },
+    {
+      "kind": "answer",
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": true,
+        "found": false
+      },
+      "line": "AURA_FRAME answer 49 {\"id\":\"0123456789abcdef\",\"ok\":true,\"found\":false}"
+    },
+    {
+      "kind": "answer",
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": false
+      },
+      "line": "AURA_FRAME answer 36 {\"id\":\"0123456789abcdef\",\"ok\":false}"
+    }
+  ],
+  "app_answers": [
+    {
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": true,
+        "value": "example-value-not-a-key"
+      },
+      "line": "AURA_FRAME answer 69 {\"id\":\"0123456789abcdef\",\"ok\":true,\"value\":\"example-value-not-a-key\"}"
+    },
+    {
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": true,
+        "value": "{\"a\": \"line\nbreak, a quote \\\" and \u00e9\u2028 <+&'\"}"
+      },
+      "line": "AURA_FRAME answer 146 {\"id\":\"0123456789abcdef\",\"ok\":true,\"value\":\"{\\u0022a\\u0022: \\u0022line\\nbreak, a quote \\\\\\u0022 and \\u00E9\\u2028 \\u003C\\u002B\\u0026\\u0027\\u0022}\"}"
+    },
+    {
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": true,
+        "value": null
+      },
+      "line": "AURA_FRAME answer 48 {\"id\":\"0123456789abcdef\",\"ok\":true,\"value\":null}"
+    },
+    {
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": true
+      },
+      "line": "AURA_FRAME answer 35 {\"id\":\"0123456789abcdef\",\"ok\":true}"
+    },
+    {
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": true,
+        "found": true
+      },
+      "line": "AURA_FRAME answer 48 {\"id\":\"0123456789abcdef\",\"ok\":true,\"found\":true}"
+    },
+    {
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": true,
+        "found": false
+      },
+      "line": "AURA_FRAME answer 49 {\"id\":\"0123456789abcdef\",\"ok\":true,\"found\":false}"
+    },
+    {
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": false
+      },
+      "line": "AURA_FRAME answer 36 {\"id\":\"0123456789abcdef\",\"ok\":false}"
+    },
+    {
+      "payload": {
+        "id": "0123456789abcdef",
+        "ok": false
+      },
+      "line": "AURA_FRAME answer 36 {\"id\":\"0123456789abcdef\",\"ok\":false}"
+    }
+  ],
+  "not_frames": [
+    "",
+    "AURA_READY port=8123",
+    "AURA_FRAME",
+    "AURA_FRAME ask 2",
+    "AURA_FRAME ask 3 {}",
+    "AURA_FRAME ask +2 {}",
+    "AURA_FRAME note 2 {}",
+    "AURA_FRAME ASK 2 {}",
+    "aura_frame ask 2 {}",
+    " AURA_FRAME ask 2 {}",
+    "AURA_FRAME  ask 2 {}",
+    "AURA_FRAME ask 2 []",
+    "AURA_FRAME ask 4 null",
+    "AURA_FRAME ask 2 {x",
+    "AURA_FRAME ask 2 {} ",
+    "x AURA_FRAME ask 2 {}",
+    "AURA_FRAME ask 65537 {}"
+  ]
+}

@@ -41,9 +41,22 @@ internal sealed class MainWindow : Window
 
     /// <summary>The distro and the script, from the environment where the person set them:
     /// AURA_WSL_DISTRO (otherwise WSL's default distro) and AURA_SERVER_SCRIPT.</summary>
-    private static ServerCommand Command() => ServerCommand.InWsl(
-        Environment.GetEnvironmentVariable("AURA_WSL_DISTRO") is { Length: > 0 } distro ? distro : null,
-        Environment.GetEnvironmentVariable("AURA_SERVER_SCRIPT") is { Length: > 0 } script ? script : ServerCommand.ScratchScript);
+    private static ServerCommand Command() => ServerCommand.InWsl(Environment.GetEnvironmentVariable("AURA_WSL_DISTRO") is { Length: > 0 } distro ? distro : null, Script());
+
+    private static string Script() => Environment.GetEnvironmentVariable("AURA_SERVER_SCRIPT") is { Length: > 0 } script ? script : ServerCommand.KeysScript;
+
+    /// <summary>What this run keeps and where, for the line under the model's state.</summary>
+    private static string Notice() => Script() switch
+    {
+        ServerCommand.KeysScript => "Scratch folders in WSL, not a real Vault. Keys are kept in Windows Credential Manager: see Keys.",
+        ServerCommand.ScratchScript => "Scratch run: scratch folders in WSL, and keys kept in memory only. Don't give it a key you use elsewhere.",
+        var other => $"Started with {other} (AURA_SERVER_SCRIPT): where it keeps its folders and keys is that script's to say.",
+    };
+
+    /// <summary>Aura's keys, in Windows Credential Manager. The server asks the app for one on the
+    /// pipe; the Keys tab sets and removes them. A server started with keys in its own memory
+    /// (the scratch script) never asks.</summary>
+    private readonly ISecretStore keys = new ChunkedSecrets(new CredentialManager());
 
     private async Task Start()
     {
@@ -51,7 +64,7 @@ internal sealed class MainWindow : Window
         try
         {
             var command = Command();
-            var started = await ServerHost.Start(command);
+            var started = await ServerHost.Start(command, keys: keys);
             if (leaving)
             {
                 started.Dispose();
@@ -93,7 +106,7 @@ internal sealed class MainWindow : Window
         var top = new StackPanel { Margin = new Thickness(16, 8, 16, 8) };
         state.TextWrapping = TextWrapping.NoWrap;
         state.TextTrimming = TextTrimming.CharacterEllipsis;
-        var notice = Ui.Text("Scratch run: scratch folders in WSL, and keys kept in memory only. Don't give it a key you use elsewhere.", 12.5, dim: true);
+        var notice = Ui.Text(Notice(), 12.5, dim: true);
         notice.TextWrapping = TextWrapping.NoWrap;
         notice.TextTrimming = TextTrimming.CharacterEllipsis;
         top.Children.Add(state);
@@ -110,6 +123,7 @@ internal sealed class MainWindow : Window
         tabs.Items.Add(new TabItem { Header = "Changes", Content = new ChangesView(server) });
         tabs.Items.Add(new TabItem { Header = "Sites", Content = new SitesView(server) });
         tabs.Items.Add(new TabItem { Header = "Models", Content = new ModelsView(server) });
+        tabs.Items.Add(new TabItem { Header = "Keys", Content = new KeysView(keys) });
         tabs.Items.Add(new TabItem { Header = "More", Content = new MoreView(server) });
         all.Children.Add(tabs);
 

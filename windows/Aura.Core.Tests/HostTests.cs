@@ -70,6 +70,57 @@ public sealed class HostTests
         again.Dispose();
     }
 
+    /// <summary>A stand-in that asks for a key before it says it is ready and sets one after, as the
+    /// server does on the app's pipe, and writes each answer it got to its error stream. In the asks
+    /// a `~` stands for a double quote, which a command line would lose.</summary>
+    private static ServerCommand Asking(string first, string second)
+    {
+        (first, second) = (first.Replace('"', '~'), second.Replace('"', '~'));
+        return OperatingSystem.IsWindows()
+            ? new ServerCommand("powershell.exe", "-NoProfile -NonInteractive -Command \"$q = [string][char]34; $t = [Console]::In.ReadLine(); "
+                + $"[Console]::Out.WriteLine('{first}'.Replace('~', $q)); $a = [Console]::In.ReadLine(); [Console]::Error.WriteLine('first ' + $a); "
+                + $"[Console]::Out.WriteLine('AURA_READY port=4244'); [Console]::Out.WriteLine('{second}'.Replace('~', $q)); $b = [Console]::In.ReadLine(); "
+                + "[Console]::Error.WriteLine('second ' + $b); [Console]::In.ReadToEnd() | Out-Null\"")
+            : new ServerCommand("/bin/sh", $"-c \"read -r t; echo '{first}' | tr '~' '\\042'; read -r a; printf 'first %s\\n' \\\"$a\\\" >&2; echo 'AURA_READY port=4244'; "
+                + $"echo '{second}' | tr '~' '\\042'; read -r b; printf 'second %s\\n' \\\"$b\\\" >&2; cat > /dev/null\"");
+    }
+
+    [TestMethod]
+    [Timeout(120_000)]
+    public async Task WhatTheServerAsksOnThePipeIsAnsweredFromTheAppsStoreBeforeItIsReadyAndAfter()
+    {
+        static string Ask(string op, string name, string? value) => Frames.Write(Frames.Ask, writer =>
+        {
+            writer.WriteString("op", op);
+            writer.WriteString("name", name);
+            if (value is not null)
+            {
+                writer.WriteString("value", value);
+            }
+            writer.WriteString("id", op + "0123456789");
+        });
+        var keys = new MemorySecrets();
+        keys.Kept["anthropic_api_key"] = "example-value-not-a-key";
+        using var host = await ServerHost.Start(Asking(Ask("get", "anthropic_api_key", null), Ask("set", "tavily_api_key", "another-example-value")), TimeSpan.FromSeconds(90), keys: keys);
+        Assert.AreEqual(4244, host.Port);
+        for (var waited = 0; waited < 100 && !host.Said.Contains("second ", StringComparison.Ordinal); waited++)
+        {
+            await Task.Delay(100);
+        }
+        var said = host.Said.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+        var first = Frames.Read(said.Single(line => line.StartsWith("first ", StringComparison.Ordinal))[6..]);
+        var second = Frames.Read(said.Single(line => line.StartsWith("second ", StringComparison.Ordinal))[7..]);
+        Assert.IsTrue(first is { Kind: Frames.Answer } && second is { Kind: Frames.Answer }, host.Said);
+        Assert.AreEqual("get0123456789", first!.Payload.GetProperty("id").GetString());
+        Assert.AreEqual("example-value-not-a-key", first.Payload.GetProperty("value").GetString());
+        Assert.AreEqual("set0123456789", second!.Payload.GetProperty("id").GetString());
+        Assert.IsTrue(second.Payload.GetProperty("ok").GetBoolean());
+        Assert.AreEqual("another-example-value", keys.Kept["tavily_api_key"]);
+        CollectionAssert.AreEqual(new[] { "get anthropic_api_key", "set tavily_api_key" }, keys.Asked);
+        host.Dispose();
+        Assert.IsTrue(host.StoppedWithItsPipe, "closing the pipe still stops it");
+    }
+
     [TestMethod]
     [Timeout(120_000)]
     public async Task AServerThatStopsOrSaysNothingIsAFailureToStartAndNotAPort()

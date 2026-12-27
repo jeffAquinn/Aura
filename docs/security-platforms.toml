@@ -48,7 +48,7 @@ linux = { proof = ["tests/test_secrets_backend.py::test_off_the_mac_the_keyring_
 [controls.secrets-store-kept]
 what = "Aura's keys are kept between runs in the operating system's own store."
 macos = { limit = "The Keychain keeps them, through the keyring library. The suite never touches the real Keychain, so this is shown by use and not by a test." }
-linux = { blocks = "The only store named off the Mac is memory, for a scratch run. On Windows the app will hold the keys in Credential Manager and hand them to the server over its own pipe (the design's section 5). Not built; to be proved on the PC." }
+linux = { blocks = "Off the Mac two stores are named: memory, for a scratch run, and app, where the Windows app holds the keys in Credential Manager and the server it started asks for one over the app's pipe (the design's section 5; src/aura/app_pipe.py, tests/test_app_pipe.py, windows/Aura.Client/SecretStores.cs). Built on the PC, 2026-12-26. It blocks until the user has confirmed the PC's proof and Aura has reviewed the pipe." }
 
 [controls.rename-never-replaces]
 what = "The cleanup's set-aside rename never replaces an entry that is already there."
@@ -120,7 +120,7 @@ commands = ["python -m aura.moments", "python -m aura.synthesis", "python -m aur
 first-seen-growth = "The first-seen record keeps the row of every file a save replaced: it grows by a row for each save and is never pruned (first_seen.py). Small, and nothing reads a stale row as another file's."
 first-seen-key = "The record names a file by its inode and creation time, which can't travel to another machine. An export has to carry the times by path, and the restore that sets them is a new writer needing its own architect review (W2)."
 approved-modules = "The approved-modules list keeps one hash for a name and version, so a file approved on one architecture can't be approved again on another, and the list is left out of an export until it is keyed by machine (W2)."
-memory-store = "Off the Mac the one store named for Aura's keys is memory, for a scratch run: each process has its own, so a second process (the terminal chat, a Synthesis run) masks none of the server's keys by value. Real keys wait for the app's store (secrets-store-kept, which blocks)."
+memory-store = "Off the Mac the one store named for Aura's keys is memory, for a scratch run: each process has its own, so a second process (the terminal chat, a Synthesis run) masks none of the server's keys by value. Real keys are for the app's store (secrets-store-kept, which blocks until it is proved and reviewed)."
 scripts = "The start-up refusals (a Vault on the wrong disk, no store for the keys) are asked by every command in src/aura that builds the Vault's writers. A script under scripts/ that builds them by itself doesn't pass there: those are the developer's tools, run with scratch folders."
 temp-cleanup = "Off the Mac the cleanup of old temporary folders removes nothing, because there is no reading of what is in use to trust there (temp_cleanup.READS_IN_USE). One built from /proc has to be proved on a PC, a file held open by a Windows program through \\\\wsl$ included."
 removed-files-no-vault = "An agent registry made with no Vault named has nowhere to put a record it removes off the Mac (it used ~/.Trash on every platform, a hidden folder there): the removal is refused in words and the record stays. The server always names the Vault, so this is reached only by a tool or a test that builds a registry by itself."
