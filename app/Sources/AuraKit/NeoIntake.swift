@@ -110,6 +110,16 @@ public enum NeoIntake {
         return source
     }
 
+    /// The longest goal the server takes for "Stage a site" (StageSiteIn.goal).
+    public static let siteGoalLimit = 500
+
+    /// What "Stage a site" sends. The goal says what the pages are wanted for; it chooses which are staged,
+    /// on this Mac, and is left out when empty so the request is the one an older server knows.
+    public static func stageSiteBody(url: String, goal: String) -> [String: String] {
+        let wanted = String(goal.trimmingCharacters(in: .whitespacesAndNewlines).prefix(siteGoalLimit))
+        return wanted.isEmpty ? ["url": url] : ["url": url, "goal": wanted]
+    }
+
     public static func downloadableFile(for raw: String) -> String? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("git@github.com:") { text = "https://github.com/" + text.dropFirst("git@github.com:".count) }

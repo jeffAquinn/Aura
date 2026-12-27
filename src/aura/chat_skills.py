@@ -39,6 +39,14 @@ def direct_arguments(fields: list[str], body: str) -> dict[str, str] | None:
     return None
 
 
+# Endings that name a file or an app, not a website, after "open …" (capabilities._FILE_EXTENSIONS and more;
+# tests keep the two level).
+NOT_A_SITE_ENDING = frozenset({
+    "md", "markdown", "txt", "text", "csv", "tsv", "pdf", "json", "jsonl", "toml", "yaml", "yml", "log", "py", "swift",
+    "js", "ts", "html", "xml", "rtf", "ini", "cfg", "sh", "app", "dmg", "pkg", "exe", "zip", "png", "jpg", "jpeg", "gif",
+    "doc", "docx", "xls", "xlsx", "ppt", "pptx", "key", "pages", "numbers",
+})  # fmt: skip
+
 # Common paraphrases that share few words with a manifest. New skills also participate
 # through the vocabulary of their approved purpose, without a code change.
 _INTENTS = {
@@ -63,7 +71,29 @@ _INTENTS = {
     "handoff": r"hand (?:this )?off|next session",
     "fullstack_implementer": r"approved developer handoff",
     "vault_integrity": r"verify (?:the )?(?:checksum|file integrity)",
+    # Spoken browsing commands (2026-12-27), kept to the forms the skill itself reads. An address is a
+    # scheme, "www." or a name with a site ending: a file or app ending ("open notes.txt", "Notes.app")
+    # stays with the file tools, and "the dot net project" is no address. A link is named by its place.
+    # The short moves count only as the whole request ("ok, go back please"), so "let's go back to the
+    # plan" doesn't bring a browsing skill into the turn.
+    "web_browsing": (
+        r"(?:open|visit|go to|browse to|navigate to|take me to) (?:https?://\S+|www\.\S+"
+        r"|(?!(?:the|a|an|my|this|that) +dot )[\w-]+(?:(?: +dot +|\.)[\w-]+)*(?: +dot +|\.)(?!(?:" + "|".join(sorted(
+            NOT_A_SITE_ENDING)) + r")\b)[a-z]{2,24})"
+        r"|(?:open|follow|click|tap)(?: on)? (?:the )?(?:(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth"
+        r"|tenth|last|\d{1,3}(?:st|nd|rd|th)) link|link (?:number )?(?:\d{1,3}|one|two|three|four|five|six|seven|eight"
+        r"|nine|ten))"
+        r"|^(?:(?:ok|okay|now|please|hey aura|aura)\W+)*(?:go back a page|go back|back a page|read more|read on"
+        r"|keep reading|continue reading|scroll down|page down|previous page|next page|next part|back to the top"
+        r"|go to the top|scroll to the top)(?:\W+please)?(?=\W*$|\W*\n\n\[)"
+    ),
 }
+# A skill that only names the next call of another tool is shown with that tool, when the turn has it.
+# Seeing a tool grants nothing: its own floor and cards still decide each call.
+PAIRED_TOOLS = {"skill_web_browsing": ("read_page",)}
+# Skills whose purpose is made of everyday words ("open", "find", "back", "read more"): matching a
+# request against those words would offer them for ordinary talk, so only their pattern above counts.
+PATTERN_ONLY = frozenset({"web_browsing"})
 _IGNORE = {
     "this",
     "that",
@@ -105,7 +135,16 @@ def _terms(text: str) -> set[str]:
     }
 
 
+def without_commands(text: str, installed: set[str]) -> str:
+    """The request with any installed pattern-only skill's command taken out: "open pytest.org" is a
+    browsing command, and the "test" inside its address is no reason to hand it to a Developer."""
+    for name in sorted(PATTERN_ONLY & installed):
+        text = re.sub(rf"\b(?:{_INTENTS[name]})\b", " ", text.strip(), flags=re.IGNORECASE)
+    return text
+
+
 def suggest(text: str, available: list[Capability]) -> set[str]:
+    text = text.strip()
     terms = _terms(text)
     scores = []
     for row in available:
@@ -113,9 +152,9 @@ def suggest(text: str, available: list[Capability]) -> set[str]:
         if name == "neo_session_protocol":
             continue
         pattern = _INTENTS.get(name)
-        score = len(terms & _terms(row.purpose))
+        score = 0 if name in PATTERN_ONLY else len(terms & _terms(row.purpose))
         if pattern and re.search(rf"\b(?:{pattern})\b", text, re.IGNORECASE):
-            score += 5
+            score += 99 if name in PATTERN_ONLY else 5  # its only way in: never lost to the cut at three
         if score >= 2:
             scores.append((-score, row.name))
     return {name for _, name in sorted(scores)[:3]}

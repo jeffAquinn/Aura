@@ -67,6 +67,7 @@ from aura import (
 )
 from aura import wisdom as aura_wisdom
 from aura.capabilities import (
+    BY_NAME,
     FINDER,
     RENDERED,
     Capability,
@@ -83,7 +84,7 @@ from aura.capabilities import (
 from aura.capabilities import (
     select as select_capabilities,
 )
-from aura.chat_skills import command, direct_arguments
+from aura.chat_skills import PAIRED_TOOLS, command, direct_arguments
 from aura.chats import ChatArchive
 from aura.config import Settings
 from aura.connections.actions import (
@@ -1175,7 +1176,10 @@ class Aura:
                                        private=turn_is_tainted(state["messages"], self._private_names()))  # fmt: skip
             if tool_call["name"] in SITE_READS and self._site_card(args):
                 return describe_site(tool_call["name"], str(args.get("url")), self.toolbox.reading.host(args.get("url")),
-                                     private=turn_is_tainted(state["messages"], self._private_names()))
+                                     private=turn_is_tainted(state["messages"], self._private_names()),
+                                     # Shown only where it will be used: after a private read it chooses nothing.
+                                     goal=(args.get("goal") if tool_call["name"] == "crawl_site"
+                                           and self._conversation_read() is None else ""))
             if tool_call["name"] in OUTWARD:
                 return describe_outward(tool_call["name"], args)
             if tool_call["name"] in R2_TOOLS:
@@ -1392,7 +1396,9 @@ class Aura:
                                        intent_problem=self._plan_steps.intent_problem,
                                        advance=self._plan_steps.advance if self.settings.guided_path else None,
                                        guard=guard_reminders, carried=self._carried, ready=self._plan_takes_mark,
-                                       may_open=self._may_open),
+                                       may_open=self._may_open,
+                                       # Any private read in this conversation, plan or not, bars a crawl's goal.
+                                       private_now=lambda: self._conversation_read() is not None),
                     # Last in the list, so its after_model runs first: the reply is stamped as it comes back.
                     StampTime(),
                 ],
@@ -1549,6 +1555,13 @@ class Aura:
         if self._requested_skill:
             # Keep supporting tools for inputs, but don't let mentions in the payload select other skills.
             supporting = {t.name for t in selected if not t.name.startswith("skill_")}
+            # A tool shown only as the partner of a skill that is dropped here goes with it, unless the
+            # request asks for it in its own words; the picked skill's partner comes in.
+            for skill, tools in PAIRED_TOOLS.items():
+                if skill == self._requested_skill:
+                    supporting.update(tools)
+                elif any(t.name == skill for t in selected):
+                    supporting -= {tool for tool in tools if not (tool in BY_NAME and BY_NAME[tool].matches(text))}
             selected = [t for t in self._tools if t.name in supporting or t.name == self._requested_skill]
         shown = {tool.name for tool in selected}
         if developer is None:  # always within reach, so no request is left with no tools at all

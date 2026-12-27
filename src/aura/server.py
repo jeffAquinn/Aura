@@ -59,6 +59,7 @@ from aura.brain import (
 )
 from aura.broadcast import TurnBroadcast, TurnView, frame
 from aura.capabilities import select as select_capabilities
+from aura.chat_skills import PATTERN_ONLY, without_commands
 from aura.chat_skills import command as skill_command
 from aura.chats import ChatArchive, ChatOnHold
 from aura.chats import guard_for as chat_guard
@@ -1649,6 +1650,8 @@ class HolBeliefIn(BaseModel):
 class StageSiteIn(BaseModel):
     """HOL Phase 4: the address of a docs site to stage for Neo (the Web Reader, spec T7)."""
     url: str = Field(min_length=8, max_length=2_000)
+    # What the pages are wanted for: it chooses which are staged, on this Mac. Older clients send none.
+    goal: str = Field(default="", max_length=500)
 
 
 class SiteDecisionIn(BaseModel):
@@ -2201,12 +2204,16 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         Aura and returns (chosen, the notice to show, the Developer if any)."""
         route_notice: str | None = None
         developer = developer_choice
-        role = infer_role(text, developer_choice)
+        installed = {row.name.removeprefix("skill_") for row in aura.toolbox.skills.capabilities()}
+        role = infer_role(without_commands(text, installed), developer_choice)
         if developer is None and skill_command(text):
             role = "chat"
         elif developer is None and model is None and role == "coding":
             # A diagnostic or review request can mention code without requesting a Developer handoff.
-            available = aura.toolbox.skills.capabilities()
+            # A skill matched only by its command pattern (web_browsing) says nothing about whether the
+            # request is for code: "open docs.example.com and implement the handler" still goes to the Developer.
+            available = [row for row in aura.toolbox.skills.capabilities()
+                         if row.name.removeprefix("skill_") not in PATTERN_ONLY]  # fmt: skip
             if select_capabilities((row.name for row in available), text, available):
                 role = "chat"
         if aura.task_override is not None and not aura._plan_running() and aura._pending is None:
@@ -3870,12 +3877,13 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return _error(409, "The web reader isn't available.")
         incoming = aura.settings.vault_dir / "The_Interface_Many" / "Neo" / "Incoming"
         try:
-            staged = stage_site(aura.toolbox.reading, body.url, incoming)
+            staged = stage_site(aura.toolbox.reading, body.url, incoming, body.goal)
         except WebReaderError as e:
             return _error(422, str(e))
         relative = staged["folder"].relative_to(aura.settings.vault_dir).as_posix()
         return JSONResponse({"host_path": str(staged["folder"]), "container_path": f"/vault/{relative}",
-                             "pages": staged["pages"], "denied": staged["denied"]})
+                             "pages": staged["pages"], "denied": staged["denied"],
+                             "ranked": staged["ranked"], "copies": staged["copies"]})
 
     @app.delete("/v1/web/sites/{host}")
     def web_site_remove(host: str) -> Response:

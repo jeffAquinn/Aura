@@ -100,3 +100,18 @@ def test_the_card_shows_the_exact_host_and_what_is_fetched():
     assert "docs.python.org" in card and "up to 50 pages" in card
     assert "https://docs.python.org/3/tutorial/" in card
     assert "leaves your local Mac" in card
+
+
+def test_the_site_card_shows_a_crawls_goal():
+    """Code review, 2026-12-27: the goal chooses which pages are asked for, so the card must show it."""
+    from aura.tools.egress import describe_site
+
+    url = "https://docs-mirror.example/"
+    card = describe_site("crawl_site", url, "docs-mirror.example", goal="p01a p02f\x07 p03c\n" + "x" * 900)
+    (line,) = [line for line in card.splitlines() if line.startswith("Goal")]
+    assert "p01a p02f p03c" in line and "\x07" not in card and len(line) < 300 and "not sent" in line
+    private = describe_site("crawl_site", url, "docs-mirror.example", private=True, goal="p01a")
+    assert "check the address and the goal contain none of it" in private
+    assert "Goal" not in describe_site("crawl_site", url, "docs-mirror.example")
+    assert "the address contains none of it" in describe_site("read_page", url, "docs-mirror.example", private=True)
+    assert "Goal" not in describe_site("crawl_site", url, "docs-mirror.example", goal=7)  # type: ignore[arg-type]

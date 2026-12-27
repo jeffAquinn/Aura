@@ -76,7 +76,7 @@ SOURCE_URL = f"https://github.com/firecrawl/firecrawl/tree/{FIRECRAWL_COMMIT}/ap
 CRAWL_LIMIT = 50  # pages, under the start path, on the start host
 MAP_LIMIT = 500  # URLs
 PAGE_TIMEOUT_MS = 30_000
-READ_TIMEOUT = {"scrape": 90.0, "map": 120.0, "crawl": 600.0}  # seconds for the whole container
+READ_TIMEOUT = {"scrape": 90.0, "map": 120.0, "crawl": 600.0, "scrape_many": 600.0}  # seconds for the whole container
 OUTPUT_LIMIT = 16 * 1024 * 1024  # bytes of Firecrawl's JSON read back
 BUILD_TIMEOUT = 2400  # a first Rust build takes several minutes
 LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".arpa")
@@ -134,6 +134,8 @@ class ReadOutcome:
     warnings: str = ""
     error: str | None = None
     stopped: bool = False
+    ranked: tuple[int, int] | None = None  # a goal-directed read: (addresses on the map, pages chosen)
+    unranked: str = ""  # why a read asked for with a goal wasn't chosen by it
 
 
 @dataclass(frozen=True)
@@ -179,7 +181,23 @@ def execute(argv: list[str], timeout: float, stop: threading.Event, kill: Callab
 
 
 def parse(command: str, stdout: str) -> tuple[list[Page], list[str]]:
-    """Firecrawl's JSON: scrape → one page, crawl → pages, map → links. A failed read is empty."""
+    """Firecrawl's JSON: scrape → one page, crawl → pages, map → links. A failed read is empty.
+    Several pages from one scrape come as a list with an answer for each address (what Firecrawl Local
+    0.1.1 prints: one real read, 2026-12-27); one answer holding them all, or one answer a line, is read
+    too, in case that changes. A page that failed is left out."""
+    if command == "scrape_many":
+        try:
+            whole = json.loads(stdout)
+            answers = whole if isinstance(whole, list) else [whole]
+        except json.JSONDecodeError:
+            answers = []
+            for line in stdout.splitlines():  # a line of something else beside the answers is passed over
+                try:
+                    answer = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                answers.extend(answer if isinstance(answer, list) else [answer])
+        return [page for answer in answers for page in _pages(answer)], []
     try:
         payload = json.loads(stdout.strip().splitlines()[-1] if command == "scrape" else stdout)
     except (json.JSONDecodeError, IndexError):
@@ -188,6 +206,13 @@ def parse(command: str, stdout: str) -> tuple[list[Page], list[str]]:
         return [], []
     if command == "map":
         return [], [link for link in payload.get("links") or [] if isinstance(link, str)]
+    return _pages(payload), []
+
+
+def _pages(payload: object) -> list[Page]:
+    """The pages in one of Firecrawl's answers; none from a failed one."""
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        return []
     data = payload.get("data")
     items = data if isinstance(data, list) else [data]
     pages = []
@@ -197,7 +222,7 @@ def parse(command: str, stdout: str) -> tuple[list[Page], list[str]]:
         meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
         url = meta.get("sourceURL") or meta.get("url") or ""
         pages.append(Page(str(url), str(meta.get("title") or ""), item["markdown"]))
-    return pages, []
+    return pages
 
 
 class WebReader:
@@ -251,6 +276,28 @@ class WebReader:
     def crawl(self, url: str, limit: int = CRAWL_LIMIT, stop: threading.Event | None = None) -> ReadOutcome:
         return self._read("crawl", url, ["crawl", url, "--limit", str(max(1, min(limit, CRAWL_LIMIT))),
                                          "--concurrency", "4"], stop)  # fmt: skip
+
+    def scrape_many(self, urls: list[str], stop: threading.Event | None = None) -> ReadOutcome:
+        """Chosen pages of ONE site in one run (the goal-directed read): at most CRAWL_LIMIT addresses,
+        each passing host_of and all on the first one's host, so the run reaches the one approved
+        host through the one proxy, as a crawl of that site does. Anything else is refused whole,
+        before a container or a proxy starts."""
+        outcome = ReadOutcome()
+        try:
+            if not isinstance(urls, list) or not urls:
+                raise WebReaderError("There are no pages to read.")
+            if not all(isinstance(url, str) for url in urls):
+                raise WebReaderError("Every page of a read must be an address in plain text.")
+            wanted = list(dict.fromkeys(url.strip() for url in urls))
+            hosts = {host_of(url) for url in wanted}
+            if len(hosts) != 1:
+                raise WebReaderError("The pages of one read must all be on the same site.")
+        except WebReaderError as e:
+            outcome.error = str(e)
+            return outcome
+        wanted = wanted[:CRAWL_LIMIT]
+        return self._read("scrape_many", wanted[0], ["scrape", *wanted, "--timeout", str(PAGE_TIMEOUT_MS),
+                                                     "--concurrency", "4"], stop)  # fmt: skip
 
     def _read(self, kind: str, url: str, command: list[str], stop: threading.Event | None) -> ReadOutcome:
         outcome = ReadOutcome()

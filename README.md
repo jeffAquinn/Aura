@@ -698,7 +698,10 @@ container per read with no files of the Mac, no credentials, and an egress proxy
 lets through only the sites you allowed and refuses any address on your network. The first read from a
 site shows a card (Deny is the default), and Settings → Web sites lists the sites you allowed. Create's and
 Trinity's containers still have no internet: Aura reads the page for them. In the HOL Terminal, Choice
-3's **Stage a site** stages a docs section for Create as markdown files. Nothing goes to Firecrawl's cloud.
+3's **Stage a site** stages a docs section for Create as markdown files. Give either one a goal (what you
+are looking for) and Aura reads the site's map, ranks its addresses against the goal on this Mac, and reads
+the best matches first. The goal's words are never sent; the site sees only which pages are read. A page with very little text, mostly links, or
+signs that it needs JavaScript is marked, and near-copies are left out. Nothing goes to Firecrawl's cloud.
 
 **Live messages:** Aura hears new Slack and Discord messages as they arrive and shows each as a
 card in its chat. Discord's bot listens over the Gateway with no extra setup. Slack's uses Socket

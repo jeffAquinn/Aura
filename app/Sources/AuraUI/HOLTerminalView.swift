@@ -24,6 +24,7 @@ public struct HOLTerminalView: View {
     @State private var crewOpen = false
     @State private var tasksDraft = ""  // Choice 1's tasks as typed; parsed into the blueprint as it changes
     @State private var neoSource = ""
+    @State private var neoSiteGoal = ""  // what a staged site's pages are wanted for (optional)
     @State private var neoStagedSource: NeoStagedSource?
     @State private var neoIntakeBusy = false
     @State private var neoIntakeError: String?
@@ -605,6 +606,10 @@ public struct HOLTerminalView: View {
             VStack(alignment: .leading, spacing: 8) {
                 TextField("URL, repo, library, or dependency", text: $neoSource)
                     .onSubmit { stageNeoSource() }
+                if NeoIntake.siteAddress(neoSource) != nil {
+                    TextField("What are you looking for? (optional)", text: $neoSiteGoal)
+                        .help("For Stage a site: the pages that match this best are read first. Its words stay on this Mac; the site sees only which pages are read.")
+                }
                 HStack {
                     Button("Stage source") { stageNeoSource() }
                         .disabled(neoSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || neoIntakeBusy)
@@ -1417,10 +1422,11 @@ public struct HOLTerminalView: View {
         neoIntakeError = nil
         Task {
             do {
-                let staged = try await store.stageSite(address)
+                let staged = try await store.stageSite(address, goal: neoSiteGoal)
                 await MainActor.run {
                     neoStagedSource = staged
                     neoSource = ""
+                    neoSiteGoal = ""
                     neoIntakeBusy = false
                 }
             } catch {

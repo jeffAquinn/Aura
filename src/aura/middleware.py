@@ -29,7 +29,7 @@ from aura.events import emit
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.model_replies import RETRY_WITHIN
 from aura.tools import status_line
-from aura.tools.web import FALLBACK_NOTICE
+from aura.tools.web import FALLBACK_NOTICE, GOAL_BARRED
 
 DENIAL = "[Action Denied by User]. I will not perform that action. How else can I help?"
 # What the model reads in place of the declined tool's result (visible in later turns).
@@ -557,8 +557,10 @@ class PlanStepMiddleware(AgentMiddleware):
                  intent_problem: Callable[[str, dict], str | None] | None = None,
                  carried: Callable[[ToolMessage], bool] = lambda result: True,
                  ready: Callable[[str], bool] = lambda name: True,
-                 may_open: Callable[[str, dict], bool] = lambda name, args: True) -> None:
+                 may_open: Callable[[str, dict], bool] = lambda name, args: True,
+                 private_now: Callable[[], bool] = lambda: False) -> None:
         super().__init__()
+        self.private_now = private_now  # whether this conversation has read private data (a crawl's goal is barred then)
         self.started = started
         self.may_open = may_open  # R2: marks the conversation when a call opens a folder of saved chats or plan copies
         self.ready = ready  # R2: the running plan takes on the conversation's mark before a tool can write to it
@@ -584,7 +586,15 @@ class PlanStepMiddleware(AgentMiddleware):
                                "private data, so it won't read any.", tool_call_id=request.tool_call["id"],
                                name=name, status="error")  # fmt: skip
         self.started(name)
-        result = handler(request)
+        try:
+            barred = bool(self.private_now())
+        except Exception:  # noqa: BLE001  fail closed: if it can't be told, the goal doesn't choose
+            barred = True
+        token = GOAL_BARRED.set(barred)
+        try:
+            result = handler(request)
+        finally:
+            GOAL_BARRED.reset(token)
         if isinstance(result, ToolMessage) and not self.carried(result):  # it ran; only its text is held back
             result = ToolMessage(f"Error: {name} ran, but its result isn't shown: Aura couldn't record that this "
                                  "conversation now holds private data. Don't call it again; tell the user.",

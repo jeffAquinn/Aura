@@ -1,0 +1,15 @@
+name = "web_browsing"
+version = "1.0.0"
+purpose = "Turn a spoken browsing command (open a site or a link, read more, find, go back) into the next read_page call. It reads nothing itself: for open, read, find or back, call read_page with its url, start or find; for ask or refuse, say its message and read nothing."
+dependencies = []
+
+[inputs]
+command = "what the person said, e.g. 'open github dot com', 'open the second link', 'open pricing', 'read more', 'find stars', 'go back'"
+current_url = "the address of the page read last; always sent, as \"\" when there is none"
+page = "the text read_page returned for that page, copied exactly, for a command about its links or 'read more'; \"\" otherwise"
+history = "every address read in this conversation, one a line, oldest first, the current page last, each added as it is read (a page reached by 'go back' too); \"\" if none"
+next_start = "the number after 'next start=' in read_page's last answer, as text like \"5500\"; \"\" if it gave none"
+
+[permissions]
+network = false
+vault = "none"

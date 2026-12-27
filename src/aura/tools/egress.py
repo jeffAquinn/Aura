@@ -164,13 +164,18 @@ SITE_READS = {"read_page": "read this one page", "map_site": "list up to 500 of 
               "crawl_site": "read up to 50 pages under this address"}
 
 
-def describe_site(tool: str, url: str, host: str, private: bool = False) -> str:
+def describe_site(tool: str, url: str, host: str, private: bool = False, goal: str = "") -> str:
     """The approval card for a first read from a host: the warning, the exact host, and what's read
-    (and, as for a search, a warning when the turn read private data: the address could carry it)."""
-    return "\n".join([*(["This turn read your private data: check the address contains none of it."] if private else []),
+    (and, as for a search, a warning when the turn read private data: the address could carry it).
+    A crawl's goal is shown too: its words stay here, but it chooses which of the site's pages are
+    asked for, and the site sees that choice (code review, 2026-12-27)."""
+    goal = " ".join("".join(c if c.isprintable() else " " for c in goal).split())[:200] if isinstance(goal, str) else ""
+    checked = "the address and the goal contain" if goal else "the address contains"
+    return "\n".join([*([f"This turn read your private data: check {checked} none of it."] if private else []),
         "Warning: This action reads a website. The request leaves your local Mac.",
         f"allow reading from {host} (from now on, until you remove it in Settings):",
         QUERY_LINE + url,
+        *([f"Goal (not sent, but it chooses which of the site's pages are read): {goal}"] if goal else []),
         (f"This time: {SITE_READS.get(tool, 'read it')}. Only {host} is reachable; "
          "links to other sites are refused."),
     ])

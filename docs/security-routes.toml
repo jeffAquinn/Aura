@@ -550,6 +550,7 @@ partly = "Covered: a skill run stages only its declared inputs under the hold ch
 "unslop" = "launch"
 "vault_integrity" = "launch"
 "wayfinder" = "launch"
+"web_browsing" = "launch"
 
 [surface.web]
 authority = "search policy and site grants"

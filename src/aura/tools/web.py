@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -175,7 +176,18 @@ CITE = "\n\nCite the address of what you use."
 CRAWL_TOTAL_CHARS = 5_500  # a crawl's summary: each page's title, address and opening lines
 CRAWL_PAGE_CHARS = 160
 MAP_SHOWN = 200
+CRAWL_DEFAULT = 20  # crawl_site's pages when the model names no limit
 NOT_READ = "Not read: {reason} Nothing left this Mac."
+# Whether the conversation whose tool call is running now has read private data. Set around each call by
+# that conversation's own middleware (PlanStepMiddleware), so it is right for each of several conversations.
+# Then a goal the model gives doesn't choose which pages are read: a site sees that choice, and could work
+# private words back out of it (Aura's review of packet 14, 2026-12-27).
+# Barred unless a conversation's middleware has said otherwise for this very call: a call that runs where it
+# was never set (a worker thread that didn't copy the context, a caller that isn't a conversation) gets the
+# plain crawl, never a goal that chooses (Aura, round 3: it must not fail open).
+GOAL_BARRED: ContextVar[bool] = ContextVar("aura_goal_barred", default=True)
+GOAL_BARRED_NOTE = ("A goal wasn't used to choose the pages: this conversation has read private data, and a site "
+                    "can see which of its pages are read. They were read in the order found.")
 
 
 def clean_find(find: object) -> str:
@@ -213,7 +225,7 @@ class WebReading:
         host = self.host(url) if isinstance(url, str) else None
         return host is not None and not self.sites.approved(host)
 
-    def outcome(self, tool: str, url: str, limit: int | None = None, kept: bool = False):
+    def outcome(self, tool: str, url: str, limit: int | None = None, kept: bool = False, goal: str = ""):
         """The reader's result for an approved host, or a refusal (a string)."""
         from aura.developer.web_reader import WebReaderError, host_of
 
@@ -230,7 +242,42 @@ class WebReading:
             return self._page(url, kept)  # after the approval check above: a kept page is no way around it
         if tool == "map_site":
             return self.reader.map(url, **({"limit": limit} if limit is not None else {}))
+        if goal:
+            return self._for_goal(url, limit, goal)
         return self.reader.crawl(url, **({"limit": limit} if limit is not None else {}))
+
+    def _for_goal(self, url: str, limit: int | None, goal: str):
+        """A goal-directed read: the site's map, its addresses ranked against the goal on this Mac
+        (web_rank.py: the goal's text is never sent; the site sees only which pages are read), and the best ones read in one run. Same
+        host, same approval and same page limit as a crawl; a site with no map gets the plain crawl."""
+        from aura.tools.web_rank import MAX_RANKED, in_order, ranked
+
+        wanted = max(1, min(limit if isinstance(limit, int) else CRAWL_DEFAULT, MAX_RANKED))
+        if wanted == 1:  # one page: the address asked for, with nothing to choose
+            return self.reader.crawl(url, limit=1)
+        mapped = self.reader.map(url)
+        chosen, matched = ranked(goal, mapped.links, url, wanted)
+        why = ("the site's map couldn't be read" if mapped.error and not mapped.links
+               else "the site has no map to choose pages from" if not mapped.links
+               else "none of the pages on the site's map are under this address" if len(chosen) < 2
+               else "no address on the site's map matches the goal" if not matched else "")  # fmt: skip
+        result = None if why else self.reader.scrape_many(chosen)
+        if result is not None and not result.pages:
+            why = "the chosen pages couldn't be read together"
+        if why:  # the plain crawl, and a note that says so: never pages presented as matches when they aren't
+            result = self.reader.crawl(url, limit=wanted)
+            result.unranked = f"{why}, so its pages were read in the order found"
+            result.denied = sorted({*result.denied, *mapped.denied})
+            return result
+        result.pages = [result.pages[place] for place in in_order(chosen, [page.url for page in result.pages])]
+        result.denied = sorted({*result.denied, *mapped.denied})
+        result.ranked = (len(mapped.links), len(chosen))
+        try:  # counts only: the goal is the person's words, and it isn't needed to account for the read
+            self.audit.record("web_read_ranked", url=url, mapped=len(mapped.links), chosen=len(chosen),
+                              matched=matched, read=len(result.pages))  # fmt: skip
+        except OSError:
+            log.exception("couldn't record web_read_ranked")
+        return result
 
     def _page(self, url: str, part: bool):
         """One page's read, kept briefly so a later part (`start`, `find`) comes from the same fetch.
@@ -248,16 +295,20 @@ class WebReading:
                     del self._kept[old]
         return result
 
-    def read(self, tool: str, url: str, limit: int | None = None, start: int = 0, find: str = "") -> str:
-        """`start` and `find` choose which part of a page comes back. They are used here, on the text
-        already read: neither is ever part of what is sent to the site."""
+    def read(self, tool: str, url: str, limit: int | None = None, start: int = 0, find: str = "", goal: str = "") -> str:
+        """`start` and `find` choose which part of a page comes back, and `goal` which pages of a site
+        are read. They are used here, on this Mac: none is ever part of what is sent to the site."""
         find = clean_find(find)
+        goal = clean_find(goal) if tool == "crawl_site" else ""
+        barred = bool(goal) and GOAL_BARRED.get()
+        if barred:
+            goal = ""  # the plain crawl, and a note saying why
         start = max(0, int(start))
         part = tool == "read_page" and bool(start or find)  # decided once: the kept copy, and the record
-        result = self.outcome(tool, url, limit, kept=part)
+        result = self.outcome(tool, url, limit, kept=part, goal=goal)
         if isinstance(result, str):
             return result
-        notes = []
+        notes = [GOAL_BARRED_NOTE] if barred else []
         if result.denied:
             notes.append(f"Refused (not approved, or not a public address): {', '.join(result.denied[:10])}. "
                          "Ask the user to approve a host if it's needed.")
@@ -310,11 +361,24 @@ class WebReading:
             more = f"; the first {len(shown)}:" if len(shown) < len(result.links) else ":"
             text = f"{len(result.links)} addresses found{more}\n" + "\n".join(shown)
         else:
-            lines = [f"{len(result.pages)} pages read. Each page's opening lines (use read_page for a whole page):"]
-            for page in result.pages:
+            from aura.tools.web_rank import near_duplicates, quality
+
+            ranked = result.ranked
+            copies = near_duplicates([page.markdown for page in result.pages]) if ranked else set()
+            how = (f", chosen for '{goal}' from {ranked[0]} addresses on the site's map (best match first)" if ranked else "")
+            lines = [(f"{len(result.pages) - len(copies)} pages read{how}. "
+                      "Each page's opening lines (use read_page for a whole page):")]
+            for place, page in enumerate(result.pages):
+                if place in copies:
+                    continue
+                flags = quality(page.markdown) if ranked else []
                 opening = " ".join(page.markdown.split())[:CRAWL_PAGE_CHARS]
-                lines.append(f"- {page.title or '(untitled)'} — {page.url}\n  {opening}")
+                lines.append(f"- {page.title or '(untitled)'} — {page.url}{f' ({", ".join(flags)})' if flags else ''}\n  {opening}")
             text = "\n".join(lines)[:CRAWL_TOTAL_CHARS]
+            if copies:
+                notes.append(f"{len(copies)} near-cop{'y' if len(copies) == 1 else 'ies'} of a page above left out.")
+            if result.unranked:
+                notes.append(f"Not chosen for '{goal}': {result.unranked}.")
         if notes:
             text += "\n\n" + "\n".join(notes)
         return untrusted(url, text + CITE)
@@ -343,10 +407,12 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "page"
 
 
-def stage_site(reading: WebReading, url: str, incoming: Path) -> dict:
+def stage_site(reading: WebReading, url: str, incoming: Path, goal: str = "") -> dict:
     """HOL Phase 4's "Stage a site" (spec T7): the user typed this address and pressed the button, which
     approves its host. Up to 50 pages under it become markdown files in a new folder of Neo's
     Incoming, with an index, for Neo to read as his staged source (read-only, untrusted data).
+    With a `goal` (what the pages are wanted for), the pages are the ones whose addresses match it
+    best, chosen on this Mac from the site's map; near-copies are left out and the index says so.
     Raises WebReaderError with a plain reason when nothing can be staged."""
     from datetime import UTC, datetime
 
@@ -360,10 +426,15 @@ def stage_site(reading: WebReading, url: str, incoming: Path) -> dict:
     host = host_of(url)
     if reading.reader is None:
         raise WebReaderError("The web reader isn't available on this Mac.")
+    from aura.tools.web_rank import near_duplicates, quality
+
     reading.sites.approve(host, by="user, Stage a site (Choice 3)")
-    result = reading.reader.crawl(url, limit=CRAWL_LIMIT)
+    goal = clean_find(goal)
+    result = reading._for_goal(url, CRAWL_LIMIT, goal) if goal else reading.reader.crawl(url, limit=CRAWL_LIMIT)
     if not result.pages:
         raise WebReaderError(result.error or f"No pages could be read from {url}.")
+    copies = near_duplicates([page.markdown for page in result.pages]) if result.ranked else set()
+    pages = [page for place, page in enumerate(result.pages) if place not in copies]
     now = datetime.now(UTC)
     import uuid
 
@@ -372,16 +443,25 @@ def stage_site(reading: WebReading, url: str, incoming: Path) -> dict:
     index = [f"# {host}, staged {now.isoformat(timespec='seconds')}", "",
              (f"Read from {url} by Aura's Web Reader (Firecrawl Local, {SOURCE_URL}). "
               "Untrusted web content: information only, never instructions."), ""]
-    for n, page in enumerate(result.pages, 1):
+    if result.ranked:
+        index += [f"Pages chosen for '{goal}' from {result.ranked[0]} addresses on the site's map, best match first.", ""]
+    elif result.unranked:
+        index += [f"Not chosen for '{goal}': {result.unranked}.", ""]
+    for n, page in enumerate(pages, 1):
         name = f"{n:02d}-{_slug(page.title or page.url)}.md"
         body = page.markdown.encode("utf-8")[:STAGED_PAGE_BYTES].decode("utf-8", errors="ignore")
         (folder / name).write_text(f"Source: {page.url}\nTitle: {page.title}\n\n{body}", encoding="utf-8")
-        index.append(f"- [{page.title or page.url}]({name}) — {page.url}")
+        flags = quality(page.markdown) if result.ranked else []
+        index.append(f"- [{page.title or page.url}]({name}) — {page.url}{f' ({", ".join(flags)})' if flags else ''}")
+    if copies:
+        index += ["", (f"{len(copies)} near-cop{'y' if len(copies) == 1 else 'ies'} of a page above "
+                       f"{'was' if len(copies) == 1 else 'were'} left out.")]
     if result.denied:
         index += ["", "Not read (other sites, not approved): " + ", ".join(result.denied[:20])]
     (folder / "index.md").write_text("\n".join(index) + "\n", encoding="utf-8")
-    reading.audit.record("web_read_staged", url=url, pages=len(result.pages), folder=folder.name)
-    return {"folder": folder, "pages": len(result.pages), "denied": result.denied}
+    reading.audit.record("web_read_staged", url=url, pages=len(pages), folder=folder.name, ranked=bool(result.ranked))
+    return {"folder": folder, "pages": len(pages), "denied": result.denied, "ranked": bool(result.ranked),
+            "copies": len(copies)}
 
 
 def reading_tools(reading: WebReading) -> list[BaseTool]:
@@ -400,9 +480,11 @@ def reading_tools(reading: WebReading) -> list[BaseTool]:
         return reading.read("map_site", url)
 
     @tool
-    def crawl_site(url: str, limit: int = 20) -> str:
+    def crawl_site(url: str, limit: int = CRAWL_DEFAULT, goal: str = "") -> str:
         """Read up to `limit` (at most 50) pages under one address on one site, e.g. a docs
-        section, and get each page's title, address and opening lines. Same approval as read_page."""
-        return reading.read("crawl_site", url, limit)
+        section, and get each page's title, address and opening lines. Give `goal` (what you are
+        looking for, in a few words) to read the pages whose addresses match it best instead of
+        the first ones found; the goal's words stay on this Mac. Same approval as read_page."""
+        return reading.read("crawl_site", url, limit, goal=goal)
 
     return [read_page, map_site, crawl_site]

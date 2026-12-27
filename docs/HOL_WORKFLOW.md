@@ -231,7 +231,9 @@ becomes a request file, and Aura's server reads the page with the Web Reader
   addresses; nothing it reads changes a file without a ticket and the user's Allow.
 - **Stage a site (Choice 3).** For a docs section, the user can stage up to 50 pages under an https
   address into `The_Interface_Many/Neo/Incoming/<host>-<date>/`, with an `index.md`. Staging it allows
-  the site. A GitHub repository still stages as its zip.
+  the site. A GitHub repository still stages as its zip. With a goal typed under the address, the pages
+  whose addresses match it best are read first, and the index says how they were chosen, which pages
+  were marked (very little text, mostly links, may need JavaScript) and how many near-copies were left out.
 - **Not included.** Firecrawl Cloud (its search, JSON extraction, browser actions), JavaScript-only
   pages (Phase B, after Aura's review), and plain `http://` sites.
 

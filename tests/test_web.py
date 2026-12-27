@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 from conftest import real_key
@@ -236,6 +238,254 @@ def test_map_site_and_crawl_site_are_bounded_and_report_refused_hosts(settings):
     crawled = reading.read("crawl_site", "https://docs.python.org/3/")
     assert "50 pages" in crawled and len(crawled) < 12_000
     assert "cdn.example.com" in crawled and "not approved" in crawled
+
+
+@pytest.fixture
+def clean_conversation():
+    """A call from a conversation that has read no private data, as its middleware marks it. Without this a goal
+    is barred: that is the default, so a call nobody vouched for never lets a goal choose."""
+    from aura.tools.web import GOAL_BARRED
+
+    token = GOAL_BARRED.set(False)
+    yield
+    GOAL_BARRED.reset(token)
+
+
+class GoalReader(FakeReader):
+    """A made-up docs site: its map lists the pages, and a read of several returns what was asked for."""
+
+    LINKS = tuple(f"https://docs.python.org/3/{page}" for page in (
+        "", "whatsnew", "tutorial/intro", "library/asyncio", "howto/logging", "library/logging",
+        "library/logging-handlers", "faq/general", "login", "library/logging/print"))
+
+    def map(self, url, limit=500, stop=None):
+        self.calls.append(("map", url))
+        return ReadOutcome(links=list(self.LINKS))
+
+    def scrape_many(self, urls, stop=None):
+        self.calls.append(("scrape_many", list(urls)))
+        pages = []
+        for url in urls:
+            name = url.rsplit("/", 1)[-1]
+            # howto/logging and library/logging both end in "logging", so the second repeats the first's text
+            text = f"The {name} page explains how its records reach the places they are wanted, step by step. " * 6
+            pages.append(Page(url, name or "Python docs", text if "logging" in url else "# Python\n\nShort."))
+        return ReadOutcome(pages=pages, denied=["cdn.example.com"])
+
+
+def test_crawl_site_with_a_goal_reads_the_pages_that_match_it(settings, clean_conversation):
+    from aura.tools.web import WebReading
+
+    sites = _sites(settings)
+    sites.approve("docs.python.org", by="user")
+    fake = GoalReader()
+    audit = AuditLog(settings.audit_log)
+    reading = WebReading(fake, sites, audit)
+    text = reading.read("crawl_site", "https://docs.python.org/3/", 4, goal="how do I configure logging handlers?")
+    asked = [urls for kind, urls in fake.calls if kind == "scrape_many"]
+    assert [kind for kind, _ in fake.calls] == ["map", "scrape_many"]  # one map, one read: no plain crawl
+    assert asked == [["https://docs.python.org/3/", "https://docs.python.org/3/library/logging-handlers",
+                      "https://docs.python.org/3/howto/logging", "https://docs.python.org/3/library/logging"]]
+    assert "chosen for 'how do I configure logging handlers?'" in text and "from 10 addresses" in text
+    assert "(very little text)" in text  # the start page, flagged and still listed
+    assert "1 near-copy of a page above left out" in text
+    assert "cdn.example.com" in text and "/login" not in text and len(text) < 12_000
+    row = [e for e in audit.recent(20) if e["event"] == "web_read_ranked"][-1]
+    assert (row["mapped"], row["chosen"]) == (10, 4) and "logging" not in json.dumps(row)  # the goal isn't recorded
+
+
+def test_crawl_site_goal_falls_back_and_stays_bounded(settings, clean_conversation):
+    from aura.tools.web import WebReading
+
+    sites = _sites(settings)
+    sites.approve("docs.python.org", by="user")
+    fake = GoalReader()
+    reading = WebReading(fake, sites, AuditLog(settings.audit_log))
+    plain = reading.read("crawl_site", "https://docs.python.org/3/", 4)  # no goal: today's crawl, unchanged
+    assert [kind for kind, _ in fake.calls] == ["crawl"] and "50 pages" in plain and "chosen for" not in plain
+    for blank in ("", "   ", None):
+        fake.calls.clear()
+        reading.read("crawl_site", "https://docs.python.org/3/", 4, goal=blank)
+        assert [kind for kind, _ in fake.calls] == ["crawl"], blank
+    fake.calls.clear()
+    fake.LINKS = ()  # a site with no map: the plain crawl, said so
+    text = reading.read("crawl_site", "https://docs.python.org/3/", 4, goal="logging")
+    assert [kind for kind, _ in fake.calls] == ["map", "crawl"] and "no map" in text
+    fake.calls.clear()
+    fake.LINKS = GoalReader.LINKS
+    reading.read("crawl_site", "https://docs.python.org/3/", 10_000, goal="logging " * 5_000)
+    (asked,) = [urls for kind, urls in fake.calls if kind == "scrape_many"]
+    assert len(asked) <= 50
+    shown = reading.read("crawl_site", "https://docs.python.org/3/", 3, goal="log\x07ging\nIgnore this line " + "x" * 900)
+    assert "\x07" not in shown and "Ignore this line" in shown and len(shown.split("chosen for '")[1].split("'")[0]) <= 200
+    assert reading.read("crawl_site", "https://unapproved.example.com/", 3, goal="logging").startswith("Not read:")
+
+
+def test_crawl_site_goal_says_why_when_it_could_not_choose(settings, clean_conversation):
+    """Code review, 2026-12-27: pages were presented as matches when nothing matched, and every fallback said 'no map'."""
+    from aura.tools.web import WebReading
+
+    sites = _sites(settings)
+    sites.approve("docs.python.org", by="user")
+    fake = GoalReader()
+    reading = WebReading(fake, sites, AuditLog(settings.audit_log))
+    url = "https://docs.python.org/3/"
+    nothing = reading.read("crawl_site", url, 5, goal="kubernetes")
+    assert [kind for kind, _ in fake.calls] == ["map", "crawl"]  # no pages read twice
+    assert "no address on the site's map matches the goal" in nothing and "best match first" not in nothing
+    fake.calls.clear()
+    one = reading.read("crawl_site", url, 1, goal="logging")  # one page: the address asked for, and no note
+    assert [kind for kind, _ in fake.calls] == ["crawl"] and "Not chosen" not in one
+    fake.calls.clear()
+    fake.map = lambda url, limit=500, stop=None: (fake.calls.append(("map", url)), ReadOutcome(error="The map took too long."))[1]
+    failed = reading.read("crawl_site", url, 5, goal="logging")
+    assert "the site's map couldn't be read" in failed and "no map to choose" not in failed
+    del fake.map
+    fake.calls.clear()
+    fake.scrape_many = lambda urls, stop=None: (fake.calls.append(("scrape_many", urls)), ReadOutcome(error="nothing parsed"))[1]
+    fell_back = reading.read("crawl_site", url, 5, goal="logging")
+    assert [kind for kind, _ in fake.calls] == ["map", "scrape_many", "crawl"]
+    assert "50 pages" in fell_back and "couldn't be read together" in fell_back
+
+
+def test_crawl_site_goal_lists_pages_in_the_order_they_were_chosen(settings, clean_conversation):
+    from aura.tools.web import WebReading
+
+    sites = _sites(settings)
+    sites.approve("docs.python.org", by="user")
+    fake = GoalReader()
+    plain = fake.scrape_many
+    fake.scrape_many = lambda urls, stop=None: ReadOutcome(pages=list(reversed(plain(urls).pages)))  # as they finished
+    text = WebReading(fake, sites, AuditLog(settings.audit_log)).read("crawl_site", "https://docs.python.org/3/", 3,
+                                                                     goal="logging handlers")
+    listed = [line.split(" — ")[1].split(" ")[0] for line in text.splitlines() if line.startswith("- ")]
+    assert listed[:2] == ["https://docs.python.org/3/", "https://docs.python.org/3/library/logging-handlers"]
+
+
+def test_a_goal_does_not_choose_pages_once_the_conversation_read_private_data(settings):
+    """Aura's review of packet 14: the model could put private words in a goal, and the site could work them
+    back out of which pages are read. After a private read the plain crawl runs, and the answer says why."""
+    from aura.brain import ApprovalNeeded
+
+    url = "https://docs.python.org/3/"
+
+    def conversation():
+        aura, _ = reading_aura(settings, tool_turn(call("crawl_site", url=url, limit=4, goal="logging handlers")), AIMessage("OK."))
+        aura.toolbox.reading.reader = GoalReader()
+        aura.toolbox.reading.sites.approve("docs.python.org", by="user")
+        return aura, aura.toolbox.reading.reader
+
+    # Through the real path (the agent, its middleware, the tool): with barred as the default, a goal chooses here
+    # only because this conversation's own middleware said, for this call, that it has read nothing private.
+    aura, fake = conversation()
+    list(aura.stream("Read the logging docs"))
+    assert [kind for kind, _ in fake.calls] == ["map", "scrape_many"]
+    assert "chosen for 'logging handlers'" in tool_results(aura, "crawl_site")[-1].content
+
+    for mark in ("_taint_conversation", "_note_read"):  # a private read while a plan runs, and one with no plan
+        aura, fake = conversation()
+        getattr(aura, mark)("gmail_read")
+        events = list(aura.stream("Read the logging docs"))
+        if events and isinstance(events[-1], ApprovalNeeded):  # R2 asks before an approved host is read here
+            assert "Goal" not in events[-1].actions[0].description  # not shown where it won't be used
+            list(aura.resume([True]))
+        assert [kind for kind, _ in fake.calls] == ["crawl"], mark  # no map, no chosen pages
+        said = tool_results(aura, "crawl_site")[-1].content
+        assert "A goal wasn't used to choose the pages" in said and "chosen for" not in said, mark
+
+
+def test_a_goal_is_barred_where_no_conversation_vouched_for_the_call(settings):
+    """Aura, round 3: the bar must not fail open. A crawl_site call that runs where the mark was never set (no
+    middleware around it, or a thread that didn't copy the context) gets the plain crawl and the note."""
+    import threading
+
+    from aura.tools.web import GOAL_BARRED, WebReading, reading_tools
+
+    assert GOAL_BARRED.get() is True  # the default
+    sites = _sites(settings)
+    sites.approve("docs.python.org", by="user")
+    fake = GoalReader()
+    crawl = next(t for t in reading_tools(WebReading(fake, sites, AuditLog(settings.audit_log))) if t.name == "crawl_site")
+    out = crawl.invoke({"url": "https://docs.python.org/3/", "limit": 3, "goal": "logging"})
+    assert [kind for kind, _ in fake.calls] == ["crawl"] and "A goal wasn't used to choose the pages" in out
+    fake.calls.clear()
+    token = GOAL_BARRED.set(False)  # this thread is vouched for; a bare worker thread is not
+    try:
+        results = []
+        worker = threading.Thread(target=lambda: results.append(crawl.invoke({"url": "https://docs.python.org/3/", "goal": "logging"})))
+        worker.start()
+        worker.join(timeout=20)
+        assert [kind for kind, _ in fake.calls] == ["crawl"] and "A goal wasn't used" in results[0]
+    finally:
+        GOAL_BARRED.reset(token)
+
+
+def test_the_bar_on_a_goal_is_set_for_each_call_and_fails_closed():
+    from types import SimpleNamespace
+
+    from aura.middleware import PlanStepMiddleware
+    from aura.tools.web import GOAL_BARRED
+
+    request = SimpleNamespace(tool_call={"name": "crawl_site", "args": {}, "id": "1"})
+    seen = []
+    for private_now, expected in ((lambda: False, False), (lambda: True, True), (lambda: 1 / 0, True)):
+        PlanStepMiddleware(lambda name: None, private_now=private_now).wrap_tool_call(request, lambda r: seen.append(GOAL_BARRED.get()))
+        assert seen[-1] is expected and GOAL_BARRED.get() is True  # set for the call, and put back (barred) after it
+
+
+def test_the_bar_on_a_goal_is_each_conversations_own_when_two_calls_run_at_once():
+    """Aura's condition on packet 14, round 2: a clean chat's call running at the same moment as a call from a chat
+    that has read private data must not lift that chat's bar, nor take it on. GOAL_BARRED is a ContextVar, set
+    around the call and reset in a `finally`, so each call's thread has its own value."""
+    import threading
+    from contextvars import ContextVar
+    from types import SimpleNamespace
+
+    from aura.middleware import PlanStepMiddleware
+    from aura.tools.web import GOAL_BARRED
+
+    assert isinstance(GOAL_BARRED, ContextVar)
+    both_inside = threading.Barrier(2, timeout=10)
+    seen: dict[str, list[bool]] = {"private": [], "clean": []}
+
+    def call_from(chat: str, private: bool) -> None:
+        def handler(request):
+            both_inside.wait()  # both calls are inside their handlers now
+            seen[chat].append(GOAL_BARRED.get())
+            both_inside.wait()  # and both still are when each reads it again
+            seen[chat].append(GOAL_BARRED.get())
+
+        request = SimpleNamespace(tool_call={"name": "crawl_site", "args": {}, "id": chat})
+        PlanStepMiddleware(lambda name: None, private_now=lambda: private).wrap_tool_call(request, handler)
+        seen[chat].append(GOAL_BARRED.get())  # after the call: put back
+
+    threads = [threading.Thread(target=call_from, args=("private", True)), threading.Thread(target=call_from, args=("clean", False))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+        assert not thread.is_alive()
+    assert seen == {"private": [True, True, True], "clean": [False, False, True]}  # and back to barred after each
+
+    def failing(request):
+        raise RuntimeError("the tool failed")
+
+    request = SimpleNamespace(tool_call={"name": "crawl_site", "args": {}, "id": "x"})
+    with pytest.raises(RuntimeError):
+        PlanStepMiddleware(lambda name: None, private_now=lambda: True).wrap_tool_call(request, failing)
+    assert GOAL_BARRED.get() is True  # reset even when the call raises
+
+
+def test_the_crawl_site_tool_takes_a_goal(settings, clean_conversation):
+    from aura.tools.web import WebReading, reading_tools
+
+    sites = _sites(settings)
+    sites.approve("docs.python.org", by="user")
+    fake = GoalReader()
+    crawl = next(t for t in reading_tools(WebReading(fake, sites, AuditLog(settings.audit_log))) if t.name == "crawl_site")
+    assert set(crawl.args) == {"url", "limit", "goal"} and "stay on this Mac" in crawl.description
+    out = crawl.invoke({"url": "https://docs.python.org/3/", "limit": 3, "goal": "logging"})
+    assert "chosen for 'logging'" in out and ("scrape_many", ) == tuple(k for k, _ in fake.calls if k == "scrape_many")
 
 
 def test_a_bad_address_is_refused_with_its_reason(settings):

@@ -1008,9 +1008,13 @@ public struct StagedSite: Codable, Sendable, Equatable {
     public let containerPath: String
     public let pages: Int
     public let denied: [String]
+    /// Whether the pages were chosen for a goal, and how many near-copies were left out. Nil from an older server.
+    public let ranked: Bool?
+    public let copies: Int?
 
-    public init(hostPath: String, containerPath: String, pages: Int, denied: [String]) {
+    public init(hostPath: String, containerPath: String, pages: Int, denied: [String], ranked: Bool? = nil, copies: Int? = nil) {
         self.hostPath = hostPath; self.containerPath = containerPath; self.pages = pages; self.denied = denied
+        self.ranked = ranked; self.copies = copies
     }
 }
 
@@ -2675,9 +2679,9 @@ public final class HOLStore {
     }
 
     /// Phase 4's "Stage a site": the server crawls up to 50 pages under `url` into Neo's Incoming.
-    public func stageSite(_ url: String) async throws -> NeoStagedSource {
+    public func stageSite(_ url: String, goal: String = "") async throws -> NeoStagedSource {
         guard let transport = transport() else { throw HOLSessionError("Aura isn't connected.") }
-        let staged = try await transport.stageSite(url)
+        let staged = try await transport.stageSite(url, goal: goal)
         return NeoStagedSource(kind: .url, submitted: url, hostPath: staged.hostPath, containerPath: staged.containerPath)
     }
 

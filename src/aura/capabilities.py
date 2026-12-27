@@ -19,7 +19,7 @@ from typing import Literal
 
 from langchain_core.tools import BaseTool, StructuredTool
 
-from aura.chat_skills import suggest
+from aura.chat_skills import PAIRED_TOOLS, suggest
 
 # none: runs; ask: an approval card; egress: a card for each call plus a single-use grant for the
 # exact words that leave the Mac (tools/egress.py).
@@ -289,6 +289,13 @@ def select(names: Iterable[str], text: str, skills: Iterable[Capability] = ()) -
         chosen = {n for n in chosen if known.get(n) is None or known[n].family != "Workshop"}
     elif not any(known[n].family == "Workshop" for n in chosen):
         chosen.update(suggest(text, [known[n] for n in names if n in known and known[n].owner == "skill"]))
+    for skill, tools in PAIRED_TOOLS.items():
+        if skill in chosen:
+            have = [tool for tool in tools if tool in names]
+            if have:
+                chosen.update(have)
+            else:  # the tool it would name is off or unavailable: the skill alone could only mislead
+                chosen.discard(skill)
     return chosen
 
 
