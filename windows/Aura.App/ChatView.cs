@@ -27,6 +27,8 @@ internal sealed class ChatView : Grid
     private string? cardShown;
     private bool wasRunning;
     private bool drawing;
+    private bool read;
+    private ChatCapacity? capacity;
 
     public ChatView(ConversationStore store, Server server, Action turnEnded)
     {
@@ -79,12 +81,18 @@ internal sealed class ChatView : Grid
         SetRow(row, 3);
         Children.Add(row);
 
+        // The view listens for as long as its store lives, shown or not. A tab's content is unloaded
+        // each time another tab is shown and loaded again on the way back, so a view that stopped
+        // listening when it was unloaded would never show the next line, or the card that waits.
         store.Changed += Changed;
-        Unloaded += (_, _) => store.Changed -= Changed;
         Loaded += async (_, _) =>
         {
             Draw();
-            await store.Load();
+            if (!read)
+            {
+                read = true;
+                await store.Load();
+            }
             await Room();
             input.Focus();
         };
@@ -141,6 +149,7 @@ internal sealed class ChatView : Grid
         {
             lines.Children.Clear();
             shown.Clear();
+            _ = Room();  // another conversation: the room for a message is counted again
         }
         for (var at = 0; at < now.Count; at++)
         {
@@ -148,7 +157,7 @@ internal sealed class ChatView : Grid
             {
                 if (!ReferenceEquals(shown[at].Line, now[at]) && shown[at].Line.Text != now[at].Text)
                 {
-                    shown[at].Text.Text = now[at].Text;
+                    shown[at].Text.Text = now[at].Text.TrimEnd();
                     shown[at] = (now[at], shown[at].Text);
                 }
                 continue;
@@ -178,6 +187,7 @@ internal sealed class ChatView : Grid
         send.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
         input.IsEnabled = card is null;
         Buttons();
+        RoomText();
         if (wasRunning && !running)
         {
             turnEnded();
@@ -191,7 +201,17 @@ internal sealed class ChatView : Grid
     /// <summary>How much the person can write in the next message, as the server counts it.</summary>
     private async Task Room()
     {
-        var (capacity, _) = await server.Read<ChatCapacity>(server.Asks.ChatCapacity);
+        var (counted, _) = await server.Read<ChatCapacity>(server.Asks.ChatCapacity);
+        if (counted is not null)
+        {
+            capacity = counted;
+            RoomText();
+        }
+    }
+
+    /// <summary>The line under the box: the room last counted, and whether a card waits now.</summary>
+    private void RoomText()
+    {
         if (capacity is null)
         {
             return;
@@ -205,7 +225,7 @@ internal sealed class ChatView : Grid
 
     private static (FrameworkElement Box, TextBlock Text) Bubble(Shown line)
     {
-        var text = new TextBlock { Text = line.Text, TextWrapping = TextWrapping.Wrap, FontSize = 14 };
+        var text = new TextBlock { Text = line.Text.TrimEnd(), TextWrapping = TextWrapping.Wrap, FontSize = 14 };  // a model often ends on blank lines
         var box = new Border { Child = text, Padding = new Thickness(12, 8, 12, 8), CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 4, 0, 4), MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left };
         switch (line.Kind)
         {

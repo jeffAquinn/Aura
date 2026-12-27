@@ -25,8 +25,12 @@ public sealed class HostTests
     [TestMethod]
     public void TheCommandInWslIsTheProvedOneAndTakesNoOtherArgument()
     {
-        Assert.AreEqual(new ServerCommand("wsl.exe", "-d Ubuntu -- bash -lc \"~/Aura/scripts/pc-server-scratch.sh\""), ServerCommand.InWsl("Ubuntu", ServerCommand.ScratchScript));
-        Assert.AreEqual(new ServerCommand("wsl.exe", "-- bash -lc \"~/Aura/scripts/pc-server-scratch.sh\""), ServerCommand.InWsl(null, ServerCommand.ScratchScript));
+        // WSL's own program by its full path: a bare name is looked for in the app's folder first.
+        var wsl = Path.Combine(Environment.SystemDirectory, "wsl.exe");
+        Assert.AreEqual(wsl, ServerCommand.Wsl);
+        Assert.IsTrue(!OperatingSystem.IsWindows() || Path.IsPathFullyQualified(wsl), wsl);
+        Assert.AreEqual(new ServerCommand(wsl, "-d Ubuntu -- bash -lc \"~/Aura/scripts/pc-server-scratch.sh\""), ServerCommand.InWsl("Ubuntu", ServerCommand.ScratchScript));
+        Assert.AreEqual(new ServerCommand(wsl, "-- bash -lc \"~/Aura/scripts/pc-server-scratch.sh\""), ServerCommand.InWsl(null, ServerCommand.ScratchScript));
         foreach (var distro in new[] { "", "Ubuntu --user root", "-u", "a\"b", "a;b", "a b", new string('a', 65) })
         {
             Assert.ThrowsExactly<ArgumentException>(() => ServerCommand.InWsl(distro, ServerCommand.ScratchScript), distro);
@@ -77,6 +81,15 @@ public sealed class HostTests
             TimeSpan.FromSeconds(90)));
         Assert.AreEqual("The server stopped before it was ready.", ended.Message);
         StringAssert.Contains(ended.Said, "no store for the keys");
+
+        // One that is gone before the token can be written to it is the same failure, whichever of
+        // the two notices it first: the write to a pipe nobody reads, or the end of its output.
+        for (var time = 0; time < 5; time++)
+        {
+            var gone = await Assert.ThrowsExactlyAsync<ServerStartException>(() => ServerHost.Start(
+                OperatingSystem.IsWindows() ? new ServerCommand("cmd.exe", "/c exit 1") : new ServerCommand("/bin/sh", "-c \"exit 1\""), TimeSpan.FromSeconds(90)));
+            Assert.AreEqual("The server stopped before it was ready.", gone.Message);
+        }
 
         var silent = await Assert.ThrowsExactlyAsync<ServerStartException>(() => ServerHost.Start(StandIn("not the line"), TimeSpan.FromSeconds(5)));
         Assert.AreEqual("The server didn't say it was ready in time.", silent.Message);

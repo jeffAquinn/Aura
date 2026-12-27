@@ -38,6 +38,7 @@ internal sealed class ChatsPane : DockPanel
         SetDock(archived, Dock.Bottom);
         Children.Add(archived);
 
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);  // a long title is cut short, not scrolled to
         list.MouseDoubleClick += (_, _) => Open();
         list.KeyDown += (_, key) =>
         {
@@ -58,8 +59,7 @@ internal sealed class ChatsPane : DockPanel
         list.ContextMenu = new ContextMenu();
         Children.Add(list);
 
-        chats.Changed += Changed;
-        Unloaded += (_, _) => chats.Changed -= Changed;
+        chats.Changed += Changed;  // for as long as the list lives, as the conversation's view does
         Loaded += async (_, _) => await chats.Load();
     }
 

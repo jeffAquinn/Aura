@@ -21,7 +21,7 @@
 | `containers-no-skips.log` | `scripts/check-junit-no-skips.py` on that run's report | 10 test cases, no skips |
 | `containers-demo.log` | `uv run --locked pytest -q tests/test_containment_demo.py -rs` | 3 passed |
 
-The ten, each against a real container: Python runs with numpy and pandas and reads the Vault; no network; the Vault is read-only; the Vault holds only the named files; the root file system is read-only and the host can't be seen; it runs unprivileged with no capabilities; file descriptors are limited; the memory limit is enforced; each run gets a fresh container; a timeout kills the container and leaves nothing behind.
+The ten, each against a real container: Python runs with numpy and pandas and reads the Vault; no network; the Vault is read-only; the Vault holds only the named files; the root file system is read-only (the same test also looks for the host, but only for a Mac's `/Users`: see below); it runs unprivileged with no capabilities; file descriptors are limited; the memory limit is enforced; each run gets a fresh container; a timeout kills the container and leaves nothing behind.
 
 The first of them built the image `aura-sandbox:1` (390 MB), which needs the network: Docker Hub and PyPI. Afterwards `docker ps -a` listed no container.
 
@@ -30,6 +30,7 @@ These are the `live` tests of `tests/test_sandbox.py`. They call no model and no
 ## What this doesn't show
 
 - **Which tests "the sandbox's own tests" are.** The guide doesn't list them. This run took them to be the tests of `tests/test_sandbox.py` that start a real container, plus the containment demonstration, which the inventory names. The demonstration starts no container: it was skipped elsewhere only for needing a git checkout, and passes here because this is one.
+- **That the host can't be seen from the container.** `test_root_filesystem_is_read_only_and_host_is_invisible` looks only for `/Users`, which is a Mac's folder and is never there in a WSL2 distro, so it would print `host hidden` here whatever the container could see. Nothing in this run looked for the distro's `/home`, for `/mnt/c`, or for the Docker socket from inside the container. An earlier version of this file listed "the host can't be seen" among the ten things shown; a code review on 2026-12-26 found that it wasn't. The test needs a Linux path to look for before this counts.
 - **Web reading.** No test starts the web reader's container on a real Docker, so nothing here proves it under rootless Docker. Its image was not built.
 - **The other tests that need a real Docker** (the terminal's container, the Developer's containers and network, the skill pipeline) were not run. They need the network, and some need a sign-in.
 - **gVisor.** Not installed. Aura passes no `--runtime`, so it would have to be the daemon's default.

@@ -34,8 +34,13 @@ public sealed record ServerCommand(string Program, string Arguments)
         {
             throw new ArgumentException("The server's script is named by its path in the distro: letters, digits, ., _, -, / and ~.", nameof(script));
         }
-        return new ServerCommand("wsl.exe", (distro is null ? "" : $"-d {distro} ") + $"-- bash -lc \"{script}\"");
+        return new ServerCommand(Wsl, (distro is null ? "" : $"-d {distro} ") + $"-- bash -lc \"{script}\"");
     }
+
+    /// <summary>WSL's own program, by its full path in the system folder. A bare name would be looked
+    /// for in the app's folder and the current one first, where another program could have left a
+    /// file of that name to be handed the token.</summary>
+    public static string Wsl => Path.Combine(Environment.SystemDirectory, "wsl.exe");
 }
 
 /// <summary>The line the server writes once it listens: `AURA_READY port=N`.</summary>
@@ -136,8 +141,17 @@ public sealed class ServerHost : IDisposable
             _ = host.KeepWhatItSays();
             var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
             process.StandardInput.NewLine = "\n";
-            await process.StandardInput.WriteLineAsync(token.AsMemory(), cancel);
-            await process.StandardInput.FlushAsync(cancel);  // and the pipe stays open: closing it is how the server is stopped
+            try
+            {
+                await process.StandardInput.WriteLineAsync(token.AsMemory(), cancel);
+                await process.StandardInput.FlushAsync(cancel);  // and the pipe stays open: closing it is how the server is stopped
+            }
+            catch (IOException)
+            {
+                // It went before it could be told the token: the pipe has nobody at its other end.
+                await Task.Delay(200, CancellationToken.None);  // let its last words arrive
+                throw new ServerStartException("The server stopped before it was ready.", host.Said);
+            }
 
             using var waited = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             waited.CancelAfter(limit ?? StartLimit);
