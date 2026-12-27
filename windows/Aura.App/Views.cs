@@ -101,6 +101,10 @@ internal sealed class ChangesView : Grid
             return;
         }
         var (detail, trouble) = await server.Read<ChangeDetail>(() => server.Asks.Change(change.Id));
+        if (list.SelectedItem is not ListBoxItem { Tag: Change now } || !ReferenceEquals(now, change))
+        {
+            return;  // another change was chosen while this one was read: its own answer is on its way
+        }
         if (detail is null)
         {
             (chosen, acts.IsEnabled, said.Text) = (null, false, trouble ?? "");
@@ -421,7 +425,8 @@ internal sealed class MoreView : DockPanel
 
     private async Task Load()
     {
-        shown.Text = what.SelectedIndex switch
+        var asked = what.SelectedIndex;
+        var text = asked switch
         {
             0 => await Read<Status>("/v1/status", Status),
             1 => await Read<Permissions>("/v1/permissions", Permissions),
@@ -430,6 +435,10 @@ internal sealed class MoreView : DockPanel
             4 => await Read<CustomServers>("/v1/mcp", Servers),
             _ => await Read<RemoteMessages>("/v1/messages", Messages),
         };
+        if (what.SelectedIndex == asked)
+        {
+            shown.Text = text;  // otherwise another was chosen meanwhile, and its own answer is shown
+        }
     }
 
     private async Task<string> Read<T>(string path, Func<T, string> say) where T : class

@@ -96,6 +96,7 @@
 "agency/__main__.py:snapshot_tree" = { where = "data dir (Agency)", from = "target = a mkdtemp copy folder under root = ~/Library/Application Support/Aura/Agency, which main() refuses when inside settings.vault_dir" }
 "agency/__main__.py:write_json" = { where = "data dir (Agency)", from = "path = root/ledger.json or the snapshot staging folder under root = ~/Library/Application Support/Aura/Agency" }
 "agents.py:AgentRegistry._save" = { where = "data dir", from = "approvals_path = settings.data_dir/agents.json (governor/workshop.py)" }
+"app_pipe.py:errors_to" = { where = "log dir", from = "path = settings.audit_log.parent/server.log (server.py main), opened to append: once the Windows app has been told the server is ready, descriptor 2 and the server's own errors go there and no longer up to the app" }
 "audit.py:AuditLog._across_processes" = { where = "log dir", from = "lock_path beside settings.audit_log" }
 "audit.py:AuditLog.record" = { where = "log dir", from = "self.path = settings.audit_log, one appended line per event" }
 "audit.py:write_head" = { where = "log dir and data dir", from = "AuditLog.head_path = settings.audit_log + .head; NeoLog heads = settings.data_dir/neo-log-heads" }
@@ -126,6 +127,7 @@
 "developer/web_mcp.py:call" = { where = "run dir (container mailbox)", from = "MAILBOX = env AURA_WEB_MAILBOX or /aura-web" }
 "connections/mcp_pins.py:PinStore._save" = { where = "data dir", from = "self.path = data_dir/custom-servers.json and self.history = data_dir/custom-servers-history: the custom servers the user approved and their pinned tool definitions, written whole through a temporary file; every saved version is also copied into the history (the newest 50 kept). No token is in it" }
 "connections/mcp_pins.py:PinStore._writable" = { where = "data dir", from = "an unreadable data_dir/custom-servers.json is renamed beside itself (custom-servers.json.unreadable-<time>) before the next change is saved, so it is never written over; nothing else is written" }
+"owner_check.py:_keep" = { where = "data dir", from = "data_dir/owner-key.json = settings.data_dir (holds.py main, off the Mac): the public half of the owner's key, written by the owner's enrol command only, through a temporary file beside it" }
 "permissions.py:PermissionStore._save" = { where = "data dir", from = "self.path = data_dir/permissions.json and self.history = data_dir/permissions-history: the user's own settings, written whole through a temporary file; every saved version is also copied into the history (the newest 50 kept), so the newest one there is what the file says" }
 "permissions.py:PermissionStore._load" = { where = "data dir", from = "an unreadable data_dir/permissions.json is renamed beside itself (permissions.json.unreadable-<time>) so the user can look at it, and all but the newest 5 of those are removed; nothing else is written" }
 "developer/workflow.py:Developer._write_record" = { where = "data dir", from = "folder = self.settings.data_dir/builds; written at a build's end, at the user's decision on its Audit Card, and for each finished build at start" }

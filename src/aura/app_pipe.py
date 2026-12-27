@@ -107,6 +107,8 @@ class AppPipe:
         with self._lock:
             self._waiting[ask_id] = (arrived, box)
         try:
+            if self.closed.is_set():  # it went between the look above and the waiting: nobody would wake this ask
+                raise AppStoreError("The app has gone, so its store can't be asked.")
             try:
                 self._send(frame(ASK, {**payload, "id": ask_id}))
             except ValueError as e:
@@ -178,29 +180,64 @@ class AppStore:
             raise KeyError(name)  # an error for a name it doesn't hold, as a backend's own
 
 
+class NotTheApp(Exception):
+    """What is at the other end of standard input or output is a terminal, not the app's pipe."""
+
+
+def _keep_to_itself() -> None:
+    """Mark this process as one whose descriptors no other process of the same user may open through
+    /proc (PR_SET_DUMPABLE off: Linux then gives /proc/<pid>/fd to root). Without it a child could
+    open the private pipe by its number there. Nothing is lost that Aura uses: a core dump would
+    hold keys in any case."""
+    if not sys.platform.startswith("linux"):
+        return
+    import ctypes
+
+    if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0) != 0:  # 4 is PR_SET_DUMPABLE
+        raise OSError(ctypes.get_errno(), "This process couldn't be closed to others of the same user (prctl).")
+
+
 def take_over() -> AppPipe:
-    """Make the pipe on descriptors 0 and 1 the server's alone. Both are copied to private
-    descriptors, which no child process inherits (PEP 446), and 0 and 1 are pointed at /dev/null.
+    """Make the pipe on descriptors 0, 1 and 2 the server's alone. Each is copied to a private
+    descriptor, which no child process inherits (PEP 446), and 0, 1 and 2 are pointed at /dev/null:
+    a child process reads nothing of the app's, and nothing it writes goes up to the app. The
+    server's own errors still go up, through `sys.stderr`, until `errors_to` moves them to the log.
     Call it once, before anything is read from standard input or a child process is started."""
+    if os.isatty(0) or os.isatty(1):
+        # Started by hand: every ask, and a key being set with it, would be written on the terminal.
+        raise NotTheApp("The app's store for keys is asked over the pipe the app starts the server with. "
+                        "This was started from a terminal, so there is no app to ask.")  # fmt: skip
+    _keep_to_itself()
     sys.stdout.flush()
-    inward, outward = os.dup(0), os.dup(1)
+    sys.stderr.flush()
+    inward, outward, errors = os.dup(0), os.dup(1), os.dup(2)
     null = os.open(os.devnull, os.O_RDWR)
     try:
-        os.dup2(null, 0)
-        os.dup2(null, 1)
+        for descriptor in (0, 1, 2):
+            os.dup2(null, descriptor)
     finally:
         os.close(null)
+    sys.stderr = os.fdopen(errors, "w", buffering=1, encoding="utf-8", errors="backslashreplace")
     return AppPipe(os.fdopen(inward, "rb"), os.fdopen(outward, "wb"))
 
 
 def errors_to(path: os.PathLike[str] | str) -> None:
-    """Point descriptor 2 at the server's log, once the app has been told the server is ready: what a
-    child process writes there no longer goes up to the app. Before that it carries the reason a
-    start failed, which the app shows."""
-    sys.stderr.flush()
+    """Point descriptor 2, and the descriptor under the server's own error stream, at the server's log, once the app has
+    been told the server is ready. Before that the server's errors carry the reason a start failed,
+    which the app shows; a child process's never went up."""
     target = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
+        sys.stderr.flush()
         os.dup2(target, 2)
+        # The stream stays the one it was, on a descriptor that is now the log's: a log handler made
+        # before this holds that stream and keeps writing. Nothing of the server's holds the app's
+        # error pipe any more, so the app's end sees that nothing more comes.
+        try:
+            private = sys.stderr.fileno()
+        except (OSError, ValueError, AttributeError):  # a stand-in with no descriptor: it has none to move
+            private = 2
+        if private != 2:
+            os.dup2(target, private, inheritable=False)
     finally:
         os.close(target)
 

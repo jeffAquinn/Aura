@@ -182,6 +182,10 @@ public sealed class PipeTests
         {
             Assert.IsNull(SecretDesk.Answer(line, store), line);
         }
+        // Text that is no text (half of a pair of surrogates) in the id or the name: not answered, or refused, and never thrown.
+        Assert.IsNull(SecretDesk.Answer("AURA_FRAME ask 50 {\"op\":\"get\",\"name\":\"tavily_api_key\",\"id\":\"\\ud800\"}", store));
+        var half = SecretDesk.Answer("AURA_FRAME ask 44 {\"op\":\"get\",\"name\":\"\\ud800\",\"id\":\"abcdef01\"}", store);
+        Assert.IsFalse(Frames.Read(half!)!.Payload.GetProperty("ok").GetBoolean());
         Assert.AreEqual(0, store.Asked.Count);
 
         static bool Ok(string? line) => Frames.Read(line!)!.Payload.GetProperty("ok").GetBoolean();
@@ -244,6 +248,27 @@ public sealed class PipeTests
             Assert.IsTrue(secrets.Delete("conn.notes.token"));
             Assert.IsFalse(entries.Held.Keys.Any(target => target.Contains("conn.notes", StringComparison.Ordinal)), string.Join(", ", entries.Held.Keys));
             Assert.IsNull(secrets.Get("conn.notes.token"));
+            // Parts left behind with no head (a delete or a write that stopped half-way) go with the next set or delete.
+            entries.Held["Aura/secret/conn.notes.token#2"] = [1, 2, 3];
+            entries.Held["Aura/secret/conn.notes.token#3"] = [4, 5, 6];
+            Assert.IsNull(secrets.Get("conn.notes.token"));
+            secrets.Set("conn.notes.token", "x");
+            Assert.AreEqual("x", secrets.Get("conn.notes.token"));
+            Assert.AreEqual(1, entries.Held.Keys.Count(target => target.Contains("conn.notes", StringComparison.Ordinal)));
+            entries.Held["Aura/secret/conn.notes.token#2"] = [1, 2, 3];
+            Assert.IsTrue(secrets.Delete("conn.notes.token"));
+            Assert.IsFalse(entries.Held.Keys.Any(target => target.Contains("conn.notes", StringComparison.Ordinal)));
+            // With gaps, as each leaves them: a delete stopped after parts 1 to 4 of 8, a write stopped after parts 8 to 5.
+            foreach (var part in new[] { 5, 6, 7, 8, ChunkedSecrets.MaxParts })
+            {
+                entries.Held[$"Aura/secret/conn.notes.token#{part}"] = [7];
+            }
+            Assert.IsFalse(secrets.Delete("conn.notes.token"), "there was no value");
+            Assert.IsFalse(entries.Held.Keys.Any(target => target.Contains("conn.notes", StringComparison.Ordinal)));
+            entries.Held["Aura/secret/conn.notes.token#6"] = [7];
+            secrets.Set("conn.notes.token", "y");
+            Assert.AreEqual(1, entries.Held.Keys.Count(target => target.Contains("conn.notes", StringComparison.Ordinal)));
+            Assert.IsTrue(secrets.Delete("conn.notes.token"));
 
             // A name that isn't Aura's is refused before any entry is touched.
             var before = entries.Held.Count;

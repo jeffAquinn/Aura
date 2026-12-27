@@ -82,15 +82,22 @@ internal sealed class MainWindow : Window
             Stopped(fault.Message, "");
             return;
         }
-        host.Stopped += () => Dispatcher.BeginInvoke(() =>
+        void Gone()
         {
-            if (!leaving)
+            if (!leaving && host is { } stopped)
             {
-                var said = host?.Said ?? "";
+                var said = stopped.Said;
                 LetGo();
                 Stopped("Aura's server stopped.", said);
             }
-        });
+        }
+
+        host.Stopped += () => Dispatcher.BeginInvoke(Gone);
+        if (host.HasStopped)
+        {
+            Gone();  // it went between saying it was ready and this line: nobody was listening yet
+            return;
+        }
         link = new ServerLink(host.Port);
         conversation = new ConversationStore(link, host.Asks);
         server = new Server(link, host.Asks);
@@ -109,6 +116,7 @@ internal sealed class MainWindow : Window
         var notice = Ui.Text(Notice(), 12.5, dim: true);
         notice.TextWrapping = TextWrapping.NoWrap;
         notice.TextTrimming = TextTrimming.CharacterEllipsis;
+        (state.Parent as Panel)?.Children.Remove(state);  // a second start: it is still in the first shell
         top.Children.Add(state);
         top.Children.Add(notice);
         DockPanel.SetDock(top, Dock.Top);
@@ -124,6 +132,7 @@ internal sealed class MainWindow : Window
         tabs.Items.Add(new TabItem { Header = "Sites", Content = new SitesView(server) });
         tabs.Items.Add(new TabItem { Header = "Models", Content = new ModelsView(server) });
         tabs.Items.Add(new TabItem { Header = "Keys", Content = new KeysView(keys) });
+        tabs.Items.Add(new TabItem { Header = "Owner check", Content = new OwnerCheckView(new HelloKey()) });
         tabs.Items.Add(new TabItem { Header = "More", Content = new MoreView(server) });
         all.Children.Add(tabs);
 
@@ -224,7 +233,12 @@ internal sealed class MainWindow : Window
         IsEnabled = false;
         try
         {
-            await Task.WhenAny(conversation.Close(card), Task.Delay(TimeSpan.FromSeconds(4)));
+            // The turn goes on after a deny and may end on another card: that one is denied too.
+            for (var round = 0; round < 4 && conversation?.Waiting is { } waits; round++)
+            {
+                await Task.WhenAny(conversation.Close(waits), Task.Delay(TimeSpan.FromSeconds(4)));
+                await Task.Delay(TimeSpan.FromMilliseconds(400));
+            }
         }
         catch (Exception fault) when (fault is not OutOfMemoryException)
         {

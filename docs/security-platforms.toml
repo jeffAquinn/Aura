@@ -33,7 +33,7 @@ linux = { proof = ["tests/test_first_seen.py::test_a_file_aura_never_made_starts
 [controls.hold-owner-command]
 what = "Only the owner, after authenticating, places or releases a hold."
 macos = { proof = ["tests/test_holds.py::test_owner_only_and_overlapping_holds", "tests/test_holds.py::test_reauth_denial_never_releases"] }
-linux = { blocks = "The owner command refuses off the Mac (holds.main), so no hold can be placed or released there. Its stand-in is the design's section 7: a challenge and answer between a terminal in the distro and the app's Owner check, with a key Windows Hello protects. Not built; to be proved on the PC." }
+linux = { blocks = "Off the Mac the owner command asks the owner's key (the design's section 7; src/aura/owner_check.py, tests/test_owner_check.py with software keys): a challenge printed in the distro's terminal, answered in the Windows app's Owner check by a key Windows Hello protects, and checked against the key enrolled with `python -m aura.holds enrol`. With no key enrolled every action is refused. Built on the PC, 2026-12-26, which the design left for after the proof; the key is RSA, because Windows Hello's store makes no other, so the answer is 342 characters and not 88. It blocks until the user has confirmed the PC's proof and Aura has reviewed the check." }
 
 [controls.vault-disk]
 what = "Off the Mac the Vault, the data folder, the audit log and the Developer's workspaces are on the distro's own ext4 disk, or Aura doesn't start."

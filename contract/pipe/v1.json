@@ -139,7 +139,7 @@
         "ok": true,
         "value": "{\"a\": \"line\nbreak, a quote \\\" and \u00e9\u2028 <+&'\"}"
       },
-      "line": "AURA_FRAME answer 146 {\"id\":\"0123456789abcdef\",\"ok\":true,\"value\":\"{\\u0022a\\u0022: \\u0022line\\nbreak, a quote \\\\\\u0022 and \\u00E9\\u2028 \\u003C\\u002B\\u0026\\u0027\\u0022}\"}"
+      "line": "AURA_FRAME answer 106 {\"id\":\"0123456789abcdef\",\"ok\":true,\"value\":\"{\\\"a\\\": \\\"line\\nbreak, a quote \\\\\\\" and \\u00E9\\u2028 <+&'\\\"}\"}"
     },
     {
       "payload": {

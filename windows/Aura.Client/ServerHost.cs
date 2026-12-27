@@ -100,6 +100,10 @@ public sealed class ServerHost : IDisposable
     /// the app itself let it go. It may come from any thread.</summary>
     public event Action? Stopped;
 
+    /// <summary>The server stopped by itself. A caller that listens to <see cref="Stopped"/> looks
+    /// here once it does: the server may have gone before anyone was listening.</summary>
+    public bool HasStopped { get; private set; }
+
     /// <summary>Once it was let go: it stopped when its pipe closed, and didn't have to be ended.</summary>
     public bool StoppedWithItsPipe { get; private set; }
 
@@ -133,6 +137,8 @@ public sealed class ServerHost : IDisposable
                 StandardInputEncoding = Plain,  // no byte-order mark before the token
                 StandardOutputEncoding = Plain,
                 StandardErrorEncoding = Plain,
+                // WSL's own messages (no such distro, WSL not installed) are UTF-16 unless it is told otherwise.
+                Environment = { ["WSL_UTF8"] = "1" },
             },
             EnableRaisingEvents = true,
         };
@@ -188,6 +194,10 @@ public sealed class ServerHost : IDisposable
                     break;
                 }
                 host.Serve(line);
+                if (!line.StartsWith("AURA_FRAME", StringComparison.Ordinal))
+                {
+                    host.Keep(line);  // what WSL or the script said in place of starting; never a frame, which may carry a key
+                }
             }
             _ = host.Drain();
             process.Exited += (_, _) => host.Ended();
@@ -249,18 +259,23 @@ public sealed class ServerHost : IDisposable
         {
             while (await process.StandardError.ReadLineAsync() is { } line)
             {
-                lock (gate)
-                {
-                    said.Enqueue(line.Length > 500 ? line[..500] : line);
-                    while (said.Count > 12)
-                    {
-                        said.Dequeue();
-                    }
-                }
+                Keep(line);
             }
         }
         catch (Exception fault) when (fault is IOException or ObjectDisposedException or InvalidOperationException)
         {
+        }
+    }
+
+    private void Keep(string line)
+    {
+        lock (gate)
+        {
+            said.Enqueue(line.Length > 500 ? line[..500] : line);
+            while (said.Count > 12)
+            {
+                said.Dequeue();
+            }
         }
     }
 
@@ -272,6 +287,7 @@ public sealed class ServerHost : IDisposable
             {
                 return;
             }
+            HasStopped = true;
         }
         Stopped?.Invoke();
     }
@@ -307,9 +323,13 @@ public sealed class ServerHost : IDisposable
                 process.WaitForExit(TimeSpan.FromSeconds(4));
             }
         }
-        catch (Exception fault) when (fault is InvalidOperationException or Win32Exception or NotSupportedException)
+        catch (Exception fault) when (fault is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
         {
+            // It had gone already, or part of what it started couldn't be ended: there is nothing more to do here.
         }
-        process.Dispose();
+        finally
+        {
+            process.Dispose();
+        }
     }
 }

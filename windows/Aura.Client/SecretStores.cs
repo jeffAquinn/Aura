@@ -120,10 +120,7 @@ public sealed class ChunkedSecrets(IEntries entries) : ISecretStore
                     entries.Write(Target(name, part), whole[from..Math.Min(whole.Length, from + entries.EntryBytes)]);
                 }
                 entries.Write(Target(name, 1), [.. headed, .. whole[..first]]);
-                for (var part = parts + 1; part <= before; part++)
-                {
-                    entries.Delete(Target(name, part));  // what a longer value left
-                }
+                Sweep(name, parts + 1);  // what a longer value left
             }
             finally
             {
@@ -138,11 +135,19 @@ public sealed class ChunkedSecrets(IEntries entries) : ISecretStore
         {
             var parts = Parts(name);
             var found = entries.Delete(Target(name, 1));  // the head first: from here there is no value
-            for (var part = 2; part <= parts; part++)
-            {
-                entries.Delete(Target(name, part));
-            }
+            Sweep(name, 2);
             return found;
+        }
+    }
+
+    /// <summary>Delete a name's parts from `from` on, every one a value could have: a write or a
+    /// delete that stopped half-way leaves parts with gaps between them (a write goes from the last
+    /// part down, a delete from the first up), so a missing part doesn't end it.</summary>
+    private void Sweep(string name, int from)
+    {
+        for (var part = Math.Max(2, from); part <= MaxParts; part++)
+        {
+            entries.Delete(Target(name, part));
         }
     }
 
@@ -284,17 +289,21 @@ public sealed class CredentialManager : IEntries
     }
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CredReadW(string target, uint type, uint flags, out IntPtr credential);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CredWriteW(ref Credential credential, uint flags);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CredDeleteW(string target, uint type, uint flags);
 
     [DllImport("advapi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern void CredFree(IntPtr credential);
 }

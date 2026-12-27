@@ -1,0 +1,124 @@
+{
+  "about": "The lines of the owner check off the Mac (the Windows design, section 7): the key line the Windows app shows, the challenge the owner command prints, and the answer the app gives. Held by tests/test_owner_check.py and by windows/Aura.Core.Tests. The key here is a test key made for these examples: it protects nothing and is enrolled nowhere.",
+  "seconds": 300,
+  "actions": [
+    "flag",
+    "release",
+    "trust-records",
+    "list",
+    "enrol",
+    "replace"
+  ],
+  "key": {
+    "line": "aura-owner-key-1.6mwb6KIjjfW6kFffPimEO9EobG4p78U3xa-PXdiCa3thBu_zyNVW0FGGeFSuV3PzNb5HiP-YclpRzilE3sImp89ZlFOjLVkjgL3uk-Z8FqdBJk-vWItaVQ-FS52xQBinr6-azGKbGsg2yuPtiRRNI4hzuzYzAt7WugnH93hwyKij_kFdxoQjafHoeyAt-iYhC41E2WT9eFYHEAr97145OkJHXQkYv2KXtc9etW_Az7SjMrhiOsPvxTJHd_xDK0z0ki8Y5tySLYzuV0z6jJ5lpCJqcW8Mj0jhX8NycSQd8AGT1lRnEIK2ow8CuhcP9CCcOv3wq79sOy3eBOh5tgWsQQ",
+    "fingerprint": "7c1035947445a840",
+    "digest": "7c1035947445a8408f44c7a011adebf73c2e5bedcf1be1435832da3006215f1c",
+    "modulus_hex": "ea6c1be8a2238df5ba9057df3e29843bd1286c6e29efc537c5af8f5dd8826b7b6106eff3c8d556d051867854ae5773f335be4788ff98725a51ce2944dec226a7cf599453a32d592380bdee93e67c16a741264faf588b5a550f854b9db14018a7afaf9acc629b1ac836cae3ed89144d238873bb363302ded6ba09c7f77870c8a8a3fe415dc6842369f1e87b202dfa26210b8d44d964fd785607100afdef5e393a42475d0918bf6297b5cf5eb56fc0cfb4a332b8623ac3efc5324777fc432b4cf4922f18e6dc922d8cee574cfa8c9e65a4226a716f0c8f48e15fc37271241df00193d654671082b6a30f02ba170ff4209c3afdf0abbf6c3b2dde04e879b605ac41",
+    "exponent": 65537
+  },
+  "challenges": [
+    {
+      "line": "aura-owner-1.flag.-.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+      "action": "flag",
+      "subject": "-",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "expires": 1798330000,
+      "signer": "7c1035947445a840",
+      "says": "Place a hold on a file. The terminal names the file.",
+      "answer": "orjR-vMomAI-Jhs3CuzM4bdKFj6zJBZczGHWVNu82kbhzyyRrInd4TVrYjb6R_xQcMtJ1JW_X_M-qch1RMyMlbyMf6D1LfE6MDGNAn15rPufulQEPYfrb0YJbhzSNO-nEMNY3c__wE1y2hrVDqSL7wiTfEVizcRaa9HGTH6Z13QqwRhwfedG5BmWiWUBRy9uJknhMxM_SbBEgvplvDeRtKilERcy5IlNTiK8ShnmbbfLb_O_pb2IWNGrMQnBj2faLsh9jXYVDqBlFh6Uld_OXtMs_LilbDOWh9EMPJFkSLeggPMXfEPtHPVGPmfqkMHhXiLrZKdyXrvX_4b6QPLzEg"
+    },
+    {
+      "line": "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+      "action": "release",
+      "subject": "3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "expires": 1798330000,
+      "signer": "7c1035947445a840",
+      "says": "Release case 3f2a9c0e\u2026 (3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b)",
+      "answer": "uOsKYO8ZLtkbgSPtqzzN5qHxUByCMKDad53t-E9M_XSXC7igcqq2BVjLI9QPRYMdzbtL0jYwRdgBWm41iCdcMnwkL9x-TpabxYD2Ht6nxcd5Pm8E79f1hisnIk_ypXtpJzc_5HvTngeqzeV7rVNvEyCYTDAS0qJxYOCBabJJpZ3zLcG5rM0aQWiiNDymL4A75jiuCTUD37QyRKE2NrkgWHUC_F1eT5n2lLc78vtrv3J-wrL4bcBElUrLHphwKh45aHDKe7yYcYQA6Ar-u5DwBFUjhWMhxT724fFqF4nmQ6CulXocqpSQOTXHjDL-km_NnEuvOPOqgliUXoGmkICSsg"
+    },
+    {
+      "line": "aura-owner-1.trust-records.-.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+      "action": "trust-records",
+      "subject": "-",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "expires": 1798330000,
+      "signer": "7c1035947445a840",
+      "says": "Take Aura's records of file use as complete again",
+      "answer": "pB7nhEz3DS8a9fT71_rY3_R_zduBq3-XaBpgi9h6kN2PM_6i4Ch-9U319zqybVgyjYCfOqhdWkZEHfxYQDuULuXJ3V8YsR9gdmdd2Y-ExZfkiTyIzJe8sgBKLub0sk2n4uWQI70HjmabrpJZzbT-eh6ALi82Zv60rCFLFQI-M5I2XlklmF12Y1hBzWmfxKZzPrrLzWhePNIYngz6ewD5lFn41FMe3ZRBINYFJebGArjFi4PLErPr4_PnJ-hNEtxxfuayno05WGZrQxj-un6W_tm0JoXsuyMTAbo19bDhnE3RME1z9JPbCmrafsUq2ig5IPTQB2JCFw--OcPMbyFqCQ"
+    },
+    {
+      "line": "aura-owner-1.list.-.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+      "action": "list",
+      "subject": "-",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "expires": 1798330000,
+      "signer": "7c1035947445a840",
+      "says": "List the active holds",
+      "answer": "urGvf4ja55GVzDYuXs32Mj9LySkNLKJc04YB1dlOfAgm06XmmbitRDD0OMv913TwkHKaz8pb2RE9TwxBs5Q9EJO_a4iOtPgloDFomqf-v6Rjl2eqmXKfHaj6o1e8iLDikNI_bt3Yc_El9NKwOuBGtLn67WREvxpnsNLgcsRd5d4eImJZ2cwSuA-P3lvPcnzxuXF4LCKqsLRyJg_v2VwFjLTvpfE65zLwMD7qMPxOFlW8xNYbJvXBurkelLgqkj0S3B36wbePAMFsfMtz_ttQrFRnROzMPc50YJoNgsopqzGC7eK5yIZ0zofOez01SYlcWKB-iLLWTRsEcp4bKgvyxQ"
+    },
+    {
+      "line": "aura-owner-1.enrol.7c1035947445a8408f44c7a011adebf73c2e5bedcf1be1435832da3006215f1c.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+      "action": "enrol",
+      "subject": "7c1035947445a8408f44c7a011adebf73c2e5bedcf1be1435832da3006215f1c",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "expires": 1798330000,
+      "signer": "7c1035947445a840",
+      "says": "Enrol this PC's key (7c1035947445a840) as the owner's key",
+      "answer": "I5QKLf3WjUfcghoiLduz8VLztAroDbgL-ZRo4adrP0hmO98ZMHvL-eHHb5FLzvjhJLgW0znI7U8kd_64Ns8_7fe7kZ8gI3F3KQ2Y-D7QP5dzxq1UOJ5TENsjGsP7PoDHGtsNRfhutPOKB-k0La4ySYkQHmkeyuM37ZHZ7X1rZHvJM0aW6QtJojqmIVmLwNXPWAOeTa-hiDjqIYd4k5HiN_A4X6jJICg7sw8oT3WTXQjLf0Zsd6Hn9-b-PdnmLsmHPeP8gj5KpqZejP50ybLXa3ZCehp418_vy-_6GTWutDvjn6OJ4Jo9jU6KxK__nJHINOw_58aNpcdKK0xRJZ_dJQ"
+    },
+    {
+      "line": "aura-owner-1.replace.b66aae96fdfe5aeb22d31a72da9a352001e46afe2ce774c5d2e36a4bef6d98a8.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+      "action": "replace",
+      "subject": "b66aae96fdfe5aeb22d31a72da9a352001e46afe2ce774c5d2e36a4bef6d98a8",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "expires": 1798330000,
+      "signer": "7c1035947445a840",
+      "says": "Replace the enrolled owner key with the key b66aae96fdfe5aeb",
+      "answer": "UTbyAfOUy2CR1nAtDrEN2IObU4kHJFvWZpNSNy1mpJUKoeNK8t2YJyszfpEchmlJEZ7UXWr-v8OqH3jbBSu_egRskeoISafsu4TPIe3zqH11OV8HSG0MFEV66ekXD7Mn7ooB4ePdNVq3PyX32MxmSGKmAunvIvyEXdwuqzZ-gKONoduTiaCOhCujTD3hPZWv3UVfVkfLio8kfBNLKPZHQdn7f68MJTmx0mNt0bFVx_TW8WYsx_A5T-GopJRVaE8B8eEnm5AFHjLnfHD4ZbB_1QoJODAH0LciKET2jlc4AQ38UtNt5Vua_xov8ZLBorBzLGSyJmaG1K4mDnNIrSItzA"
+    }
+  ],
+  "not_challenges": [
+    "",
+    "aura-owner-1",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840.x",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840 ",
+    " aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "AURA-OWNER-1.RELEASE.3F2A9C0E5B7D4E1F8A6B2C4D6E8F0A1B.AAECAWQFBGCICQOLDA0ODW.1798330000.7C1035947445A840",
+    "aura-owner-2.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.delete.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.Release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.release..AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.release.3F2A9C0E5B7D4E1F8A6B2C4D6E8F0A1B.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.release.../x.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.release.3f2a.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.release.-.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.release.7c1035947445a840.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.release.7c1035947445a8408f44c7a011adebf73c2e5bedcf1be1435832da3006215f1c.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.flag.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.enrol.7c1035947445a840.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.enrol.-.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b..1798330000.7c1035947445a840",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw==.1798330000.7c1035947445a840",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.short.1798330000.7c1035947445a840",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.soon.7c1035947445a840",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.-1.7c1035947445a840",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.17983300001798330000.7c1035947445a840",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.abc",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.7C1035947445A840",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000",
+    "aura-owner-1 release 3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b AAECAwQFBgcICQoLDA0ODw 1798330000 7c1035947445a840",
+    "aura-owner-key-1.6mwb6KIjjfW6kFffPimEO9EobG4p78U3xa-PXdiCa3thBu_zyNVW0FGGeFSuV3PzNb5HiP-YclpRzilE3sImp89ZlFOjLVkjgL3uk-Z8FqdBJk-vWItaVQ-FS52xQBinr6-azGKbGsg2yuPtiRRNI4hzuzYzAt7WugnH93hwyKij_kFdxoQjafHoeyAt-iYhC41E2WT9eFYHEAr97145OkJHXQkYv2KXtc9etW_Az7SjMrhiOsPvxTJHd_xDK0z0ki8Y5tySLYzuV0z6jJ5lpCJqcW8Mj0jhX8NycSQd8AGT1lRnEIK2ow8CuhcP9CCcOv3wq79sOy3eBOh5tgWsQQ"
+  ],
+  "not_keys": [
+    "",
+    "aura-owner-key-1",
+    "aura-owner-key-1.",
+    "aura-owner-key-2.6mwb6KIjjfW6kFffPimEO9EobG4p78U3xa-PXdiCa3thBu_zyNVW0FGGeFSuV3PzNb5HiP-YclpRzilE3sImp89ZlFOjLVkjgL3uk-Z8FqdBJk-vWItaVQ-FS52xQBinr6-azGKbGsg2yuPtiRRNI4hzuzYzAt7WugnH93hwyKij_kFdxoQjafHoeyAt-iYhC41E2WT9eFYHEAr97145OkJHXQkYv2KXtc9etW_Az7SjMrhiOsPvxTJHd_xDK0z0ki8Y5tySLYzuV0z6jJ5lpCJqcW8Mj0jhX8NycSQd8AGT1lRnEIK2ow8CuhcP9CCcOv3wq79sOy3eBOh5tgWsQQ",
+    "aura-owner-key-1.6mwb6KIjjfW6kFffPimEO9EobG4p78U3xa-PXdiCa3thBu_zyNVW0FGGeFSuV3PzNb5HiP-YclpRzilE3sImp89ZlFOjLVkjgL3uk-Z8FqdBJk-vWItaVQ-FS52xQBinr6-azGKbGsg2yuPtiRRNI4hzuzYzAt7WugnH93hwyKij_kFdxoQjafHoeyAt-iYhC41E2WT9eFYHEAr97145OkJHXQkYv2KXtc9etW_Az7SjMrhiOsPvxTJHd_xDK0z0ki8Y5tySLYzuV0z6jJ5lpCJqcW8Mj0jhX8NycSQd8AGT1lRnEIK2ow8CuhcP9CCcOv3wq79sOy3eBOh5tgWsQQ=",
+    "aura-owner-key-1.6mwb6KIjjfW6kFffPimEO9EobG4p78U3xa-PXdiCa3thBu_zyNVW0FGGeFSuV3PzNb5HiP-YclpRzilE3sImp89ZlFOjLVkjgL3uk-Z8FqdBJk-vWItaVQ-FS52xQBinr6-azGKbGsg2yuPtiRRNI4hzuzYzAt7WugnH93hwyKij_kFdxoQjafHoeyAt-iYhC41E2WT9eFYHEAr97145OkJHXQkYv2KXtc9etW_Az7SjMrhiOsPvxTJHd_xDK0z0ki8Y5tySLYzuV0z6jJ5lpCJqcW8Mj0jhX8NycSQd8AGT1lRnEIK2ow8CuhcP9CCcOv3wq79sOy3eBOh5tgWsQQ.x",
+    "aura-owner-key-1.AAAA",
+    "aura-owner-key-1.6mwb6KIjjfW6kFffPimEO9EobG4p78U3xa-PXdiCa3thBu_zyNVW0FGGeFSuV3PzNb5HiP-YclpRzilE3sImp89ZlFOjLVkjgL3uk-Z8FqdBJk-vWItaVQ-FS52xQBinr6-azGKbGsg2yuPtiRRNI4hzuzYzAt7WugnH93hwyKij_kFdxoQjafHoeyAt-iYhC41E2WT9eFYHEAr97145OkJHXQkYv2KXtc9etW_Az7SjMrhiOsPvxTJHd_xDK0z0ki8Y5tySLYzuV0z6jJ5lpCJqcW8Mj0jhX8NycSQd8AGT1lRnEIK2ow8CuhcP9CCcOv3wq79sOy3eBO",
+    "aura-owner-1.release.3f2a9c0e5b7d4e1f8a6b2c4d6e8f0a1b.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840"
+  ]
+}

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -215,6 +216,20 @@ def test_when_the_app_goes_the_pipe_says_so_and_nothing_waits_for_it():
         app.pipe.ask({"op": "get", "name": "anthropic_api_key"})
 
 
+def test_an_ask_made_just_as_the_app_goes_fails_at_once(monkeypatch):
+    # The app goes after the ask has looked and before it waits: the reader has already woken everyone
+    # it knew of, so the ask has to look again itself, or it would wait out its whole limit.
+    app = App(answer_seconds=30, answers=False)
+    app.close()
+    assert app.pipe.closed.wait(5)
+    looks = iter([False])
+    monkeypatch.setattr(app.pipe.closed, "is_set", lambda: next(looks, True))
+    began = time.monotonic()
+    with pytest.raises(AppStoreError, match="has gone"):
+        app.pipe.ask({"op": "get", "name": "anthropic_api_key"})
+    assert time.monotonic() - began < 5 and not app.pipe._waiting
+
+
 def test_the_apps_store_is_only_in_the_process_the_app_started(monkeypatch):
     monkeypatch.setattr(store, "_app_store", None)
     env = {"AURA_SECRETS_BACKEND": "app"}
@@ -235,44 +250,58 @@ def test_the_apps_store_is_only_in_the_process_the_app_started(monkeypatch):
 
 
 STARTED_BY_THE_APP = textwrap.dedent("""
-    import os, subprocess, sys
+    import logging, os, subprocess, sys
     from aura import app_pipe, secrets
     token, pipe = app_pipe.start_from_app()
+    print("the server's own error, before it is ready", file=sys.stderr)
+    # A log handler made before the server is ready, as uvicorn's is: it holds the error stream of that moment.
+    early = logging.getLogger("made-before-ready")
+    early.addHandler(logging.StreamHandler())
+    early.propagate = False
     # A child process started the way most of Aura's are: nothing said about its descriptors.
     child = subprocess.run([sys.executable, "-c", '''
     import os, sys
     got = sys.stdin.read()
     print("FROM THE CHILD", flush=True)
     os.write(1, b"AURA_FRAME answer 2 {}\\\\n")
-    pipes = []
+    os.write(2, b"FROM THE CHILD, AS AN ERROR\\\\n")
+    pipes, parents = [], "no /proc here"
     if os.path.isdir("/proc/self/fd"):
         for fd in os.listdir("/proc/self/fd"):
             try:
-                if os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:") and fd != "2":
+                if os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:"):
                     pipes.append(fd)
             except OSError:
                 pass
-    sys.stderr.write(f"child read {got!r} and holds pipes {pipes}\\\\n")
-    '''], check=True)
+        try:  # the server's own descriptors, by their numbers in /proc: the private pipe is among them
+            parents = sorted(os.listdir(f"/proc/{os.getppid()}/fd"))
+        except PermissionError:
+            parents = "closed to it"
+    with open(sys.argv[1], "w") as report:
+        report.write(f"child read {got!r}, holds pipes {pipes}, and the server's descriptors are {parents}")
+    ''', sys.argv[2]], check=True)
     print("FROM THE SERVER'S OWN PRINT", flush=True)
     key = secrets.Secrets().get("anthropic_api_key")
     secrets.Secrets().set("tavily_api_key", "tvly-" + "y" * 30)
     pipe.say(f"token={token} key={key}")
     pipe.say("AURA_READY port=4242")
     app_pipe.errors_to(sys.argv[1])
-    os.write(2, b"after ready, to the log\\n")
+    os.write(2, b"after ready, a child's error goes to the log\\n")
+    print("after ready, the server's own error goes to the log", file=sys.stderr)
+    early.error("after ready, an earlier handler's record goes to the log")
     pipe.closed.wait(20)
     sys.exit(0 if pipe.closed.is_set() else 9)
 """)
 
 
 def test_the_pipe_is_the_servers_alone_before_any_child_starts(tmp_path):
-    # Aura's condition, as its check: a child process that reads descriptor 0 and writes descriptor 1
-    # gets nothing and reaches nobody; the server's own prints don't reach the app; and the token,
-    # the keys and the ready line all travel on the private descriptors.
-    log = tmp_path / "server.log"
+    # Aura's condition, as its check: a child process that reads descriptor 0 and writes descriptors
+    # 1 and 2 gets nothing and reaches nobody, holds no pipe, and can't open the server's own through
+    # /proc; the server's own prints don't reach the app; and the token, the keys and the ready line
+    # all travel on the private descriptors.
+    log, report = tmp_path / "server.log", tmp_path / "child.txt"
     env = {**os.environ, "AURA_SECRETS_BACKEND": "app"}
-    server = subprocess.Popen([sys.executable, "-c", STARTED_BY_THE_APP, str(log)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    server = subprocess.Popen([sys.executable, "-c", STARTED_BY_THE_APP, str(log), str(report)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, env=env, cwd=ROOT)
     assert server.stdin and server.stdout and server.stderr
     server.stdin.write(b"t" * 64 + b"\nwhat a child must never read\n")
@@ -288,15 +317,45 @@ def test_the_pipe_is_the_servers_alone_before_any_child_starts(tmp_path):
             server.stdin.flush()
         if line.startswith(b"AURA_READY"):
             break
+    errors = server.stderr.read().decode()  # to its end: once it is ready the server lets go of the app's error stream
     server.stdin.close()  # the app goes: the server sees it and stops
     assert server.wait(30) == 0
-    errors = server.stderr.read().decode()
     plain = [line for line in seen if read_frame(line) is None]
     assert plain == [b"token=" + b"t" * 64 + b" key=sk-ant-" + b"k" * 40 + b"\n", b"AURA_READY port=4242\n"], (seen, errors)
     asked = [read_frame(line)[1] for line in seen if read_frame(line)]
     assert [(ask["op"], ask["name"]) for ask in asked] == [("get", "anthropic_api_key"), ("set", "tavily_api_key")]
-    assert "child read '' and holds pipes []" in errors, errors
-    assert "after ready" not in errors and "after ready, to the log" in log.read_text()
+    assert errors == "the server's own error, before it is ready\n", errors  # the reason a start failed would come this way
+    told = report.read_text()
+    assert told.startswith("child read '', holds pipes [], and the server's descriptors are "), told
+    if sys.platform.startswith("linux"):
+        assert told.endswith("closed to it"), told
+    written = log.read_text()
+    assert "after ready, a child's error goes to the log" in written and "after ready, the server's own error goes to the log" in written
+    assert "after ready, an earlier handler's record goes to the log" in written and "Logging error" not in written
+    assert "FROM THE CHILD" not in written
+
+
+@pytest.mark.parametrize("which", ["standard input", "standard output"])
+def test_started_from_a_terminal_it_refuses_before_a_key_could_be_written_there(which):
+    # By hand, with the app's store named: every ask, and a key being set with it, would be written
+    # on the terminal, or into whatever records it. There is no app to ask, so it stops.
+    master, terminal = os.openpty()
+    script = "from aura import app_pipe\ntry:\n    app_pipe.start_from_app()\nexcept app_pipe.NotTheApp as e:\n    raise SystemExit(f'refused: {e}')\n"
+    try:
+        server = subprocess.run([sys.executable, "-c", script], stdin=terminal if which == "standard input" else subprocess.DEVNULL,
+                                stdout=terminal if which == "standard output" else subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=ROOT, timeout=120, check=False)  # fmt: skip
+    finally:
+        os.close(terminal)
+        os.close(master)
+    assert server.returncode == 1 and b"refused: " in server.stderr and b"started from a terminal" in server.stderr
+    # And the server says the same and stops, before it has read its settings (server.main).
+    import inspect
+
+    from aura import server as aura_server
+
+    start = inspect.getsource(aura_server.main)
+    assert start.index("app_pipe.start_from_app()") < start.index("except app_pipe.NotTheApp as e:") < start.index("Settings.from_env()")
 
 
 def test_on_the_mac_and_in_a_scratch_run_the_pipe_is_left_as_it_was(monkeypatch):

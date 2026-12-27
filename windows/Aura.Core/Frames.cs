@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -49,8 +50,10 @@ public static class Frames
         }
     }
 
-    /// <summary>A frame's line, without its line break. The JSON is written with everything but
-    /// plain ASCII escaped. Throws where it would be over the limit.</summary>
+    /// <summary>A frame's line, without its line break. The JSON is written as the server writes
+    /// its own (json.dumps): a quote and a backslash with a backslash before them, control characters
+    /// and everything but plain ASCII as \uXXXX, and the rest as it is. So a value whose ask fitted a
+    /// frame fits the answer that carries it back. Throws where it would be over the limit.</summary>
     public static string Write(string kind, Action<Utf8JsonWriter> payload)
     {
         if (kind is not (Ask or Answer))
@@ -58,14 +61,23 @@ public static class Frames
             throw new ArgumentException("That isn't a kind of frame.", nameof(kind));
         }
         var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
         {
             writer.WriteStartObject();
             payload(writer);
             writer.WriteEndObject();
         }
-        var json = Encoding.ASCII.GetString(buffer.WrittenSpan);
-        if (!Ascii.IsValid(buffer.WrittenSpan) || json.Length > MaxBytes)
+        if (buffer.WrittenCount > MaxBytes)
+        {
+            throw new ArgumentException("That is too large for a frame.", nameof(payload));
+        }
+        // What that writer leaves as it is beyond plain ASCII is only ever inside a string, where an escape means the same.
+        var json = new StringBuilder(buffer.WrittenCount);
+        foreach (var unit in Encoding.UTF8.GetString(buffer.WrittenSpan))
+        {
+            _ = unit is >= ' ' and <= '~' ? json.Append(unit) : json.Append("\\u").Append(((int)unit).ToString("X4", CultureInfo.InvariantCulture));
+        }
+        if (json.Length > MaxBytes)
         {
             throw new ArgumentException("That is too large for a frame.", nameof(payload));
         }
@@ -138,22 +150,35 @@ public static class SecretDesk
     /// ask the app can answer (no frame, not an ask, no id): those are ignored.</summary>
     public static string? Answer(string line, ISecretStore store)
     {
-        if (Frames.Read(line) is not { Kind: Frames.Ask, Payload: var ask }
-            || Text(ask, "id") is not { Length: >= 1 and <= 64 } id || !id.All(char.IsAsciiLetterOrDigit))
+        string? id;
+        try
         {
-            return null;
+            if (Frames.Read(line) is not { Kind: Frames.Ask, Payload: var asked })
+            {
+                return null;
+            }
+            id = Text(asked, "id");
         }
+        catch (InvalidOperationException)
+        {
+            return null;  // text that is no text (half of a pair of surrogates): not an ask
+        }
+        return id is { Length: >= 1 and <= 64 } && id.All(char.IsAsciiLetterOrDigit) ? Answer(Frames.Read(line)!.Payload, id, store) : null;
+    }
+
+    private static string Answer(JsonElement ask, string id, ISecretStore store)
+    {
         var refused = Frames.Write(Frames.Answer, writer =>
         {
             writer.WriteString("id", id);
             writer.WriteBoolean("ok", false);
         });
-        if (Text(ask, "name") is not { } name || !SecretNames.IsAuras(name))
-        {
-            return refused;
-        }
         try
         {
+            if (Text(ask, "name") is not { } name || !SecretNames.IsAuras(name))
+            {
+                return refused;
+            }
             switch (Text(ask, "op"))
             {
                 case "get":

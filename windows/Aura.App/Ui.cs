@@ -54,9 +54,13 @@ internal static class Ui
         FontSize = 13,
     };
 
+    /// <summary>For text a person reads in a box: quotes, `&`, `<`, `+` and letters of other
+    /// languages as themselves. It is never put into a page, so nothing needs escaping for one.</summary>
+    private static readonly JsonSerializerOptions Readable = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     public static string Pretty(JsonElement value)
     {
-        var text = JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true });
+        var text = JsonSerializer.Serialize(value, Readable);
         return text.Length > 6000 ? text[..6000] + "\n…" : text;
     }
 

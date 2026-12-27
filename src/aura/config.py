@@ -245,12 +245,18 @@ class Settings:
         doesn't pass here: scripts/ are the developer's tools, run with scratch folders."""
         from aura.secrets import backend_problem
 
+        return self.places_problem() or backend_problem()
+
+    def places_problem(self) -> str | None:
+        """The half of `start_problem` that is about where things are kept, for a command that uses
+        no key of Aura's: the owner command (holds.main), which off the Mac is run from a terminal,
+        where the app's store for keys can't be reached and isn't needed."""
         for what, place in (("The Vault", self.vault_dir), ("Aura's data folder", self.data_dir),
                             ("Aura's audit log", self.audit_log.parent), ("The Developer's workspace folder", self.dev_dir)):
             if problem := platform_paths.disk_problem(place, what):
                 return problem
         # What Aura removes goes beside the Vault there: on its disk, in a folder Aura can make and keep.
-        return platform_paths.removed_problem(self.vault_dir) or backend_problem()
+        return platform_paths.removed_problem(self.vault_dir)
 
     @property
     def staging_dir(self) -> Path:

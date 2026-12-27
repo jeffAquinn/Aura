@@ -210,7 +210,9 @@ def test_a_link_that_leads_back_to_itself_is_refused_in_words(tmp_path):
 def test_every_command_that_reads_the_settings_asks_the_start_up_question():
     # Aura's answer on packet 2: a new way in that builds the settings and doesn't ask is a way
     # round both refusals. The commands are the files in src/aura that define main() and read the
-    # settings; brain.py reads them for whoever built it, and holds.main refuses off the Mac itself.
+    # settings; brain.py reads them for whoever built it. holds.main uses no key of Aura's and is run
+    # from a terminal, where the app's store can't be reached: off the Mac it asks the half about
+    # places, before the owner's key is read or asked anything (the Windows design, section 7).
     source = Path(__file__).resolve().parents[1] / "src" / "aura"
     reads = {path.relative_to(source).as_posix() for path in source.rglob("*.py") if "Settings.from_env()" in path.read_text()}
     assert reads == {"server.py", "main.py", "moments/__main__.py", "synthesis.py", "agency/__main__.py", "brain.py", "holds.py"}
@@ -218,4 +220,7 @@ def test_every_command_that_reads_the_settings_asks_the_start_up_question():
         text = (source / name).read_text()
         assert ".start_problem()" in text, f"{name} reads the settings and never asks whether Aura may start here"
         assert text.index("Settings.from_env()") < text.index(".start_problem()") < text.index("Settings.from_env()") + 400, name
-    assert 'sys.platform != "darwin"' in (source / "holds.py").read_text()
+    owner = (source / "holds.py").read_text()
+    assert owner.index('if sys.platform != "darwin":') < owner.index("settings.places_problem()") < owner.index("owner_check.")
+    config = (source / "config.py").read_text()
+    assert "return self.places_problem() or backend_problem()" in config  # the server's question still asks both halves

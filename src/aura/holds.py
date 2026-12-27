@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from aura import personal_data
+from aura import owner_check, personal_data
 from aura.audit import AuditLog, acting_as, asked_by, current_actor
 from aura.first_seen import FirstSeen
 
@@ -407,7 +407,12 @@ class OwnerCases(HoldStore):
 
 
 def main() -> int:
-    """Run only from the owner's Mac terminal. Never accept a remote confirmation."""
+    """Run only from the owner's terminal, on the machine. Never accept a remote confirmation.
+
+    On the Mac macOS authenticates the owner. Off the Mac the owner's key answers a challenge
+    (owner_check: the Windows design, section 7): the key is one Windows Hello protects, held by the
+    Windows app, and its public half is enrolled here with `enrol`. With no key enrolled every
+    action is refused."""
     import argparse
 
     from aura.config import Settings
@@ -420,15 +425,30 @@ def main() -> int:
     # Security T4: after the records of file use were lost or damaged, every answer is "scope uncertain"
     # while a hold is active. This is the user's recorded decision to take them as complete again.
     action.add_parser("trust-records")
+    # Off the Mac: enrol the owner's key, from the line the Windows app shows. Never a route.
+    action.add_parser("enrol")
     args = parser.parse_args()
-    if (not sys.stdin.isatty() or not sys.stdout.isatty() or asked_by() != "user"
-            or current_actor() != "aura" or sys.platform != "darwin"):
+    if not sys.stdin.isatty() or not sys.stdout.isatty() or asked_by() != "user" or current_actor() != "aura":
         return 1
     helper = Path(__file__).resolve().parents[2] / "scripts/security-holds.swift"
     try:
-        if subprocess.run(["/usr/bin/swift", str(helper), args.action], timeout=120, check=False).returncode:
-            return 1
-        settings = Settings.from_env()
+        if sys.platform != "darwin":
+            settings = Settings.from_env()
+            if problem := settings.places_problem():  # the same disks the server asks for, before anything is read
+                print(f"aura.holds: {problem}", file=sys.stderr)
+                return 1
+            if args.action == "enrol":
+                with acting_as("user"):
+                    return 0 if owner_check.enrol(settings.data_dir, record=AuditLog(settings.audit_log).record) else 1
+            if not owner_check.confirm(settings.data_dir, args.action, args.case if args.action == "release" else "-"):
+                return 1
+        else:
+            if args.action == "enrol":
+                print("On the Mac, macOS asks who you are: there is no key to enrol.", file=sys.stderr)
+                return 1
+            if subprocess.run(["/usr/bin/swift", str(helper), args.action], timeout=120, check=False).returncode:
+                return 1
+            settings = Settings.from_env()
         store = OwnerCases(settings.data_dir, settings.vault_dir)
         with acting_as("user"):
             # The audit entry names the case only: no path or digest leaves the private ledger (T2).

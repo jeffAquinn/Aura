@@ -4590,7 +4590,10 @@ def main() -> None:
     app_side = None  # the app's pipe, where the app holds Aura's keys (the Windows design, section 5)
     if launched_by_app and app_store_named():
         # Before anything else, and before any child process: the pipe becomes the server's alone.
-        token, app_side = app_pipe.start_from_app()
+        try:
+            token, app_side = app_pipe.start_from_app()
+        except app_pipe.NotTheApp as e:
+            sys.exit(f"aura-server: {e}")
     elif launched_by_app:
         token = sys.stdin.readline().strip()
     if len(token) < MIN_TOKEN_CHARS:
