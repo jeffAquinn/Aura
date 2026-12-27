@@ -652,3 +652,276 @@ def test_enforced_direct_make_plan_cannot_bypass_resolver(settings):
     assert not any(isinstance(e, ApprovalNeeded) for e in events)
     assert not aura.toolbox.plans.active()
     assert "intent" in results(aura, "make_plan")[0].lower()
+
+
+# ── a review step holds back every later step (Aura's ruling on packet 10, 2026-12-26) ──
+
+REVIEW_FIRST = [{"does": "Find notes", "tool": "search_vault", "done_when": "listed"},
+                {"does": "Check the outline with the user", "tool": "review", "after": [1], "done_when": "approved"},
+                {"does": "Make the folder", "tool": "create_folder", "done_when": "made"}]  # names nothing in `after`
+
+
+def test_a_later_step_that_names_no_review_still_waits_for_the_review_card(settings):
+    # s3 doesn't name the review in `after`, so it could start while the review's card waited: its tool
+    # ran, and its step was counted, for work the person might have stopped with the card's Stop.
+    from aura.tools.plans import focus, off_path, progress, step_for
+
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    aura, _ = make_aura(settings, tool_turn(plan_call(REVIEW_FIRST)),
+                        tool_turn(call("search_vault", query="tide")),
+                        tool_turn(call("finish_step", step="s1", outcome="done", summary="none found")),
+                        tool_turn(call("review_step", step="s2", note="Is a three-part outline right?")),
+                        tool_turn(call("create_folder", path="Tides")),
+                        AIMessage("ok"))
+    list(aura.stream("Make a plan for a note on tides."))
+    card = list(aura.resume([True]))[-1]  # the plan card, then the review's card
+    assert card.actions[0].tool == "review_step"
+    store = aura.toolbox.plans
+    plan = running_plan(aura)
+    assert (plan.steps["s2"].status, plan.steps["s3"].status) == ("waiting", "pending")
+    # While the review waits, nothing takes the later step up, by any way in.
+    assert plan.ready() == [] and step_for(plan, "create_folder") is None
+    assert "create_folder" not in focus(store) and "review_step" in focus(store)
+    aura._plan_steps.started("create_folder")  # its tool about to run starts no step
+    aura._plan_steps.carded("create_folder", {"path": "Tides"})  # nor does a card raised for it
+    assert running_plan(aura).steps["s3"].status == "pending" and aura._plan_steps.line("create_folder") is None
+    # Where the plan's path is enforced (the guided path), the step's tool is refused by name.
+    assert off_path(store, "create_folder") == ("create_folder belongs to step s3 of the plan, which comes after s2. "
+                                                "The step up now is s2: Check the outline with the user (call review_step).")
+    text = progress(plan, store)
+    assert "Waiting for the user on s2" in text and "Next:" not in text
+    # Continue: the later step starts, and its own card names it.
+    write = list(aura.resume([True]))[-1]
+    assert write.actions[0].tool == "create_folder" and write.actions[0].step["step"] == "s3"
+    plan = running_plan(aura)
+    assert (plan.steps["s2"].status, plan.steps["s3"].status) == ("done", "waiting")
+
+
+def test_the_models_own_finish_of_a_later_step_is_refused_while_the_review_is_up(settings):
+    # The review is ready and its card hasn't been raised: the model goes for the later step first.
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    later = [*REVIEW_FIRST[:2], {"does": "Draft the note", "tool": "think", "done_when": "a draft"}]
+    aura, _ = make_aura(settings, tool_turn(plan_call(later)),
+                        tool_turn(call("search_vault", query="tide")),
+                        tool_turn(call("finish_step", step="s1", outcome="done", summary="none found")),
+                        tool_turn(call("finish_step", step="s3", outcome="done", summary="drafted")),
+                        AIMessage("ok"))
+    list(aura.stream("Make a plan for a note on tides."))
+    list(aura.resume([True]))
+    said = results(aura, "finish_step")[-1]
+    assert said.startswith("Not recorded: step s3 can't start: it comes after the review step s2, which the user hasn't passed yet")
+    assert "Next: s2, Check the outline with the user: a review. Call review_step" in said
+    plan = running_plan(aura)
+    assert (plan.steps["s2"].status, plan.steps["s3"].status, plan.steps["s3"].attempts) == ("pending", "pending", 0)
+
+
+def test_a_failed_later_steps_retry_waits_for_the_review_too():
+    # A retry is a start. A step that failed before the review came up is not taken up again while it is up.
+    from aura.plans import make
+    from aura.tools.plans import _current, progress, step_for
+
+    plan = make("Write a note", [{"does": "Find notes", "tool": "search_vault", "done_when": "listed"},
+                                 {"does": "Check with the user", "tool": "review", "after": [1], "done_when": "approved"},
+                                 {"does": "Fetch a source", "tool": "web_search", "done_when": "fetched"}],
+                {"search_vault", "web_search"}, plan_id="p-test")
+    plan.start("s1")
+    plan.start("s3")
+    plan.finish("s3", "failed", "the site was down")
+    assert step_for(plan, "web_search").id == "s3"  # the review isn't up: its retry is the call
+    plan.finish("s1", "done", "three notes", evidence="call-1")
+    assert [s.id for s in _current(plan)] == ["s2"] and step_for(plan, "web_search") is None
+    assert "Retry it now" not in progress(plan) and "Next: s2" in progress(plan)  # the review's line, and no retry's
+    plan.start("s2")
+    plan.wait("s2")
+    plan.finish("s2", "done", "The user pressed Continue on the review card.")
+    assert step_for(plan, "web_search").id == "s3" and "Step s3 failed. Retry it now" in progress(plan)
+
+
+def test_the_tool_of_a_failed_step_whose_retry_waits_for_a_review_is_refused_on_the_guided_path(tmp_path):
+    from aura.audit import AuditLog
+    from aura.plans import PlanStore, make
+    from aura.state import StateStore
+    from aura.tools.plans import off_path
+
+    store = PlanStore(StateStore(tmp_path / "state.sqlite"), AuditLog(tmp_path / "audit.jsonl"))
+    plan = store.create(make("Write a note", [{"does": "Find notes", "tool": "search_vault", "done_when": "listed"},
+                                              {"does": "Check with the user", "tool": "review", "after": [1], "done_when": "approved"},
+                                              {"does": "Fetch a source", "tool": "web_search", "done_when": "fetched"}],
+                             {"search_vault", "web_search"}))
+
+    def before_the_review(p):
+        p.start("s1")
+        p.start("s3")
+        p.finish("s3", "failed", "the site was down")
+
+    store.change(plan.id, before_the_review)
+    assert off_path(store, "web_search") is None  # the review isn't up: the call is the step's retry
+    store.change(plan.id, lambda p: p.finish("s1", "done", "three notes", evidence="call-1"))
+    assert off_path(store, "web_search") == ("web_search belongs to step s3 of the plan, which comes after s2. "
+                                             "The step up now is s2: Check with the user (call review_step).")
+    assert store.get(plan.id).steps["s2"].detours == 0  # refused by name, never counted as a detour against the review
+
+
+# ── calls that belong to no step never pass a review (code review of packet 10, 2026-12-26) ──
+
+
+def plan_store(tmp_path, steps, tools):
+    from aura.audit import AuditLog
+    from aura.plans import PlanStore, make
+    from aura.state import StateStore
+
+    store = PlanStore(StateStore(tmp_path / "state.sqlite"), AuditLog(tmp_path / "audit.jsonl"))
+    return store, store.create(make("Write a note", steps, tools))
+
+
+@pytest.mark.parametrize("card", ["not raised yet", "waits", "dropped with a stopped turn"])
+def test_calls_that_belong_to_no_step_never_fail_the_review_that_is_up_or_release_what_it_holds_back(tmp_path, card):
+    # The older detour rule counted such calls against the step that is up and failed it with "no
+    # progress" after STEP_DETOURS of them. A failed review isn't up, so five read_file calls let the
+    # later step start with the review never passed, and its card could not be raised again.
+    from aura.plans import STEP_DETOURS
+    from aura.tools.plans import focus, off_path, progress, review_ready
+
+    store, plan = plan_store(tmp_path, [{"does": "Find notes", "tool": "search_vault", "done_when": "listed"},
+                                        {"does": "Check with the user", "tool": "review", "after": [1], "done_when": "approved"},
+                                        {"does": "Make the folder", "tool": "create_folder", "done_when": "made"}],
+                             {"search_vault", "create_folder", "read_file"})
+
+    def to_the_review(p):
+        p.start("s1")
+        p.finish("s1", "done", "three notes", evidence="call-1")
+        if card != "not raised yet":
+            p.start("s2")
+            p.wait("s2")
+        if card == "dropped with a stopped turn":
+            p.resume("s2")
+
+    before = store.change(plan.id, to_the_review).steps["s2"].status
+    assert [off_path(store, "read_file") for _ in range(2 * STEP_DETOURS + 2)] == [None] * (2 * STEP_DETOURS + 2)
+    plan = store.get(plan.id)
+    review = plan.steps["s2"]
+    assert (review.status, review.detours, review.outcome, review.attempts) == (before, 0, None, int(card != "not raised yet"))
+    assert plan.state == "running" and not plan.escalated
+    # The later step is still held back, by every way in, and the review's card can still be raised.
+    assert plan.steps["s3"].status == "pending" and plan.held_back(plan.steps["s3"]) is review
+    assert [s.id for s in plan.ready()] == (["s2"] if card == "not raised yet" else [])
+    assert off_path(store, "create_folder").startswith("create_folder belongs to step s3 of the plan, which comes after s2.")
+    assert review_ready(store, "s2") and "review_step" in focus(store) and "create_folder" not in focus(store)
+    assert "no progress" not in progress(plan, store) and "Next: s3" not in progress(plan, store)
+
+
+def test_a_step_that_runs_beside_a_review_still_answers_for_its_own_detours(tmp_path):
+    # The rule that stays: a step that was running before the review came up fails after STEP_DETOURS
+    # calls that weren't its tool. Only the review is never counted against.
+    from aura.plans import STEP_DETOURS
+    from aura.tools.plans import off_path
+
+    store, plan = plan_store(tmp_path, [{"does": "Check with the user", "tool": "review", "done_when": "approved"},
+                                        {"does": "Fetch a source", "tool": "web_search", "done_when": "fetched"}],
+                             {"web_search", "read_file"})
+    plan.steps["s2"].status, plan.steps["s2"].attempts = "running", 1  # as stored from before reviews held steps back
+    plan.steps["s1"].status, plan.steps["s1"].attempts = "waiting", 1
+    store.save(plan, words=False)
+    said = [off_path(store, "read_file") for _ in range(STEP_DETOURS + 1)]
+    assert said[:-1] == [None] * STEP_DETOURS and said[-1].startswith("Step s2 made no progress")
+    plan = store.get(plan.id)
+    assert (plan.steps["s1"].status, plan.steps["s1"].detours) == ("waiting", 0)
+    assert (plan.steps["s2"].status, plan.steps["s2"].detours) == ("failed", STEP_DETOURS + 1)
+
+
+# ── a hold that voids the card of a step's retry, or of one of two steps with the same tool ──
+
+HOLD_NOTE = "A security hold stopped this work; nothing was carried out."
+
+
+def test_a_failed_step_whose_retrys_card_a_hold_voided_is_not_retried_and_the_plan_stops_and_asks(tmp_path):
+    # A card raised for a failed step's retry leaves the step failed (`carded`), and `voided` looked
+    # only at a waiting step: the plan kept running and said "Retry it now, without asking the user".
+    from aura.tools.plans import PlanSteps, focus, progress
+
+    store, plan = plan_store(tmp_path, [{"does": "Save the note", "tool": "write_file", "done_when": "saved"},
+                                        {"does": "Tell the user", "tool": "think", "after": [1], "done_when": "told"}],
+                             {"write_file"})
+
+    def failed_once(p):
+        p.start("s1")
+        p.finish("s1", "failed", "the folder is missing")
+
+    store.change(plan.id, failed_once)
+    steps = PlanSteps(store)
+    steps.carded("write_file", {"path": "note.md"})  # the retry's card is up
+    assert store.get(plan.id).steps["s1"].status == "failed" and "Retry it now" in progress(store.get(plan.id), store)
+    steps.voided("write_file", HOLD_NOTE, {"path": "note.md"})
+    plan = store.get(plan.id)
+    step = plan.steps["s1"]
+    assert (step.status, step.outcome, step.summary, step.attempts) == ("failed", "failed", HOLD_NOTE, 1)
+    assert plan.state == "escalated" and plan.escalated == "a security hold stopped step s1" and store.active() == []
+    assert [s.status for s in plan.steps.values()] == ["failed", "skipped"]
+    text = progress(plan, store)
+    assert "This plan stopped itself: a security hold stopped step s1." in text and "Retry it now" not in text
+    assert focus(store) is None
+    steps.voided("write_file", HOLD_NOTE)  # asked again, nothing is left to change
+    assert store.get(plan.id).steps["s1"].failures == step.failures
+
+
+def test_a_failed_step_with_no_retry_left_is_left_as_it_is_by_a_voided_card(tmp_path):
+    # Only the step the card was for is failed by it. A step that failed its retry has no card of its
+    # own: a call of its tool belongs to no step, and the plan's re-plan is still the next move.
+    from aura.tools.plans import PlanSteps
+
+    store, plan = plan_store(tmp_path, [{"does": "Save the note", "tool": "write_file", "done_when": "saved"}], {"write_file"})
+
+    def failed_twice(p):
+        p.start("s1")
+        p.finish("s1", "failed", "the folder is missing")
+        p.retry("s1", Ruling_("s1"))
+        p.start("s1")
+        p.finish("s1", "failed", "the disk is full")
+
+    store.change(plan.id, failed_twice)
+    before = store.get(plan.id).to_dict()
+    PlanSteps(store).voided("write_file", HOLD_NOTE)
+    after = store.get(plan.id).to_dict()
+    assert {k: v for k, v in after.items() if k != "version"} == {k: v for k, v in before.items() if k != "version"}
+
+
+def Ruling_(step_id):
+    from aura.plans import Ruling
+
+    return Ruling(step_id, "tried again", "the first attempt failed", "one more call")
+
+
+def test_of_two_steps_with_the_same_tool_the_one_waiting_at_the_voided_card_is_the_one_failed(tmp_path):
+    # `step_for` takes the first step with the tool that is running or waiting. With an earlier one
+    # running, the step that waited at the card was passed over, and nothing was failed.
+    from aura.tools.plans import PlanSteps
+
+    store, plan = plan_store(tmp_path, [{"does": "Save the outline", "tool": "write_file", "done_when": "saved"},
+                                        {"does": "Save the note", "tool": "write_file", "done_when": "saved"}], {"write_file"})
+
+    def one_runs_one_waits(p):
+        p.start("s1")  # cut short by an earlier stop: running, at no card
+        p.start("s2")
+        p.wait("s2")
+
+    store.change(plan.id, one_runs_one_waits)
+    PlanSteps(store).voided("write_file", HOLD_NOTE, {"path": "note.md"})
+    plan = store.get(plan.id)
+    assert [(s.status, s.summary) for s in plan.steps.values()] == [("skipped", ""), ("failed", HOLD_NOTE)]
+    assert plan.escalated == "a security hold stopped step s2"
+
+
+def test_a_running_step_is_failed_by_a_voided_card_only_when_its_own_tool_raised_that_card(tmp_path):
+    # A Developer's step is running, not waiting, while the card of its changes is up: the tool raised
+    # that card itself. Any other running step is at no card, and a voided card is not its own.
+    from aura.tools.plans import PlanSteps
+
+    store, plan = plan_store(tmp_path, [{"does": "File the note", "tool": "ask_developer", "done_when": "filed"}], {"ask_developer"})
+    store.change(plan.id, lambda p: p.start("s1"))
+    steps = PlanSteps(store)
+    steps.voided("ask_developer", HOLD_NOTE)
+    assert store.get(plan.id).steps["s1"].status == "running" and store.active() != []
+    steps.voided("ask_developer", HOLD_NOTE, running=True)
+    plan = store.get(plan.id)
+    assert (plan.steps["s1"].status, plan.steps["s1"].summary) == ("failed", HOLD_NOTE)
+    assert plan.escalated == "a security hold stopped step s1" and store.active() == []

@@ -327,7 +327,9 @@ def progress(plan: Plan, store: PlanStore | None = None) -> str:
     else:
         if (failed := plan.failed_step()) is not None:  # self-correction (T4): no need to ask the user
             move, _ = plan.verdict(failed)
-            if move == RETRY:
+            if move == RETRY and plan.held_back(failed) is not None:
+                pass  # a retry is a start: it waits for the review that is up, and that review's line is below
+            elif move == RETRY:
                 again = "work it out again" if failed.tool == THINK else f"call {failed.tool} again"
                 proof = (f", then {PYTHON_TOOL} with exactly the step's check code" if failed.check.get("kind") == "python" else "")
                 lines.append(f"Step {failed.id} failed. Retry it now, without asking the user: {again} "
@@ -699,9 +701,15 @@ def step_for(plan: Plan, tool_name: str) -> Step | None:
         if s.tool == tool_name and s.status in (RUNNING, WAITING):
             return s
     for s in plan.steps.values():  # T4: the call that retries a failed step
-        if s.tool == tool_name and s.status == FAILED and plan.verdict(s)[0] == RETRY:
+        if s.tool == tool_name and _retry_up(plan, s):
             return s
     return next((s for s in plan.ready() if s.tool == tool_name), None)
+
+
+def _retry_up(plan: Plan, step: Step) -> bool:
+    """Can this failed step be retried now? A retry is a start, so one behind a review step that is
+    up waits for that review like every later step (`Plan.held_back`)."""
+    return step.status == FAILED and plan.verdict(step)[0] == RETRY and plan.held_back(step) is None
 
 
 class PlanSteps:
@@ -941,6 +949,48 @@ class PlanSteps:
         again (`progress`): it still ends done only through that card's Continue (`answered`)."""
         self._apply(tool_name, lambda p, s: p.resume(s.id) if s.status == WAITING else None, args)
 
+    @staticmethod
+    def _at_card(plan: Plan, tool_name: str, args: dict[str, Any] | None, running: bool) -> Step | None:
+        """The step that was at a card raised for `tool_name`, or None. The one waiting with that
+        tool, before any other: `step_for` takes the first that is running or waiting, which can be
+        an earlier step a stop cut short. `running`: the tool raised the card itself as it ran, so
+        its step is the running one. Failing those, the failed step the call would have retried: a
+        card leaves such a step failed (`carded`), as `answered` knows for a Deny."""
+        if tool_name == REVIEW_TOOL:
+            s = _review_step(plan, (args or {}).get("step", ""))
+            return s if s is not None and s.status == WAITING else None
+        at = RUNNING if running else WAITING
+        here = next((s for s in plan.steps.values() if s.tool == tool_name and s.status == at), None)
+        if here is not None:
+            return here
+        s = step_for(plan, tool_name)
+        return s if s is not None and s.status == FAILED else None
+
+    def voided(self, tool_name: str, note: str, args: dict[str, Any] | None = None, running: bool = False) -> None:
+        """A security hold voided the card the step waited at: the step ends failed with the hold's
+        `note`, and the plan stops itself and asks (`Plan.fail_held`; Aura's ruling, 2026-12-26). A
+        review step too: nothing but its card's Continue ends one, and that card is gone. A failed
+        step whose retry raised the card as well: it would be offered its retry again. `running`:
+        the card was raised by the step's own tool as it ran (a Developer's changes), so the step
+        is running and not waiting (`_at_card`).
+
+        Unlike the other changes here, this one is made to a plan a hold reaches as well: such a
+        plan is the one this is most often for, and it would be found still waiting once the hold
+        was lifted. Like a Stop, it puts none of the conversation's words into the plan (the note
+        is Aura's own), so nobody is linked into the plan for it. Never raises."""
+        if tool_name in STEPLESS or self.store is None:
+            return
+        try:
+            active = self.store.active()
+            step = self._at_card(active[-1], tool_name, args, running) if active else None
+            if step is None:
+                return
+            was = step.status  # read again inside the change: only the step found at the card is failed
+            self.store.change(active[-1].id, lambda p: p.fail_held(step.id, note) if p.steps[step.id].status == was else None,
+                              words=False)
+        except Exception:  # bookkeeping never breaks the closing of a card
+            log.warning("couldn't fail the plan's step for %s, whose card a hold voided", tool_name, exc_info=True)
+
     def answered(self, tool_name: str, allowed: bool, args: dict[str, Any] | None = None) -> None:
         """The user answered the card: Allow, the step runs; Deny, the step fails. On a review card,
         Continue (Allow) ends the review step done, and Stop (Deny) stops the whole plan."""
@@ -983,9 +1033,9 @@ def guard_reminders(tool_output: str) -> str:
 
 
 def _current(plan: Plan) -> list[Step]:
-    """The steps that can run now: running, waiting, ready, or failed with a retry left."""
-    return [s for s in plan.steps.values()
-            if s.status in (RUNNING, WAITING) or (s.status == FAILED and plan.verdict(s)[0] == RETRY)] + plan.ready()
+    """The steps that can run now: running, waiting, ready, or failed with a retry left. A step
+    behind a review step that is up isn't among them until the review is passed (`Plan.held_back`)."""
+    return [s for s in plan.steps.values() if s.status in (RUNNING, WAITING) or _retry_up(plan, s)] + plan.ready()
 
 
 def focus(store: PlanStore | None) -> set[str] | None:
@@ -1015,7 +1065,10 @@ def off_path(store: PlanStore | None, tool_name: str) -> str | None:
     - The tool of a step whose turn hasn't come: refused, with the step that is up. Order is what the
       user approved on the plan card.
     - Any other tool: let through, and counted against the step that is up. After STEP_DETOURS such
-      calls the step fails with "no progress", so curiosity is allowed but a loop is not."""
+      calls the step fails with "no progress", so curiosity is allowed but a loop is not.
+    - Never against a review step: only its card's answer ends one. A review failed this way was no
+      longer up, so every later step it held back could start with the review never passed
+      (`Plan.held_back`). The call is counted against the first other step that is up, if there is one."""
     current = focus(store)
     if current is None or tool_name in current or tool_name in STEPLESS:
         return None
@@ -1025,15 +1078,25 @@ def off_path(store: PlanStore | None, tool_name: str) -> str | None:
         if not up:  # waiting on the user: Aura is free to help with anything else meanwhile
             return None
         now = up[0]
-        later = next((s for s in plan.steps.values() if s.tool == tool_name and s.status in ("pending", "blocked")), None)
+        # A step whose turn hasn't come: one not started yet, or a failed one whose retry waits for a review.
+        later = next((s for s in plan.steps.values() if s.tool == tool_name and (
+            s.status in ("pending", "blocked") or (s.status == FAILED and plan.held_back(s) is not None))), None)
         if later is not None and not store.shown(plan.id):  # T4f: the step's words go to no one the plan can't be shown to
             return "The running plan has another step up now. Call plan_status."
         if later is not None:
+            call = REVIEW_TOOL if now.tool == REVIEW else now.tool  # a review step's own call is review_step
             return (f"{tool_name} belongs to step {later.id} of the plan, which comes after {now.id}. The step up now is "
-                    f"{now.id}: {now.does}" + ("" if now.tool == THINK else f" (call {now.tool})") + ".")
+                    f"{now.id}: {now.does}" + ("" if now.tool == THINK else f" (call {call})") + ".")
+
+        counted = next((s for s in up if s.tool != REVIEW), None)
+        if counted is None:  # only a review is up: the plan waits for the person, and nothing is counted
+            return None
+        now = counted
 
         def detour(p: Plan) -> None:
             s = p.steps[now.id]
+            if s.tool == REVIEW:  # the plan changed meanwhile: a review is never counted against
+                return
             s.detours += 1
             if s.detours > STEP_DETOURS and s.status in (RUNNING, WAITING, "pending"):
                 if s.status == "pending":

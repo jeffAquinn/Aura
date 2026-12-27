@@ -271,10 +271,10 @@ struct StoppedTurnTests {
         s.send("First")
         await s.turnTask?.value
         #expect(await eventually { fake.askedWhatWaits == 1 })
-        fake.failChat = refusal
+        fake.failChat = URLError(.networkConnectionLost)  // a turn that fails without the server's word: it asks nothing by itself
         s.send("Second")
         await s.turnTask?.value
-        #expect(open(s).isEmpty)
+        #expect(open(s).isEmpty && fake.askedWhatWaits == 1)
         fake.holdWhatWaits = false
         fake.releaseWhatWaits()
         #expect(await eventually { open(s) == ["a-1"] })
@@ -293,6 +293,54 @@ struct StoppedTurnTests {
         await s.turnTask?.value
         #expect(await eventually { open(s) == ["a-1"] })
         #expect(s.phase == .awaitingApproval && fake.askedWhatWaits == 2)
+    }
+
+    /// A message refused because a card waits that this panel doesn't show: the panel asks, and shows it.
+    /// No stop came before it, and no earlier question that failed (Aura's review of packet 11).
+    @Test func aMessageRefusedBecauseACardWaitsBringsThatCardOnScreen() async {
+        let fake = FakeTransport(chat: [[.thinking]])
+        fake.failChat = AuraClientError.http(status: 409, message: "Aura is waiting for your answer to an approval request.")
+        fake.kept = holds("a-1")
+        let s = store(fake)
+        s.send("Hi")
+        await s.turnTask?.value
+        #expect(await eventually { open(s) == ["a-1"] })
+        #expect(s.phase == .awaitingApproval && fake.askedWhatWaits == 1 && s.items.contains { $0.role == .error })
+        // A refusal that is no 409 asks nothing.
+        let other = FakeTransport(chat: [[.thinking]])
+        other.failChat = AuraClientError.http(status: 422, message: "This message is too large for the model.")
+        other.kept = holds("a-1")
+        let t = store(other)
+        t.send("Hi")
+        await t.turnTask?.value
+        await settled()
+        #expect(open(t).isEmpty && other.askedWhatWaits == 0)
+    }
+
+    /// An answer names the card that was pressed and no other, whichever card waits (the rule the
+    /// Windows store keeps too; Aura's review of packet 11). The server refuses an id that isn't the
+    /// card that waits, so a press on a card that has gone never answers the next one.
+    @Test func anAnswerNamesTheCardThatWasPressedAndNoOther() async {
+        let fake = FakeTransport(chat: [[.thinking, .approval([card("a-1")]), .done]], approve: [[.thinking, .done], [.thinking, .done]])
+        let s = store(fake)
+        s.send("Delete a.txt")
+        await s.turnTask?.value
+        let first = s.items.first { $0.role == .approval }!.id
+        // A second card comes on screen from a Slack turn; the first is still drawn above it.
+        func frame(_ kind: String, _ seq: Int, _ event: AuraEvent? = nil, card: String? = nil) -> MirrorFrame {
+            MirrorFrame(kind: kind, seq: seq, turnID: "r", origin: "slack", said: nil, place: nil, event: event, approvalID: card)
+        }
+        s.applyMirror(frame("turn", 1))
+        s.applyMirror(frame("approval", 2, .approval([card("a-2")]), card: "a-2"))
+        s.applyMirror(frame("done", 3))
+        #expect(open(s) == ["a-1", "a-2"])
+        s.decide([true], on: first)
+        await s.turnTask?.value
+        #expect(fake.answeredCards == ["a-1"])  // the one pressed, though the other is the newer
+        let second = s.items.last { $0.role == .approval && $0.decisions == nil }!.id
+        s.decide([false], on: second)
+        await s.turnTask?.value
+        #expect(fake.answeredCards == ["a-1", "a-2"])
     }
 
     /// T2: a stream that couldn't be read whole is not taken at its word either.

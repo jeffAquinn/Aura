@@ -79,6 +79,9 @@ DOCKERFILE
   echo "verify-windows-core: building $image (once for these project files)" >&2
   "$docker" build -q -t "$image" "$context" >/dev/null
 fi
+# Asked for the image alone (scripts/verify-windows-real-server.sh runs the one real-server test in it):
+# its name is the whole answer.
+if [[ -n "${AURA_WINDOWS_CORE_IMAGE_ONLY:-}" ]]; then print -r -- "$image"; exit 0; fi
 
 # The files as they are now: tracked and new ones, without those deleted here and not yet in git.
 files=()

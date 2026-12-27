@@ -52,8 +52,9 @@ jobs:
   # The client's link against Aura's own server, over real sockets (scripts/verify-windows-real-server.sh).
   # The tests above answer the link from recorded examples. This one starts the server with the Python
   # tests' scripted model (no key, no cloud model) and shows what a stand-in can't: the server's
-  # keep-alive reaching a client, and a stream closed early stopping the turn. uv is the version the
-  # Linux suite's image installs.
+  # keep-alive reaching a client, and a stream closed early stopping the turn. The server runs in the
+  # Linux suite's image and the test in the library's own, on one network that is loopback only: the
+  # script builds both images, as it does on the Mac.
   real-server:
     name: The client's link against the real server
     runs-on: ubuntu-latest
@@ -61,13 +62,7 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
-      - name: Set up .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: windows/global.json
-      - name: Install uv
-        run: pipx install uv==0.13.8
-      - name: Restore the locked packages
-        run: dotnet restore Aura.Core.Tests --locked-mode
+      - name: Install zsh
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
       - name: Run the link against a scripted server
         run: ../scripts/verify-windows-real-server.sh

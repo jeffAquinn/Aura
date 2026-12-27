@@ -17,7 +17,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = ROOT / "windows"
 SCRIPT = (ROOT / "scripts" / "verify-windows-core.sh").read_text()
-UV = "0.13.8"  # the uv the real-server job installs: the Linux suite's (scripts/verify-linux.sh)
 WORKFLOW = (ROOT / ".github" / "workflows" / "windows-core.yml").read_text()
 
 SDK = "10.0.405"
@@ -57,9 +56,9 @@ NEVER = ("restoresources", "restoreadditionalprojectsources", "packagedownload",
 # file imported from elsewhere), and this can. A change to one of these files changes its line here in
 # the same commit (the re-check of 2026-12-25).
 HELD = {
-    "scripts/verify-windows-core.sh": "fc4687dcb315f38c5ec68aada411569adac3289b374e0c50c627c25ea1063974",
-    "scripts/verify-windows-real-server.sh": "b2ea6a58ed3abafd6e1daee506f8390bd261e6ee2fdbf166cef6e2d9678c1a99",
-    ".github/workflows/windows-core.yml": "71987e9c926d8bd43891b0b18c251d010003697a2ad8aa1a3650a820859d2b8c",
+    "scripts/verify-windows-core.sh": "f71ca2dcb74f710a8edcb7082ac2aef67b60af3c162785b53b6587189d3eb1fd",
+    "scripts/verify-windows-real-server.sh": "e27b8646e57bb2e65c9dc5f566d566706ac0abb6c40d6864e8099c6bb87e25e3",
+    ".github/workflows/windows-core.yml": "bec713bbe39b44ec2e273f9e36a14b775b8ff7357ada410d962dfcc3c57b803f",
     "windows/.gitignore": "6c5082c7e6de3e350189c67a1aacf757485ecc26e0a3cf96683528565f3e5f12",
     "windows/Aura.slnx": "de300ec27ddbba6dedc77b5efbc4546d78cc8377b1d754ef7079f86ad19bceae",
     "windows/Directory.Build.props": "76d998b55e67a69b780d44032b2a64eb7d33c886f1564f516de4c8947547e80a",
@@ -165,22 +164,21 @@ def test_the_check_is_held_to_its_recorded_form():
 
 
 def test_github_runs_the_same_tests_on_windows_and_on_linux():
-    # Two jobs: the tests on Windows and on Linux, and the client's link against the real server on Linux.
-    assert re.findall(r"^\s*(?:- )?uses: (.+)$", WORKFLOW, re.MULTILINE) == ["actions/checkout@v4", "actions/setup-dotnet@v4"] * 2
+    # Two jobs: the tests on Windows and on Linux, and the client's link against the real server on Linux,
+    # which runs in containers and so sets up nothing but the shell its script is written in.
+    assert re.findall(r"^\s*(?:- )?uses: (.+)$", WORKFLOW, re.MULTILINE) == ["actions/checkout@v4", "actions/setup-dotnet@v4", "actions/checkout@v4"]
     assert re.findall(r"^\s*run: (.+)$", WORKFLOW, re.MULTILINE) == [
         'for project in */*.csproj; do test -f "$(dirname "$project")/packages.lock.json" || { echo "$project has no packages.lock.json"; exit 1; }; done',
         "dotnet restore Aura.Core.Tests --locked-mode",
         "dotnet run --project Aura.Core.Tests --no-restore -c Release",
-        f"pipx install uv=={UV}",
-        "dotnet restore Aura.Core.Tests --locked-mode",
+        "sudo apt-get update -qq && sudo apt-get install -y -qq zsh",
         "../scripts/verify-windows-real-server.sh",
     ]
-    assert WORKFLOW.count("global-json-file: windows/global.json") == 2  # each job takes the one SDK windows/global.json names
-    for held in ("os: [windows-latest, ubuntu-latest]", "branches: [main, windows]",
+    for held in ("os: [windows-latest, ubuntu-latest]", "branches: [main, windows]", "global-json-file: windows/global.json",
                  "defaults:\n  run:\n    shell: bash\n    working-directory: windows\n", "permissions:\n  contents: read\n",
                  'env:\n  DOTNET_CLI_TELEMETRY_OPTOUT: "1"\n  TESTINGPLATFORM_TELEMETRY_OPTOUT: "1"\n  DOTNET_NOLOGO: "1"\n'):  # fmt: skip
         assert WORKFLOW.count(held) == 1, held
-    assert WORKFLOW.count("permissions:") == 1 and WORKFLOW.count("run:") == 7 and "continue-on-error" not in WORKFLOW
+    assert WORKFLOW.count("permissions:") == 1 and WORKFLOW.count("run:") == 6 and "continue-on-error" not in WORKFLOW
     assert re.findall(r"^  ([\w-]+):\n    name: ", WORKFLOW, re.MULTILINE) == ["windows-core", "real-server"]
 
 
@@ -209,19 +207,36 @@ def test_the_scripted_server_never_opens_this_machines_own_store_of_keys(monkeyp
 
 
 def test_the_link_is_run_against_a_scripted_server_that_holds_no_key_and_reaches_nothing():
-    # uv on GitHub is the version the Linux suite's image installs, named once there.
-    assert re.findall(r'^uv_version="([0-9.]+)"$', (ROOT / "scripts" / "verify-linux.sh").read_text(), re.MULTILINE) == [UV]
     driver = (ROOT / "scripts" / "verify-windows-real-server.sh").read_text()
     code = "\n".join(line for line in driver.splitlines() if not line.lstrip().startswith("#"))
-    # It starts the scripted server and the one test, and nothing else: no download, no container, no other host.
-    assert re.findall(r"\b(?:uv|dotnet) (?:run|sync|pip|tool|add|restore|build|test)\b[^|>\n]*", code) == [
-        "uv sync --locked",
-        'uv run --locked python tests/scripted_server.py "$data" ',
-        'dotnet run --project Aura.Core.Tests --no-restore -c Release -- --filter "FullyQualifiedName~RealServerTests"']
-    assert "AURA_REAL_SERVER_REQUIRED=1 " in code  # so the test fails, and is not passed over, if it can't find the server
-    assert not re.findall(r"\b(?:curl|wget|docker|ssh|nc|pip|pipx|sudo|git)\b", code)
-    assert "echo \"$token\"" not in code and code.count("$token") == 2  # given to the server and to the test, and never printed
+    # Two containers and nothing else: the server in the Linux suite's image with no network at all, and the
+    # one test in the library's image, inside the server's network. Each image is named by its own script.
+    runs = re.findall(r'"\$docker" run ([^\n]*)', code)
+    assert [re.findall(r"--network (\S+)", run) for run in runs] == [["none"], ['"container:$name"']]
+    assert all(run.startswith("--rm -i --init --network ") for run in runs)
+    assert sorted(re.findall(r'"\$docker" (\w+)', code)) == ["info", "kill", "run", "run"]
+    assert not re.findall(r"\bdocker\s+(?:run|build|cp|exec|pull|create|start|compose)\b", code)  # and never by another name
+    # Nothing of this machine is mounted, no port is published, and neither container is given more than a container has.
+    for run in runs:  # what Docker is told, up to the image's name
+        assert not re.findall(r"(?:^|\s)(?:-v|--volume|--mount|-p|--publish|--privileged|--cap-add|--pid|--ipc|--device|--user|-u)(?:\s|=)", run), run
+    assert 'linux="$(AURA_LINUX_IMAGE_ONLY=1 "$repo/scripts/verify-linux.sh")"' in code
+    assert 'windows="$(AURA_WINDOWS_CORE_IMAGE_ONLY=1 "$repo/scripts/verify-windows-core.sh")"' in code
+    assert runs[0].endswith(' "$linux" sh -c \'') and runs[1].endswith(' "$windows" sh -c \'')
+    # The token: made here, handed to each container by name through the environment, in no command line, never printed.
+    assert code.count("AURA_SCRIPTED_TOKEN=") == 1 and 'export AURA_SCRIPTED_TOKEN="$(od -An -N32 -tx1 /dev/urandom' in code
+    assert "-e AURA_SCRIPTED_TOKEN -e" in runs[0] and "-e AURA_REAL_SERVER_TOKEN " in runs[1] and "TOKEN=" not in runs[0] + runs[1]
+    assert not re.findall(r"(?:echo|print|printf)[^\n]*TOKEN", code)
+    # The test's own result decides, and it fails where it can't find the server it was started for.
+    assert "export AURA_REAL_SERVER_REQUIRED=1 " in code and "-e AURA_REAL_SERVER_REQUIRED " in runs[1]
+    assert '-- --filter "FullyQualifiedName~RealServerTests"\'\n' in driver and "tests/scripted_server.py /tmp/data" in code
+    assert not re.findall(r"\b(?:curl|wget|ssh|nc|pip|pipx|sudo|uv)\b", code)
+    # Each of the two scripts answers with its image's name when it is asked for that alone, after it has built it.
+    for script, word in (("verify-linux.sh", "AURA_LINUX_IMAGE_ONLY"), ("verify-windows-core.sh", "AURA_WINDOWS_CORE_IMAGE_ONLY")):
+        text = (ROOT / "scripts" / script).read_text()
+        asked = f'if [[ -n "${{{word}:-}}" ]]; then print -r -- "$image"; exit 0; fi\n'
+        assert text.count(asked) == 1 and text.index('"$docker" build -q -t "$image"') < text.index(asked) < text.index('"$docker" run '), script
     server = (ROOT / "tests" / "scripted_server.py").read_text()
     assert 'sock.bind(("127.0.0.1", 0))' in server and server.count("    isolate()\n    told = Told()\n") == 1
     assert server.index("    isolate()\n") < server.index("make_aura(offline_settings(folder)")  # before any store is made
+    assert server.index('if sys.platform == "darwin":') < server.index("    isolate()\n")  # and never on a Mac at all
     assert "offline_settings(folder)" in server and "create_app(served, token, told)" in server

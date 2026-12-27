@@ -230,6 +230,30 @@ STOPPED_TURN = "its turn was stopped"  # the reason on such a card's record
 # What the model reads for a tool call whose card a security hold voided: the hold stopped the work, and nothing ran.
 # One text for the server's own closing of such a card (close_card) and for the end of a turn the hold stopped.
 STOPPED_BY_HOLD = "A security hold stopped this work; nothing was carried out."
+# The most a card's `approval` event may take as the server writes it: its `data:` line, in bytes. It
+# is the contract's number (contract/v1/core.toml, [limits]) and the longest line both clients read
+# (`StreamLines.longest` in the Mac app and in the Windows library): a longer card would be unreadable
+# to them, waiting where nobody could answer it. A card over it is not raised (Aura's ruling on
+# packet 10, 2026-12-26), which defaults to Deny.
+CARD_LINE_MAX_BYTES = 16 * 1024 * 1024
+# What the model reads for a tool call whose card was over that limit: it was never shown, and nothing ran.
+CARD_TOO_LARGE = "This request was too large to show for approval, so nothing was carried out."
+CARD_TOO_LARGE_NOTE = (CARD_TOO_LARGE + " Don't send it again as it was. If the user still wants it, do it in smaller "
+                       "parts, each with its own approval.")  # fmt: skip
+# ... for another call of the same step, which was on no card and was not carried out either.
+BESIDE_TOO_LARGE = ("Another request of this step was too large to show for approval, so this one was not carried "
+                    "out either. Ask again only if the user still wants it.")  # fmt: skip
+# ... and for the hand-off whose Developer brought back changes too large to show. Its task ends and its
+# working copy is dropped, as when it brings back more changes than can be reviewed at once: said here.
+CHANGES_TOO_LARGE = (CARD_TOO_LARGE + " The Developer's changes were not written to the vault, and its working copy "
+                     "was dropped. If the user still wants the work, hand it over again as a smaller task, or one "
+                     "folder at a time.")  # fmt: skip
+# What the person reads when a turn ends this way: the reply of the turn, in place of the card.
+CARD_TOO_LARGE_REPLY = ("That request was too large to show you for approval, so nothing was carried out. Ask for it "
+                        "in smaller parts, for example one file or one section at a time.")  # fmt: skip
+CHANGES_TOO_LARGE_REPLY = ("The Developer's changes were too large to show you for approval, so none of them was "
+                           "written to your vault, and its working copy was dropped. Ask for a smaller task, or one "
+                           "folder at a time.")  # fmt: skip
 DIRECT_FOLDER = re.compile(r"(?im)^\s*folder:\s*(\.|[A-Za-z0-9][A-Za-z0-9._/-]{0,199})\s*$")
 
 
@@ -610,6 +634,24 @@ class ApprovalNeeded:
 
     actions: tuple[Action, ...]
     approval_id: str = ""
+
+
+# The characters the server writes escaped in a line of a stream (server.LINE_ENDS), and what each is written as.
+_LINE_ENDS = {"\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"}
+
+
+def card_line_bytes(actions: Sequence[Action], approval_id: str = "a-" + "0" * 16) -> int:
+    """How long a card's `approval` event's `data:` line is as the server writes it, in bytes
+    (without its line feed): what `CARD_LINE_MAX_BYTES` limits. The event's data is what
+    `broadcast.frame` makes of an `ApprovalNeeded`, and the line is what `server.sse` writes for
+    it: JSON with characters outside ASCII as they are, the three line-ending characters escaped,
+    as UTF-8. Both modules import this one, so the line is encoded the same way here, and
+    tests/test_card_size.py holds the two together. `approval_id`: a card is measured before it
+    is registered, and every id is as long as every other (`Aura._register`)."""
+    written = json.dumps({"actions": [a.payload() for a in actions], "approval_id": approval_id}, ensure_ascii=False, default=str)
+    for raw, escaped in _LINE_ENDS.items():
+        written = written.replace(raw, escaped)
+    return len(("data: " + written).encode("utf-8", "surrogatepass"))
 
 
 class TurnCancelled(Exception):
@@ -1971,11 +2013,11 @@ class Aura:
     def _answer_held(self) -> Iterator[Event]:
         """The one answer of a conversation a hold reaches. A card still waiting is closed first, as when
         the user starts a new chat: its approval goes stale and its step is settled, so nothing is left
-        half-answered for the next message or the next start."""
+        half-answered for the next message or the next start. A running plan's step that waited at the
+        card ends failed with the same note (close_held_card)."""
         try:
             self.toolbox.state.stale_approvals(self.thread_id, "its conversation used material that is now unavailable")
-            if self._pending is not None:
-                self._settle("This conversation used material that is now unavailable; nothing was carried out.")
+            self.close_held_card("This conversation used material that is now unavailable; nothing was carried out.")
         except Exception:  # the answer below never depends on the tidying
             log.warning("couldn't settle the held conversation's waiting card", exc_info=True)
         self._pending, self.approval_id = None, None
@@ -2111,6 +2153,8 @@ class Aura:
             elif self._needs_lost_task(state):
                 problem = ("Aura restarted, and the developer's working copy for the changes you were reviewing "
                            "couldn't be kept. Nothing was written to your vault.")  # fmt: skip
+            elif (large := self._too_large_at_start(interrupt)) is not None:
+                problem = large  # never raised over the limit; one found so at a start is not shown again
             if problem is None:
                 self._pending = interrupt
                 self.approval_id = record["id"] if record else self._register(interrupt, self._actions(interrupt))
@@ -2127,6 +2171,19 @@ class Aura:
             self._settle(CUT_SHORT)
             if not self.toolbox.state.stopped_by_user(self.thread_id):
                 self.recovery_note = "Aura restarted while it was working on your last message; it may have partly run."
+
+    def _too_large_at_start(self, interrupt: Interrupt) -> str | None:
+        """Is the card found waiting at a start longer than a line the clients read (CARD_LINE_MAX_BYTES)?
+        Then what its calls and the person are told; None otherwise. A card that can't be measured is
+        left to the checks there were: a start never fails on this."""
+        try:
+            actions = self._actions(interrupt)
+            if card_line_bytes(actions) <= CARD_LINE_MAX_BYTES:
+                return None
+            return CHANGES_TOO_LARGE if actions and all(a.tool == "apply_change" for a in actions) else CARD_TOO_LARGE
+        except Exception:
+            log.warning("couldn't measure the card found waiting at this start", exc_info=True)
+            return None
 
     def _needs_lost_task(self, state: Any) -> bool:
         """Is the pending approval a vault job's per-file review whose working copy is gone?"""
@@ -3228,13 +3285,23 @@ class Aura:
         the turn; its own closing of the card is for a conversation with no turn running. So where
         the record isn't voided here it is read again: if it is stale the card can never be
         answered, and it is cleared from memory with the hold's note for its calls, as the hold's
-        own closing does it. The record keeps the hold's reason, and a plan's step is left as the
-        hold left it.
+        own closing does it. The record keeps the hold's reason. A running plan's step that waited
+        at the card ends failed with the hold's note, so the plan stops and asks: it is not set
+        running again, which would have it retried with nobody asking after a security event
+        (Aura's ruling on packet 10, 2026-12-26).
+
+        A Developer's change that was finished and has no card yet gets its card here (Aura's
+        ruling on packet 10, 2026-12-26; `_raise_finished_change`): the Stop came after the engine
+        had finished and before its changes' card was registered, and a stopped run registers none.
 
         It is called here and not from the run's own end, which can come late (a generator closed
         after its turn) and reads the stop only once (the reviews of 2026-12-26). Nothing here may
         keep the turn from ending: a failure is logged. Returns whether a card was cleared."""
         pending, card = self._pending, self.approval_id
+        if pending is None and not card and turn_id:
+            with lineage.acting_for(self._holder()):  # this conversation's own work, whoever drives the turn
+                self._raise_finished_change(turn_id)
+            return False  # nothing was cleared
         if pending is None or not card or not turn_id:
             return False
         try:
@@ -3255,6 +3322,7 @@ class Aura:
             log.exception("couldn't drop the card of a stopped turn, so it still waits")
             return False
         with lineage.acting_for(self._holder()):  # this conversation's own work, whoever drives the turn
+            held = [] if dropped else self._held_requests(pending)  # before its calls are settled
             try:
                 if dropped:
                     self._settle(on_card=STOPPED_UNANSWERED)
@@ -3267,6 +3335,7 @@ class Aura:
             finally:
                 self._pending, self.approval_id = None, None
             if not dropped:
+                self._fail_held_steps(held, STOPPED_BY_HOLD)
                 return True
             try:
                 for request in pending.value["action_requests"]:
@@ -3274,6 +3343,92 @@ class Aura:
             except Exception:  # noqa: BLE001: bookkeeping, and the turn still ends
                 log.exception("the card of a stopped turn is dropped; its plan's step couldn't be told")
         return True
+
+    def _raise_finished_change(self, turn_id: str) -> bool:
+        """Once a Developer's engine has finished and its result exists, a Stop keeps the work
+        (Aura's ruling on packet 10, 2026-12-26). The tool raises the card of its changes when the
+        engine is done, and a stopped run registers no card: so a Stop that landed between the two
+        left the changes with no card, and the next message's settling ended the task and deleted
+        its working copy. Here, at the stopped turn's end, that card is raised instead: it is
+        registered for this turn and waits like one a Stop found already registered
+        (drop_stopped_card), to be shown when the app asks what waits.
+
+        Only for what the conversation holds now: a change card the tool has raised (every action
+        `apply_change`) that was never registered, whose task still has its working copy. Not for
+        a turn a security hold stopped: its card would be void from the start. Changes too large
+        to show (`CARD_LINE_MAX_BYTES`) get no card either: that task ends here, and its call reads
+        why (`_settle_too_large`). Never raises. Returns whether a card waits."""
+        try:
+            if self.turn_id != turn_id or self.toolbox.state.contained(turn_id):
+                return False
+            state = self._state()
+            if not state.interrupts:
+                return False
+            interrupt = state.interrupts[0]
+            requests = interrupt.value.get("action_requests", []) if isinstance(interrupt.value, dict) else []
+            if not requests or any(request.get("name") != "apply_change" for request in requests):
+                return False  # another kind of card: a stopped run raises none
+            if self._needs_lost_task(state) or self.toolbox.state.approval_for(interrupt.id) is not None:
+                return False  # its working copy is gone, or it had its card already
+            actions = self._actions(interrupt)
+            self._pending = interrupt
+            if (size := card_line_bytes(actions)) > CARD_LINE_MAX_BYTES:
+                self._settle_too_large(actions, size)
+                return False
+            self.approval_id = self._register(interrupt, actions)
+            record = self.toolbox.state.approval(self.approval_id)
+            if not record or record.get("state") != "pending":  # voided as it was written: it can't be answered
+                self._pending, self.approval_id = None, None
+                return False
+            return True
+        except Exception:  # noqa: BLE001: the turn still ends
+            log.exception("couldn't raise the card of a Developer's finished changes after a stop")
+            if self._pending is not None and not self.approval_id:
+                self._pending = None  # a card with no id can't be answered: it doesn't wait
+            return False
+
+    def close_held_card(self, note: str = STOPPED_BY_HOLD) -> bool:
+        """Close the waiting card of a conversation a security hold has stopped or reaches: its calls
+        read `note`, nothing is carried out, and a running plan's step that waited at the card ends
+        failed with the same note, so the plan stops and asks (Aura's ruling, 2026-12-26). For
+        whoever closes such a card between turns (the server's `close_card`; a message to a
+        conversation a hold reaches). The card's record is the hold's to void, or the caller's.
+        Returns whether a card was waiting."""
+        pending = self._pending
+        if pending is None:
+            return False
+        held = self._held_requests(pending)  # before its calls are settled: a card of changes is found by its call
+        try:
+            self._settle(note)
+        finally:
+            self._fail_held_steps(held, note)
+        return True
+
+    def _held_requests(self, pending: Any) -> list[tuple[str, dict[str, Any], bool]]:
+        """What a plan's steps are looked up by for `pending`, a card a hold voided: each a tool, its
+        arguments, and whether that tool raised the card itself as it ran. A card's action names
+        the step's tool, except on the card of a Developer's changes: every action there is
+        `apply_change`, and the step's tool is `ask_developer`, the call that raised the card and
+        still waits for its answer. So that card stands for those calls. Read before the card's
+        calls are settled: after it, none of them waits. Never raises: a failure is logged, and
+        no step is told."""
+        try:
+            requests = pending.value["action_requests"]
+            if requests and all(request.get("name") == "apply_change" for request in requests):
+                return [(tc["name"], tc["args"], True) for tc in self._dangling(self._state()) if tc["name"] == "ask_developer"]
+            return [(request["name"], request["args"], False) for request in requests]
+        except Exception:  # noqa: BLE001: the card is closed either way
+            log.exception("a hold voided a card; its plan's step couldn't be found")
+            return []
+
+    def _fail_held_steps(self, held: list[tuple[str, dict[str, Any], bool]], note: str) -> None:
+        """The steps of the running plan that were at a card a hold voided (`_held_requests`) end
+        failed with `note`. Bookkeeping: a failure is logged, and the card is closed all the same."""
+        try:
+            for name, args, running in held:
+                self._plan_steps.voided(name, note, args, running=running)
+        except Exception:  # noqa: BLE001: the card is closed either way
+            log.exception("a hold voided a card; its plan's step couldn't be told")
 
     def _failed_route(self) -> bool:
         active = self.toolbox.plans.active()
@@ -3368,11 +3523,15 @@ class Aura:
             self._record_turn()
         if interrupts:
             self._pending = interrupts[0]
-            for request in self._pending.value["action_requests"]:
-                self._plan_steps.carded(request["name"], request["args"])  # the step waits for this card
             actions = self._actions(self._pending)
             try:
-                self.approval_id = self._register(self._pending, actions)
+                # Measured before anything is raised for it: a card the clients couldn't read is not
+                # registered, and no step of a plan is set waiting for it (CARD_LINE_MAX_BYTES).
+                size = card_line_bytes(actions)
+                if size <= CARD_LINE_MAX_BYTES:
+                    for request in self._pending.value["action_requests"]:
+                        self._plan_steps.carded(request["name"], request["args"])  # the step waits for this card
+                    self.approval_id = self._register(self._pending, actions)
             except Exception:
                 # A card that couldn't be given its id can't be answered: no answer is taken that names no
                 # card. One that waited anyway would refuse every later message until a restart (code
@@ -3385,10 +3544,51 @@ class Aura:
                 finally:
                     self._pending = None
                 raise
+            if size > CARD_LINE_MAX_BYTES:
+                yield from self._too_large_to_show(actions, size)
+                return
             yield from self._advise(self._pending)  # model advice comes with a plan card (docs/model-advice.md)
             yield ApprovalNeeded(actions, self.approval_id)
         else:
             yield from self.end_task_if_done()
+
+    def _too_large_to_show(self, actions: Sequence[Action], size: int) -> Iterator[Event]:
+        """The run ended at a card longer than a line the clients read (CARD_LINE_MAX_BYTES; Aura's
+        ruling on packet 10, 2026-12-26). The card is not raised and no approval record is written.
+        Every call on it reads that it was too large to show and that nothing was carried out;
+        another call of the same step, which was on no card, is not carried out either. The turn
+        ends there with a fixed reply saying so, as a turn ends when every action is denied: the
+        model is not asked again, so it can't send the same request round and round.
+
+        A Developer's finished changes too large to show are not written, and the task ends with
+        its working copy dropped (`_settle`), as when it brings back more changes than can be
+        reviewed at once (tools/developer.py). The call's result and the reply both say so."""
+        _, reply = self._settle_too_large(actions, size)
+        self._update_state(self._config, {"messages": [AIMessage(content=reply, additional_kwargs=stamp())]}, as_node="model")
+        self._finish_without_model()
+        yield Text(reply)
+        self._record_turn()
+        yield from self.end_task_if_done()
+
+    def _settle_too_large(self, actions: Sequence[Action], size: int) -> tuple[str, str]:
+        """Close the card in `self._pending`, which is too large to show, without raising it: its
+        calls get their notes and nothing waits. Returns the note its calls read and what to tell
+        the person."""
+        changes = bool(actions) and all(action.tool == "apply_change" for action in actions)  # a Developer's finished changes
+        note, reply = (CHANGES_TOO_LARGE, CHANGES_TOO_LARGE_REPLY) if changes else (CARD_TOO_LARGE_NOTE, CARD_TOO_LARGE_REPLY)
+        try:
+            if changes:  # the call that waits is ask_developer itself; its task ends here, nothing written
+                self._settle(note)
+            else:
+                self._settle(BESIDE_TOO_LARGE, on_card=note)
+        finally:
+            self._pending, self.approval_id = None, None
+        try:
+            self.toolbox.audit.record("approval_too_large", tools=[action.tool for action in actions], bytes=size,
+                                      limit=CARD_LINE_MAX_BYTES)
+        except Exception:
+            log.warning("couldn't record that a card was too large to show", exc_info=True)
+        return note, reply
 
     def _event(self, mode: str, data: Any) -> Iterator[Event]:
         """One item of the agent's stream, as what interfaces receive (often nothing)."""

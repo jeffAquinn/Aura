@@ -64,6 +64,9 @@ DOCKERFILE
   echo "verify-linux: building $image (once for this uv.lock)" >&2
   "$docker" build -q -t "$image" "$context" >/dev/null
 fi
+# Asked for the image alone (scripts/verify-windows-real-server.sh runs the scripted server in it, so that
+# there is one Linux environment and not two): its name is the whole answer.
+if [[ -n "${AURA_LINUX_IMAGE_ONLY:-}" ]]; then print -r -- "$image"; exit 0; fi
 
 if (( $# == 0 )); then set -- tests; fi
 cd "$repo"

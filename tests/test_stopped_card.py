@@ -48,6 +48,9 @@ class Keeper:
 
 
 PLAN = call("make_plan", goal="A tides note", steps=STEPS)
+# How long a test waits for another thread, in seconds. Only an upper bound for a slow machine: a wait
+# ends as soon as what it waits for has happened, so a passing run is no slower for it.
+WAIT_S = 30
 
 
 def served(settings, *script):
@@ -69,8 +72,16 @@ def press_stop(client: TestClient, answers: list) -> threading.Thread:
     returns once the running turn has been told; the route itself answers when the turn has ended."""
     asked = threading.Thread(target=lambda: answers.append(client.post("/v1/stop", json={}, headers=AUTH).json()))
     asked.start()
-    assert client.app.state.lifecycle.current.cancel.wait(10)
+    assert client.app.state.lifecycle.current.cancel.wait(WAIT_S), f"the running turn was not told to stop within {WAIT_S} s"
     return asked
+
+
+def joined(thread: threading.Thread, step: str = "the Stop route (POST /v1/stop), asked from another thread,") -> None:
+    """Wait for `thread` to end, and fail here where it has not. A join that times out returns like one
+    that didn't, so a slow machine carried on with the thread still at work and failed later, in a
+    place that said nothing of why (Aura's review, 2026-12-26)."""
+    thread.join(WAIT_S)
+    assert not thread.is_alive(), f"{step} did not finish within {WAIT_S} s"
 
 
 def nothing_waits(aura, client: TestClient, card: str) -> None:
@@ -95,7 +106,7 @@ def test_a_stop_while_a_plan_cards_advice_is_worked_out_leaves_no_card_the_perso
 
     aura.advisor = advisor
     seen = kinds(client.post("/v1/chat", json={"text": "Plan a note on tides."}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert stops and stops[0]["stopped"] is True
     # The stream as the person's app read it: the advice, the stop, the end. No card.
     assert seen[-3:] == ["advice", "stopped", "done"] and "approval" not in seen
@@ -115,7 +126,7 @@ def test_a_stop_as_the_card_is_sent_leaves_no_card_waiting_either(settings):
 
     aura._register = registered
     seen = kinds(client.post("/v1/chat", json={"text": "Plan a note on tides."}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert stops and stops[0]["stopped"] is True
     assert seen[-3:] == ["approval", "stopped", "done"]  # the card was sent, and then the turn was stopped
     nothing_waits(aura, client, cards[0])
@@ -135,7 +146,7 @@ def test_a_card_that_was_answered_before_the_stop_is_not_voided_by_it(settings):
 
     aura.advisor = advisor
     seen = kinds(client.post("/v1/chat", json={"text": "Plan a note on tides."}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-2:] == ["stopped", "done"]
     assert aura.toolbox.state.approval(cards[0])["state"] == "submitted", json.dumps(aura.toolbox.state.approval(cards[0]), default=str)
 
@@ -173,7 +184,7 @@ def test_the_cards_calls_are_told_they_were_not_carried_out_and_another_call_kee
 
     aura._register = registered
     seen = kinds(client.post("/v1/chat", json={"text": "Plan a note on tides."}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-2:] == ["stopped", "done"]
     told = results(aura)
     assert told["make_plan"] == STOPPED_UNANSWERED and "not carried out" in STOPPED_UNANSWERED and "partly" not in STOPPED_UNANSWERED
@@ -219,7 +230,7 @@ def test_a_store_that_cant_be_written_never_keeps_a_stopped_turn_from_ending(set
     aura.advisor = advisor
     aura.toolbox.state.void_pending = full
     seen = kinds(client.post("/v1/chat", json={"text": "Plan a note on tides."}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-2:] == ["stopped", "done"] and stops[0]["stopped"] is True
     health = client.get("/v1/health", headers=AUTH).json()
     assert health["busy"] is False and health["active_turn"] is None
@@ -247,7 +258,7 @@ def test_a_card_whose_record_is_void_never_waits_even_when_its_calls_cant_be_tol
 
     aura.advisor, aura._settle = advisor, once
     seen = kinds(client.post("/v1/chat", json={"text": "Plan a note on tides."}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-2:] == ["stopped", "done"] and failed == [True]
     assert "make_plan" not in results(aura)  # not told yet
     nothing_waits(aura, client, cards[0])  # and still nothing waits, and the next message is taken
@@ -271,7 +282,7 @@ def test_a_stop_after_the_runs_last_step_still_leaves_no_card(settings, monkeypa
 
     monkeypatch.setattr(server_module, "turn_step", last_step)
     seen = kinds(client.post("/v1/chat", json={"text": "Plan a note on tides."}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-3:] == ["approval", "stopped", "done"] and stops[0] == {**stops[0], "stopped": True}
     assert stops[0]["turn"]["state"] == "stopped"
     assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None} and not aura.awaiting_approval
@@ -360,7 +371,7 @@ def test_a_run_behind_a_notice_is_closed_with_its_turn(settings, monkeypatch):
     aura, client = served(settings)
     stops, asked, cards = stop_at_the_card(aura, client)
     seen = kinds(client.post("/v1/chat", json={"text": "Plan a note on tides."}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-3:] == ["approval", "stopped", "done"] and stops[0]["stopped"] is True
     assert "status" in seen and seen.index("status") < seen.index("approval")  # the notice came first: the run was wrapped
     nothing_waits(aura, client, cards[0])
@@ -377,11 +388,12 @@ def test_a_client_that_goes_away_as_a_card_is_raised_leaves_no_card_either(setti
     aura, _ = make_aura(settings, tool_turn(PLAN), AIMessage("Hello."))
     lifecycle = Lifecycle(aura.toolbox.state, threading.Lock())
     turn = lifecycle.begin("chat", "mac", aura.thread_id)
-    cards = []
+    cards, at_the_card = [], threading.Event()
 
     def advisor(need):
         cards.append(aura.approval_id)
-        turn.cancel.wait(5)  # still at work when the client leaves
+        at_the_card.set()
+        turn.cancel.wait(WAIT_S)  # still at work when the client leaves
         return ADVICE
 
     aura.advisor = advisor
@@ -391,14 +403,21 @@ def test_a_client_that_goes_away_as_a_card_is_raised_leaves_no_card_either(setti
     async def leave_early():
         body = response.body_iterator
         assert "thinking" in await body.__anext__()
-        await asyncio.wait_for(body.__anext__(), 0.5)  # the step that registers the card is under way
+        step = asyncio.ensure_future(body.__anext__())  # the step that registers the card is under way
+        # The client leaves once that step is at its card, however long the machine took to get there. It
+        # left after a fixed half second before: on a slow machine that was before the card was registered,
+        # so no card was ever raised and the test failed below, on `cards`, for a reason it didn't name.
+        assert await asyncio.to_thread(at_the_card.wait, WAIT_S), f"the step that registers the card did not get there within {WAIT_S} s"
+        step.cancel()
+        try:
+            await step
+        except asyncio.CancelledError:
+            pass
         await body.aclose()
 
-    try:
-        asyncio.run(leave_early())
-    except TimeoutError:
-        pass
-    assert turn.released.wait(5) and cards
+    asyncio.run(leave_early())
+    assert turn.released.wait(WAIT_S), f"the turn was not released within {WAIT_S} s of its client leaving"
+    assert cards
     assert aura.toolbox.state.turn(turn.id)["state"] == "abandoned"
     assert not aura.awaiting_approval and aura.pending() is None
     assert aura.toolbox.state.approval(cards[0])["state"] == "stale"
@@ -424,7 +443,7 @@ def test_a_running_plans_step_no_longer_waits_once_its_card_is_dropped(settings)
     first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
     stops, asked, cards = stop_at_the_card(aura, client)  # the card the plan's second step raises
     seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-3:] == ["approval", "stopped", "done"] and stops[0]["stopped"] is True
     step = aura.toolbox.plans.newest().steps["s2"]
     assert step.status == "running", step.status
@@ -461,7 +480,7 @@ def test_a_slack_turn_stopped_at_its_card_doesnt_ask_for_an_answer_to_it(setting
     aura, client, remote, posted, ask = slack_server(settings, tool_turn(call("create_folder", path="Plans")), AIMessage("Hello."))
     stops, asked, cards = stop_at_the_card(aura, client)
     remote.handle(ask("Make a Plans folder."))
-    asked[0].join(10)
+    joined(asked[0])
     assert stops[0]["stopped"] is True
     said = posted[-1][1]
     assert "Stopped from the Mac" in said and "Reply **allow**" not in said and "I need your OK" not in said
@@ -485,7 +504,7 @@ def test_a_slack_turn_stopped_after_its_runs_last_step_doesnt_ask_either(setting
 
     aura.stream = ended
     remote.handle(ask("Make a Plans folder."))
-    asked[0].join(10)
+    joined(asked[0])
     said = posted[-1][1]
     assert "Stopped from the Mac" in said and "Reply **allow**" not in said
     assert not aura.awaiting_approval and stops[0]["turn"]["state"] == "stopped"
@@ -510,9 +529,9 @@ def test_the_rest_of_a_slack_turn_answered_on_the_mac_and_then_stopped_shows_no_
     first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
     stops, asked, cards = stop_at_the_card(aura, client)  # the card the continuation raises
     seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-2:] == ["stopped", "done"] and stops[0]["stopped"] is True
-    assert wait_for(lambda: len(posted) == 2)
+    assert wait_for(lambda: len(posted) == 2, WAIT_S), f"the rest of the turn did not reach Slack within {WAIT_S} s"
     said = posted[-1][1]
     assert said.startswith("(Answered on the Mac.)") and "Stopped from the Mac" in said and "Reply **allow**" not in said
     assert (settings.vault_dir / "Plans").is_dir() and not (settings.vault_dir / "Notes").exists()
@@ -576,7 +595,9 @@ def test_the_holds_note_is_one_text_for_the_server_and_the_turns_end(settings):
 
     assert brain.STOPPED_BY_HOLD == "A security hold stopped this work; nothing was carried out."
     server = (ROOT / "src/aura/server.py").read_text()
-    assert "aura._settle(STOPPED_BY_HOLD)" in server and brain.STOPPED_BY_HOLD not in server
+    # The server closes such a card through the brain's own closing, which fails a waiting plan's step too.
+    assert "aura.close_held_card(STOPPED_BY_HOLD)" in server and brain.STOPPED_BY_HOLD not in server
+    assert "aura._settle(STOPPED_BY_HOLD)" not in server
 
 
 def test_a_card_an_answer_claimed_stays_in_memory_when_its_turn_ends_stopped(settings):
@@ -663,7 +684,7 @@ def test_a_developers_finished_change_still_waits_after_its_turn_is_stopped(sett
     first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
     stops, asked, cards = stop_at_the_card(aura, client)  # the card of the changes, raised when the engine has finished
     seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-3:] == ["approval", "stopped", "done"] and stops[0]["stopped"] is True and len(container.runs) == 1
     waits = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]
     assert waits is not None and waits["approval_id"] == cards[0]
@@ -723,7 +744,7 @@ def test_the_card_that_hands_a_task_to_a_developer_is_dropped_as_any_other(setti
     aura, client, container, _ = developer(settings)
     stops, asked, cards = stop_at_the_card(aura, client)
     seen = kinds(client.post("/v1/chat", json={"text": "Have Claude Code file my forms note."}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-3:] == ["approval", "stopped", "done"] and stops[0]["stopped"] is True
     assert results(aura)["ask_developer"] == STOPPED_UNANSWERED and container.runs == [] and working_copies(settings) == []
     nothing_waits(aura, client, cards[0])
@@ -751,7 +772,7 @@ def review_dropped(settings, *after):
     first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
     stops, asked, cards = stop_at_the_card(aura, client)  # the review step's card
     seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
-    asked[0].join(10)
+    joined(asked[0])
     assert seen[-3:] == ["approval", "stopped", "done"] and stops[0]["stopped"] is True
     assert not aura.awaiting_approval and aura.toolbox.state.approval(cards[0])["state"] == "stale"
     assert aura.toolbox.plans.newest().steps["s2"].status == "running"  # dropped: it no longer waits for anybody
@@ -832,3 +853,349 @@ def test_a_later_step_cant_start_while_the_review_step_it_waits_for_is_running(s
     assert "step s3 can't start: it waits for s2" in results(aura)["finish_step"]
     plan = store.newest()
     assert (plan.steps["s2"].status, plan.steps["s3"].status) == ("running", "pending")
+
+
+# ── a plan's step whose card a hold voided ends failed (Aura's ruling on packet 10, 2026-12-26) ──
+
+NOTE_STEPS = [{"does": "Find notes on tides", "tool": "search_vault", "done_when": "listed"},
+              {"does": "Save the note", "tool": "write_file", "done_when": "saved", "after": [1]}]
+HOLD_REASON = "a hold reaches this conversation"
+
+
+def plan_at_its_steps_card(settings, *after, hold: str | None = None):
+    """A running plan whose second step, write_file, raises its tool's card. `hold`: a security hold
+    stops the running turn as that card is registered, just "before" or just "after" its record is
+    written (the real stop, as `hold_at_the_card`); None, and the turn ends with the card waiting.
+    `after`: what the model does in the turns that follow. Returns the stream of the turn that raised
+    the card, and the stops and cards as `hold_at_the_card` fills them."""
+    import dataclasses
+
+    guided = dataclasses.replace(settings, guided_path=True)
+    guided.vault_dir.mkdir(parents=True, exist_ok=True)
+    (guided.vault_dir / "tides.md").write_text("Tides follow the moon.\n")
+    aura, client = served(guided, tool_turn(call("make_plan", goal="Write a note on tides", steps=NOTE_STEPS)),
+                          tool_turn(call("search_vault", query="tides")),
+                          tool_turn(call("write_file", path="Knowledge/tides-note.md", content="Tides follow the moon.")),
+                          *after)
+    assert kinds(client.post("/v1/chat", json={"text": "Make a plan for a note on tides."}, headers=AUTH))[-2:] == ["approval", "done"]
+    first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+    stops, cards = hold_at_the_card(aura, hold) if hold else ([], [])
+    seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
+    return aura, client, guided, seen, stops, cards
+
+
+def the_held_step_failed_and_the_plan_asks(aura, guided) -> None:
+    """What holds for the step once a hold has voided its card: it is failed with the hold's note, the
+    plan has stopped itself and says to tell the user, and nothing takes the step up again."""
+    from aura.brain import STOPPED_BY_HOLD
+    from aura.plans import PlanError, Ruling
+    from aura.tools.plans import focus, progress
+
+    store = aura.toolbox.plans
+    plan = store.newest()
+    step = plan.steps["s2"]
+    assert (step.status, step.outcome, step.summary) == ("failed", "failed", STOPPED_BY_HOLD), (step.status, step.outcome, step.summary)
+    assert plan.state == "escalated" and plan.escalated == "a security hold stopped step s2" and store.active() == []
+    text = progress(plan, store)
+    assert "This plan stopped itself: a security hold stopped step s2." in text and "Tell the user which step failed" in text
+    # Nothing retries by itself: no line says to, no tool belongs to the plan any more, a retry is
+    # refused, and the step's tool about to run starts nothing.
+    assert "Retry it now" not in text and "Next:" not in text and "Waiting for the user" not in text and "In progress" not in text
+    assert focus(store) is None
+    with pytest.raises(PlanError, match="stopped itself \\(a security hold stopped step s2\\)"):
+        plan.retry("s2", Ruling("s2", "tried again", "to see", "nothing"))
+    aura._plan_steps.started("write_file")
+    again = store.newest().steps["s2"]
+    assert (again.status, again.attempts) == ("failed", 1)
+    assert not (guided.vault_dir / "Knowledge" / "tides-note.md").exists()  # nothing of the step was carried out
+
+
+@pytest.mark.parametrize("when", ["after", "before"])
+def test_a_plans_step_whose_card_a_hold_voided_ends_failed_and_the_plan_stops_and_asks(settings, when):
+    # The step waited at its card and a hold stopped the turn. Left waiting, the plan said "ask them, then
+    # finish it" for a card that was gone; set running again, the step would be taken up at the next turn
+    # with nobody asking, after a security event. It ends failed with the hold's note, as a Deny ends it.
+    from aura.brain import STOPPED_BY_HOLD
+
+    aura, client, guided, seen, stops, cards = plan_at_its_steps_card(
+        settings, tool_turn(call("plan_status")), AIMessage("The plan stopped itself."), hold=when)
+    assert stops[0]["found"] == "signalled" and seen[-2:] == ["stopped", "done"], (stops, seen)
+    assert aura.toolbox.state.approval(cards[0])["state"] == "stale" and not aura.awaiting_approval
+    assert results(aura)["write_file"] == STOPPED_BY_HOLD
+    the_held_step_failed_and_the_plan_asks(aura, guided)
+    # The next turn is new work. The model asks how the plan stands and reads that it stopped itself.
+    again = kinds(client.post("/v1/chat", json={"text": "How does the plan stand?"}, headers=AUTH))
+    assert again[-1] == "done" and "approval" not in again and "error" not in again, again
+    told = results(aura)["plan_status"]
+    assert "This plan stopped itself: a security hold stopped step s2." in told and "Don't continue it" in told
+    assert f"- s2 [failed] Save the note (write_file, after s1) — failed: {STOPPED_BY_HOLD}" in told.split("\n")
+    the_held_step_failed_and_the_plan_asks(aura, guided)
+
+
+def test_a_plans_step_ends_failed_too_when_a_hold_closes_its_card_with_no_turn_running(settings):
+    # The same gap where the card waits between turns: the hold voids its record, and the server's own
+    # closing of the card (`close_card`) gives its calls the hold's note. The step must not go on waiting.
+    from aura.brain import STOPPED_BY_HOLD
+
+    aura, client, guided, seen, _, _ = plan_at_its_steps_card(settings)
+    assert seen[-2:] == ["approval", "done"]
+    card = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+    assert aura.toolbox.plans.newest().steps["s2"].status == "waiting"
+    stop = aura.toolbox.containment.stop_holder("thread:" + aura.thread_id, HOLD_REASON)
+    assert stop["found"] == "none" and stop["approvals"] == 1, stop
+    assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None} and not aura.awaiting_approval
+    record = aura.toolbox.state.approval(card)
+    assert (record["state"], record["reason"]) == ("stale", HOLD_REASON)
+    assert results(aura)["write_file"] == STOPPED_BY_HOLD
+    the_held_step_failed_and_the_plan_asks(aura, guided)
+
+
+def test_a_review_step_whose_card_a_hold_voided_ends_failed_as_well(settings):
+    # A review step ends done only through its card's Continue, so one left waiting for a card that a hold
+    # voided could be ended by nothing the progress text names. It fails with the hold's note like any step.
+    from aura.brain import STOPPED_BY_HOLD
+
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    aura, client = served(settings, tool_turn(call("make_plan", goal="Write a note on tides", steps=REVIEW_STEPS)),
+                          tool_turn(call("search_vault", query="tide")),
+                          tool_turn(call("finish_step", step="s1", outcome="done", summary="none found")),
+                          tool_turn(call("review_step", step="s2", note="Is a three-part outline right?")))
+    assert kinds(client.post("/v1/chat", json={"text": "Make a plan for a note on tides."}, headers=AUTH))[-2:] == ["approval", "done"]
+    first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+    stops, cards = hold_at_the_card(aura, "after")
+    seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
+    assert stops[0]["found"] == "signalled" and seen[-2:] == ["stopped", "done"], (stops, seen)
+    plan = aura.toolbox.plans.newest()
+    step = plan.steps["s2"]
+    assert (step.status, step.outcome, step.summary) == ("failed", "failed", STOPPED_BY_HOLD), (step.status, step.outcome, step.summary)
+    assert plan.state == "escalated" and [s.status for s in plan.steps.values()] == ["done", "failed", "skipped"]
+    assert results(aura)["review_step"] == STOPPED_BY_HOLD and aura.toolbox.state.approval(cards[0])["state"] == "stale"
+
+
+def test_a_plans_step_ends_failed_when_a_message_finds_its_conversation_held_at_the_card(settings):
+    # The third place a hold closes a waiting card: a message to a conversation a hold reaches gets the one
+    # answer of a held conversation, and its card is closed first. The plan is on hold then as well, and
+    # its step must not be found still waiting for that card once the hold is lifted.
+    import dataclasses
+
+    from test_lineage import flag
+
+    from aura.brain import HELD_CONTEXT, Text
+
+    guided = dataclasses.replace(settings, guided_path=True)
+    guided.vault_dir.mkdir(parents=True, exist_ok=True)
+    (guided.vault_dir / "tides.md").write_text("Tides follow the moon.\n")
+    aura, _ = make_aura(guided, tool_turn(call("make_plan", goal="Write a note on tides", steps=NOTE_STEPS)),
+                        tool_turn(call("search_vault", query="tides")),
+                        tool_turn(call("write_file", path="Knowledge/tides-note.md", content="Tides follow the moon.")))
+    list(aura.stream("Make a plan for a note on tides."))
+    list(aura.resume([True]))
+    card, store = aura.approval_id, aura.toolbox.plans
+    assert aura.awaiting_approval and store.newest().steps["s2"].status == "waiting"
+    aura.toolbox.lineage.read(aura._holder(), guided.vault_dir / "tides.md", "0" * 64)
+    flag(guided, aura, "tides.md")  # a hold on a file this conversation read; nothing has swept yet
+    assert aura._held()
+    assert list(aura.stream("Go on with the plan.")) == [Text(HELD_CONTEXT)]
+    note = "This conversation used material that is now unavailable; nothing was carried out."
+    assert not aura.awaiting_approval and aura.toolbox.state.approval(card)["state"] == "stale"
+    plan = store.newest()
+    step = plan.steps["s2"]
+    assert (step.status, step.outcome, step.summary) == ("failed", "failed", note), (step.status, step.outcome, step.summary)
+    assert plan.state == "escalated" and store.active() == []
+    assert not (guided.vault_dir / "Knowledge" / "tides-note.md").exists()
+
+
+DEVELOPER_STEPS = [{"does": "File the forms note", "tool": "ask_developer", "done_when": "filed"},
+                   {"does": "Tell the user", "tool": "think", "after": [1], "done_when": "told"}]
+
+
+@pytest.mark.parametrize("closed_by", ["the stopped turn's end", "the server, with no turn running", "the next message"])
+def test_a_plans_developer_step_ends_failed_when_a_hold_voids_the_card_of_its_changes(settings, closed_by):
+    # The card of a Developer's changes names `apply_change`, and the plan's step names `ask_developer`,
+    # the call that raised it. Looked up by the card's action, no step was found: the step stayed running
+    # and the plan said to finish it, after a hold had voided the card and ended the task.
+    from test_vault_tasks import TASK
+
+    from aura.brain import HELD_CONTEXT, STOPPED_BY_HOLD, Text
+    from aura.tools.plans import progress
+
+    aura, _, container, root = developer(
+        settings, tool_turn(call("make_plan", goal="File my forms note", steps=DEVELOPER_STEPS)),
+        tool_turn(call("ask_developer", task=TASK, engine="Claude Code")), AIMessage("Hello."))
+    list(aura.stream("Make a plan to file my forms note."))
+    list(aura.resume([True]))  # the plan's card, then the card that hands the task over
+    assert [r["name"] for r in aura._pending.value["action_requests"]] == ["ask_developer"]
+    list(aura.resume([True], turn_id="t-0123456789ab"))  # the engine runs, and the card of its changes is raised
+    card, store = aura.approval_id, aura.toolbox.plans
+    assert {r["name"] for r in aura._pending.value["action_requests"]} == {"apply_change"} and len(container.runs) == 1
+    assert store.newest().steps["s1"].status == "running" and len(working_copies(settings)) == 1
+    note = STOPPED_BY_HOLD
+    if closed_by == "the stopped turn's end":
+        aura.toolbox.state.stop("thread:" + aura.thread_id, HOLD_REASON)  # the hold's own write: the record is void
+        assert aura.drop_stopped_card("t-0123456789ab") is True
+    elif closed_by == "the server, with no turn running":
+        stop = aura.toolbox.containment.stop_holder("thread:" + aura.thread_id, HOLD_REASON)
+        assert stop["found"] == "none" and stop["approvals"] == 1, stop
+    else:  # a message to a conversation a hold reaches: its card is closed first
+        from test_lineage import flag
+
+        aura.toolbox.lineage.read(aura._holder(), root / "forms.md", "0" * 64)
+        flag(settings, aura, "forms.md")
+        assert list(aura.stream("Go on with the plan.")) == [Text(HELD_CONTEXT)]
+        note = "This conversation used material that is now unavailable; nothing was carried out."
+    assert not aura.awaiting_approval and aura.toolbox.state.approval(card)["state"] == "stale"
+    told = [str(m.content) for m in aura._state().values["messages"] if isinstance(m, ToolMessage) and m.name == "ask_developer"]
+    assert told == [note]  # read as Aura's own housekeeping reads it: a held conversation is shown to no model
+    plan = store.newest()
+    step = plan.steps["s1"]
+    assert (step.status, step.outcome, step.summary) == ("failed", "failed", note), (step.status, step.outcome, step.summary)
+    assert plan.state == "escalated" and plan.escalated == "a security hold stopped step s1" and store.active() == []
+    assert [s.status for s in plan.steps.values()] == ["failed", "skipped"]
+    if closed_by != "the next message":  # that plan is on hold too, and shown to no one meanwhile
+        text = progress(plan, store)
+        assert "This plan stopped itself: a security hold stopped step s1." in text and "In progress" not in text
+    assert (root / "forms.md").exists() and not (root / "The_Absolute_R").exists() and working_copies(settings) == []
+    assert len(container.runs) == 1  # nothing ran the engine again
+
+
+def test_a_voided_card_of_changes_fails_no_step_when_no_developer_call_waited_at_it(settings):
+    # The step is found by the call that waited, not by the card alone: a card of changes with no
+    # ask_developer call behind it in this conversation is no step's card.
+    from types import SimpleNamespace
+
+    from aura.brain import STOPPED_BY_HOLD
+
+    aura, _ = make_aura(settings, tool_turn(call("make_plan", goal="File my forms note", steps=DEVELOPER_STEPS)), AIMessage("Hello."))
+    list(aura.stream("Make a plan to file my forms note."))
+    list(aura.resume([True]))
+    store = aura.toolbox.plans
+    store.change(store.active()[-1].id, lambda p: p.start("s1"))
+    card = SimpleNamespace(value={"action_requests": [{"name": "apply_change", "args": {"path": "forms.md"}}]})
+    aura._fail_held_steps(aura._held_requests(card), STOPPED_BY_HOLD)
+    assert store.newest().steps["s1"].status == "running" and store.active() != []
+
+
+# ── a Stop after a Developer's engine has finished keeps the work (Aura's ruling on packet 10, 2026-12-26) ──
+
+
+def stop_when_the_engine_has_finished(aura, client, then=lambda status: None):
+    """Press Stop when the Developer's engine has finished and its result exists (its changes are
+    collected and the task waits for the decisions), before the tool raises the changes' card. `then`:
+    what the tool does next, given its own way to say a status line. Returns the stops and the thread."""
+    stops, asked = [], []
+    developer = aura.toolbox.developer
+    run_task = developer.run_task
+
+    def finished(key, task, engine, folder, vault, on_status=lambda s: None):
+        result = run_task(key, task, engine, folder, vault, on_status=on_status)
+        assert result.changes and not result.stopped and aura.toolbox.state.record("vault_task", key)[0] == "awaiting"
+        asked.append(press_stop(client, stops))
+        then(on_status)
+        return result
+
+    developer.run_task = finished
+    return stops, asked
+
+
+def the_finished_change_waits_and_can_be_answered(settings, aura, client, container, root, allow: bool) -> None:
+    """Aura's check: the working copy still exists and `pending` holds an `apply_change` card. And the
+    card can be answered: Allow applies the changes, Deny drops them."""
+    assert len(container.runs) == 1 and len(working_copies(settings)) == 1 and len(aura.toolbox.developer.tasks) == 1
+    waits = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]
+    assert waits is not None, "no card waits for the Developer's finished changes"
+    assert {a["tool"] for a in waits["actions"]} == {"apply_change"} and len(waits["actions"]) == 3
+    assert aura.awaiting_approval and aura.toolbox.state.approval(waits["approval_id"])["state"] == "pending"
+    assert "ask_developer" not in results(aura)  # its call still waits for the answer
+    assert (root / "forms.md").exists() and not (root / "The_Absolute_R").exists()  # nothing is written before the answer
+    # A message is refused while the card waits, as with any card, and the work is still there.
+    assert client.post("/v1/chat", json={"text": "Hello."}, headers=AUTH).status_code == 409
+    assert len(working_copies(settings)) == 1
+    answered = client.post("/v1/approvals", json={"approvals": [allow] * 3, "approval_id": waits["approval_id"]}, headers=AUTH)
+    assert answered.status_code == 200 and kinds(answered)[-1] == "done" and "error" not in kinds(answered), answered.text
+    if allow:
+        assert (root / "The_Absolute_R" / "forms.md").read_text() == "# The Forms\nThe Good, the True.\n" and not (root / "forms.md").exists()
+        assert (root / "Map_of_the_Ascent.md").read_text().endswith("- Forms\n")
+    else:
+        assert (root / "forms.md").exists() and not (root / "The_Absolute_R").exists()
+    assert f"The user allowed {3 if allow else 0} of 3 changes" in results(aura)["ask_developer"]
+    assert aura.toolbox.state.approval(waits["approval_id"])["state"] == "done" and not aura.awaiting_approval
+    assert working_copies(settings) == [] and len(container.runs) == 1  # the engine ran once, and its copy is gone now
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_a_stop_after_the_engine_finished_and_before_its_card_keeps_the_work_and_raises_the_card(settings, allow):
+    # The engine has finished and its result exists; the Stop lands before the changes' card is registered.
+    # The stopped run registered no card, and the next message's settling ended the task and deleted its
+    # working copy: finished work was lost to a Stop that could change nothing about it any more.
+    aura, client, container, root = developer(settings)
+    hand_off = kinds(client.post("/v1/chat", json={"text": "Have Claude Code file my forms note."}, headers=AUTH))
+    assert hand_off[-2:] == ["approval", "done"]
+    first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+    stops, asked = stop_when_the_engine_has_finished(aura, client)
+    seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
+    joined(asked[0])
+    assert seen[-2:] == ["stopped", "done"] and stops[0]["stopped"] is True, seen
+    the_finished_change_waits_and_can_be_answered(settings, aura, client, container, root, allow)
+
+
+def test_a_stop_seen_at_the_tools_last_status_line_keeps_the_finished_work_too(settings):
+    # The same Stop, seen by the run at an event of the tool's own (a status line) and not at the run's end:
+    # the run is closed there, while the tool goes on to raise its card.
+    aura, client, container, root = developer(settings)
+    kinds(client.post("/v1/chat", json={"text": "Have Claude Code file my forms note."}, headers=AUTH))
+    first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+    stops, asked = stop_when_the_engine_has_finished(aura, client, then=lambda status: status("Claude Code: collecting the changes…"))
+    seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
+    joined(asked[0])
+    assert seen[-2:] == ["stopped", "done"] and stops[0]["stopped"] is True, seen
+    the_finished_change_waits_and_can_be_answered(settings, aura, client, container, root, True)
+
+
+def test_a_stop_while_the_engine_is_still_at_work_ends_the_task_as_before(settings):
+    # The guard the other way: the rule is for a result that exists. An engine stopped at its work has
+    # none, so no card is raised, nothing waits, and its working copy goes.
+    from test_vault_tasks import ENGINES, FakeVaultContainer, tidy
+
+    aura, client, _, root = developer(settings)
+    container = FakeVaultContainer(tidy, delay=30.0)
+    aura.toolbox.developer.container, aura.toolbox.developer.engines = container, ENGINES
+    kinds(client.post("/v1/chat", json={"text": "Have Claude Code file my forms note."}, headers=AUTH))
+    first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+    stops, asked = [], []
+
+    def stop_at_work():
+        assert container.working.wait(WAIT_S), f"the engine did not start within {WAIT_S} s"
+        asked.append(press_stop(client, stops))
+
+    presser = threading.Thread(target=stop_at_work)
+    presser.start()
+    seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
+    joined(presser, "the thread that presses Stop while the engine works")
+    joined(asked[0])
+    assert seen[-2:] == ["stopped", "done"] and stops[0]["stopped"] is True, seen
+    assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None} and not aura.awaiting_approval
+    again = client.post("/v1/chat", json={"text": "Hello."}, headers=AUTH)
+    assert again.status_code == 200 and kinds(again)[-1] == "done"
+    assert working_copies(settings) == [] and aura.toolbox.developer.tasks == {} and (root / "forms.md").exists()
+
+
+def test_a_finished_change_a_hold_stopped_gets_no_card(settings):
+    # The rule is for the person's Stop. A turn a security hold stopped raises no card: a card of such a
+    # turn is void from the start, so it could only ever be refused.
+    aura, client, container, root = developer(settings)
+    kinds(client.post("/v1/chat", json={"text": "Have Claude Code file my forms note."}, headers=AUTH))
+    first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+    stops = []
+    run_task = aura.toolbox.developer.run_task
+
+    def finished(key, task, engine, folder, vault, on_status=lambda s: None):
+        result = run_task(key, task, engine, folder, vault, on_status=on_status)
+        stops.append(aura.toolbox.containment.stop_holder("thread:" + aura.thread_id, HOLD_REASON))
+        return result
+
+    aura.toolbox.developer.run_task = finished
+    seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
+    assert stops[0]["found"] == "signalled" and seen[-2:] == ["stopped", "done"], (stops, seen)
+    assert len(container.runs) == 1  # the engine had finished
+    assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None} and not aura.awaiting_approval
+    assert (root / "forms.md").exists() and not (root / "The_Absolute_R").exists()

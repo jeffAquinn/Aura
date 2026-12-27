@@ -1933,6 +1933,11 @@ public final class ChatStore {
             } catch {
                 self?.apply(.error(FriendlyMessage.turnFailed(error)))
                 if error as? AuraClientError == .unreadableStream { self?.askWhatWaits = true }  // a card it showed may be none of the server's
+                // A message the server refused (409) because a card waits, or a turn runs: the server knows of
+                // something this panel may not show. Without this, a card it never showed would refuse every
+                // message with nothing to answer (Aura's review, 2026-12-26). An answer's own refusal is
+                // handled just below, by asking for that card.
+                if answering == nil, case AuraClientError.http(status: 409, _) = error { self?.askWhatWaits = true }
                 if let answering, ChatStore.nothingDecided(error) { await self?.showAgain(answering) }
             }
             self?.endTurn()

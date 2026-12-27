@@ -482,6 +482,21 @@ public sealed class StoreTests
         CollectionAssert.AreEqual(new[] { "GET /v1/chats", "POST /v1/chats/delete", "GET /v1/chats" }, server.Asked);
     }
 
+    /// <summary>The open chat can change without this app (it was opened on the Mac). A delete of a chat
+    /// the app took for another then finds the list naming a different open chat, and reads the
+    /// conversation again so that what is shown is what the server is in.</summary>
+    [TestMethod]
+    public async Task ADeleteThatFindsAnotherChatOpenReadsTheConversationAgain()
+    {
+        var (server, conversation, chats) = Chats();
+        server.Then(Named("chats-list"), id: "id-1");
+        Assert.IsTrue(await chats.Load() && chats.Current == "id-1");
+        server.Then(Named("chat-delete")).Then(Named("chats-list"), id: "id-7").Then(Named("conversation")).Then(Named("chats-list"), id: "id-7");
+        Assert.IsTrue(await chats.Delete("id-2"));
+        CollectionAssert.AreEqual(new[] { "GET /v1/chats", "POST /v1/chats/delete", "GET /v1/chats", "GET /v1/conversation", "GET /v1/chats" }, server.Asked);
+        Assert.IsTrue(chats.Current == "id-7" && conversation.Lines is [{ Kind: "user", Text: "Plan my week." }, ..] && !conversation.Unsure);
+    }
+
     [TestMethod]
     public async Task ANewConversationIsReadFromTheServerAfterItIsStarted()
     {

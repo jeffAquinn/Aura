@@ -2,12 +2,13 @@
 
 This is for the first session on the Windows PC. It gets a WSL2 distro ready, runs Aura's server-side tests there, and makes the proofs that can only be made on a PC. There is no Windows app yet: the app is the last phase, and it is built on the PC after this.
 
-The design is in the Vault (`windows-design.md`, revision 3). What is proved where is in `docs/security-platforms.toml`.
+The design is `docs/windows-design.md` (revision 3, written for Aura's review; its copy in the Vault is the same). What is proved where is in `docs/security-platforms.toml`. How the app looks is not in the design: the Mac app's own views (`app/Sources/AuraUI/`) are what the Windows app follows.
 
 ## 1. What is and isn't ready
 
 - **Ready:** the server runs on Linux. Phase W0 made it so and proved it in a Linux container on the Mac: where Aura's folders go, the calls only macOS had, a hold's line without the Mac's creation times, a Vault on the wrong disk refused, the secrets store pinned, removed files given a place.
-- **Not built:** the Windows app (WinUI), keeping real keys (the app will hold them), and placing or releasing a hold on Windows (it needs the app and Windows Hello). These block a release and are listed as blocking in `docs/security-platforms.toml`.
+- **Built, and tested without the PC:** the part of the app that needs no window (section 7): the library that reads the server's answers and keeps the card rules, the link to the server, and the stores for the conversation and the saved chats.
+- **Not built:** the Windows app's windows (WinUI), keeping real keys (the app will hold them), and placing or releasing a hold on Windows (it needs the app and Windows Hello). These block a release and are listed as blocking in `docs/security-platforms.toml`.
 - **So on the PC, for now:** scratch folders and test keys only. Never the real Vault, never a real key.
 
 ## 2. What you do by hand (about fifteen minutes)
@@ -60,3 +61,16 @@ Each is one line in `docs/security-platforms.toml` under `[prove_on_the_pc]`. Th
 ## 6. What comes back to the Mac
 
 The `windows` branch with `proofs/<commit>/`, and anything that failed, in words. Nothing is merged into main from the PC: changes to Aura itself are made on the Mac, where the full gate runs, and reach the PC by merging main into `windows`.
+
+## 7. The app's code that is already there
+
+Under `windows/` (C#, .NET 10). None of it is needed for sections 2 to 5, and none of it has a window yet.
+
+- **`Aura.Core`:** reads the server's answers, builds the app's requests, reads a turn's stream, and keeps the rules for an approval card.
+- **`Aura.Client`:** `ServerLink`, the one class that touches the network, and the stores for the conversation and the saved chats.
+- **`Aura.Core.Tests`:** their tests, held to the recorded examples in `contract/v1/`.
+
+GitHub runs the tests on Windows and on Linux at every push to `main` and to `windows`, and one more job runs the link against Aura's real server with a scripted model. So the PC has nothing to prove here. To run them on the PC all the same, from a checkout on the Windows side with the .NET SDK that `windows/global.json` names: `cd windows`, `dotnet restore Aura.Core.Tests --locked-mode`, then `dotnet run --project Aura.Core.Tests --no-restore -c Release`. One test is passed over there: it needs the scripted server, which GitHub and the Mac start in a container.
+
+What the PC is needed for comes after the proofs of section 5: the windows themselves, the start-up exchange between the app and the server, and keys travelling through the app's pipe.
+

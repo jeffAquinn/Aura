@@ -177,8 +177,10 @@ public enum AfterStream
 /// approval-no-id, approval-not-started, plan-card, chat-failed).</summary>
 public static class CardRules
 {
-    /// <summary>The route that says what waits now. Never the conversation's route, which is not in
-    /// the contract's core.</summary>
+    /// <summary>The route asked after an answer to a card, and after a turn that was not read whole: it
+    /// says what waits now and nothing else. The conversation's route (`GET /v1/conversation`, also in
+    /// the contract's core) holds the same card beside every message, and a card read from it when
+    /// the conversation is loaded is the server's too (Aura's review, 2026-12-26).</summary>
     public const string WaitingRoute = "/v1/approvals/pending";
 
     /// <summary>The tool whose card asks to start a plan.</summary>

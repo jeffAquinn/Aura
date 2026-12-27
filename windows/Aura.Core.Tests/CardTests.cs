@@ -307,9 +307,9 @@ public sealed class CardTests
         Assert.IsTrue(Enumerable.Range(400, 200).All(status => CardRules.After(status) == AfterAnswer.AskWhatWaits));
         Assert.IsTrue(new[] { 0, 100, 199, 300, 304 }.All(status => CardRules.After(status) == AfterAnswer.AskWhatWaits));
         Assert.AreEqual(AfterAnswer.AskWhatWaits, Enum.GetValues<AfterAnswer>().Single(value => (int)value == 0));  // a value nobody set asks, too
-        // The route it asks is in the contract's core, and the conversation's route is not.
-        // The route it asks is the one that says what waits and nothing else. The conversation's route
-        // holds the same card beside every message: it is never what the library asks after an answer.
+        // The route it asks after an answer is the one that says what waits and nothing else. The
+        // conversation's route is in the contract's core too and holds the same card beside every message:
+        // a store may take the card from it when it loads the conversation, never in place of this one.
         Assert.IsTrue(Contract.CoreRoutes.ContainsKey($"GET {CardRules.WaitingRoute}") && App.WhatWaits().Path == CardRules.WaitingRoute);
         Assert.IsTrue(CardRules.WaitingRoute == "/v1/approvals/pending" && Contract.Named("approval-waiting").Path == CardRules.WaitingRoute);
     }
