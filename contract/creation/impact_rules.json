@@ -1,0 +1,59 @@
+{
+  "unknown": "Unknown – needs your answer",
+  "questions": [
+    {
+      "id": "cost",
+      "label": "What costs would be acceptable?",
+      "example": ""
+    },
+    {
+      "id": "recovery",
+      "label": "What should you be able to undo or recover?",
+      "example": ""
+    }
+  ],
+  "summary": [
+    {
+      "id": "function",
+      "label": "Purpose"
+    },
+    {
+      "id": "audience",
+      "label": "People using it"
+    },
+    {
+      "id": "data",
+      "label": "Information kept"
+    },
+    {
+      "id": "destination",
+      "label": "Where it goes"
+    },
+    {
+      "id": "cost",
+      "label": "Your cost limit"
+    },
+    {
+      "id": "recovery",
+      "label": "What you want to recover"
+    }
+  ],
+  "checks": [
+    {
+      "id": "done",
+      "label": "Try the steps you described"
+    },
+    {
+      "id": "data",
+      "label": "Check what remains after reopening"
+    },
+    {
+      "id": "destination",
+      "label": "Verify where the information went"
+    },
+    {
+      "id": "recovery",
+      "label": "Try recovering from a mistake"
+    }
+  ]
+}

@@ -677,6 +677,9 @@ class _StopOnCancel(BaseCallbackHandler):
             raise TurnCancelled
 
 
+STALE_ANSWER = "That request is out of date. Your answer was not applied."
+
+
 class StaleApproval(RuntimeError):
     """The answer is for an approval that is no longer the one waiting (a new conversation, a
     newer request, an answer already given, or permissions changed since it was asked)."""
@@ -3250,19 +3253,42 @@ class Aura:
                     log.exception("a site this answer added couldn't be taken back")
             raise
 
+    def answer_displayed(self, card: ApprovalNeeded, ask: Callable[[Action], bool]) -> Iterator[Event] | None:
+        """Collect local answers for one displayed card. None means it went away."""
+        displayed_id = card.approval_id
+        answers = []
+        for action in card.actions:
+            if not displayed_id or not self.awaiting_approval or self.approval_id != displayed_id:
+                return None
+            answers.append(ask(action))
+        try:
+            return self.resume(answers, approval_id=displayed_id)
+        except StaleApproval:
+            return None
+        except RuntimeError as error:
+            # Only the existing no-card error at resume. Prompt and stream failures propagate.
+            if self.awaiting_approval or error.args != ("Nothing is waiting for approval.",):
+                raise
+            return None
+
     def chat(self, text: str, approve: Callable[[Action], bool] = lambda _: False) -> str:
         """Non-interactive convenience: run a full turn, deciding approvals with `approve`
         (default: deny everything), and return everything Aura said."""
         said: list[str] = []
-        events: Iterator[Event] | None = self.stream(text)
-        while events is not None:
+        events = self.stream(text)
+        while True:
             pending = None
             for ev in events:
                 if isinstance(ev, Text):
                     said.append(ev.text)
                 elif isinstance(ev, ApprovalNeeded):
                     pending = ev
-            events = self.resume([approve(a) for a in pending.actions]) if pending else None
+            if pending is None:
+                break
+            continuation = self.answer_displayed(pending, approve)
+            if continuation is None:
+                return STALE_ANSWER
+            events = continuation
         return "".join(said)
 
     def _run(self, payload: Any, answering: str | None = None, cancel: threading.Event | None = None) -> Iterator[Event]:

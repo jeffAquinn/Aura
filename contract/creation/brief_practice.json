@@ -1,0 +1,11 @@
+{
+  "title": "Practice only · A fictional scoreboard",
+  "scenario": "Imagine sending player nicknames and scores to Moon League, a made-up service. It could charge up to $2 for one game. Declining keeps the game on this laptop for free.",
+  "question": "What could happen if someone used the service?",
+  "local": "Scores stay here for free",
+  "remote": "Moon League gets names and scores and may charge up to $2",
+  "hint": "That describes declining. Using the service would send the nicknames and scores off this laptop and could cost money.",
+  "followUp": "You spotted the transfer and possible cost. Did answering this question give permission?",
+  "correction": "Knowing the consequences still leaves the choice open. You can decline and keep playing locally.",
+  "finish": "Exactly. A real request would need a separate decision. You could say no and keep playing locally for free."
+}

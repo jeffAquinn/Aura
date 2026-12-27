@@ -1,0 +1,249 @@
+[
+  {
+    "input": {
+      "function": "Keep score.",
+      "audience": "Two players",
+      "data": "Scores",
+      "destination": "This laptop",
+      "done": "Undo a point."
+    },
+    "summary": [
+      {
+        "id": "function",
+        "label": "Purpose",
+        "value": "Keep score."
+      },
+      {
+        "id": "audience",
+        "label": "People using it",
+        "value": "Two players"
+      },
+      {
+        "id": "data",
+        "label": "Information kept",
+        "value": "Scores"
+      },
+      {
+        "id": "destination",
+        "label": "Where it goes",
+        "value": "This laptop"
+      },
+      {
+        "id": "cost",
+        "label": "Your cost limit",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "recovery",
+        "label": "What you want to recover",
+        "value": "Unknown – needs your answer"
+      }
+    ],
+    "checks": [
+      {
+        "id": "done",
+        "label": "Try the steps you described",
+        "value": "Undo a point."
+      },
+      {
+        "id": "data",
+        "label": "Check what remains after reopening",
+        "value": "Scores"
+      },
+      {
+        "id": "destination",
+        "label": "Verify where the information went",
+        "value": "This laptop"
+      },
+      {
+        "id": "recovery",
+        "label": "Try recovering from a mistake",
+        "value": "Unknown – needs your answer"
+      }
+    ]
+  },
+  {
+    "input": {
+      "function": "Keep score.",
+      "audience": "Two players",
+      "data": "Scores",
+      "destination": "   ",
+      "done": "Undo a point.",
+      "cost": "No paid services",
+      "recovery": "Restore last turn"
+    },
+    "summary": [
+      {
+        "id": "function",
+        "label": "Purpose",
+        "value": "Keep score."
+      },
+      {
+        "id": "audience",
+        "label": "People using it",
+        "value": "Two players"
+      },
+      {
+        "id": "data",
+        "label": "Information kept",
+        "value": "Scores"
+      },
+      {
+        "id": "destination",
+        "label": "Where it goes",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "cost",
+        "label": "Your cost limit",
+        "value": "No paid services"
+      },
+      {
+        "id": "recovery",
+        "label": "What you want to recover",
+        "value": "Restore last turn"
+      }
+    ],
+    "checks": [
+      {
+        "id": "done",
+        "label": "Try the steps you described",
+        "value": "Undo a point."
+      },
+      {
+        "id": "data",
+        "label": "Check what remains after reopening",
+        "value": "Scores"
+      },
+      {
+        "id": "destination",
+        "label": "Verify where the information went",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "recovery",
+        "label": "Try recovering from a mistake",
+        "value": "Restore last turn"
+      }
+    ]
+  },
+  {
+    "input": {
+      "function": "  Create a café menu  ",
+      "audience": "",
+      "data": "\n",
+      "done": "   "
+    },
+    "summary": [
+      {
+        "id": "function",
+        "label": "Purpose",
+        "value": "Create a café menu"
+      },
+      {
+        "id": "audience",
+        "label": "People using it",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "data",
+        "label": "Information kept",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "destination",
+        "label": "Where it goes",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "cost",
+        "label": "Your cost limit",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "recovery",
+        "label": "What you want to recover",
+        "value": "Unknown – needs your answer"
+      }
+    ],
+    "checks": [
+      {
+        "id": "done",
+        "label": "Try the steps you described",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "data",
+        "label": "Check what remains after reopening",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "destination",
+        "label": "Verify where the information went",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "recovery",
+        "label": "Try recovering from a mistake",
+        "value": "Unknown – needs your answer"
+      }
+    ]
+  },
+  {
+    "input": {},
+    "summary": [
+      {
+        "id": "function",
+        "label": "Purpose",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "audience",
+        "label": "People using it",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "data",
+        "label": "Information kept",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "destination",
+        "label": "Where it goes",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "cost",
+        "label": "Your cost limit",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "recovery",
+        "label": "What you want to recover",
+        "value": "Unknown – needs your answer"
+      }
+    ],
+    "checks": [
+      {
+        "id": "done",
+        "label": "Try the steps you described",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "data",
+        "label": "Check what remains after reopening",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "destination",
+        "label": "Verify where the information went",
+        "value": "Unknown – needs your answer"
+      },
+      {
+        "id": "recovery",
+        "label": "Try recovering from a mistake",
+        "value": "Unknown – needs your answer"
+      }
+    ]
+  }
+]

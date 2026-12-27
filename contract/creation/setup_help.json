@@ -1,0 +1,56 @@
+{
+  "ready": {
+    "title": "Aura’s model is ready",
+    "steps": [
+      {
+        "action": "Close this guide and choose Aura beside the message box. Describe what you want to make and who will use it.",
+        "recovery": "If you get no reply, open Models and check which model is selected for Chat."
+      }
+    ]
+  },
+  "missing": {
+    "title": "Aura can’t reach its model",
+    "steps": [
+      {
+        "action": "Open Models and look for an installed model under Local. Under Roles, check the model selected for Chat.",
+        "recovery": "If none is installed, check the download size and available space before choosing one. You can close Models without making a change."
+      }
+    ]
+  },
+  "idle": {
+    "title": "Your model is resting",
+    "steps": [
+      {
+        "action": "Choose Aura beside the message box. The model should load when you send your next message.",
+        "recovery": "If it stays idle, check the Chat selection under Models → Roles."
+      }
+    ]
+  },
+  "loading": {
+    "title": "Aura is getting ready",
+    "steps": [
+      {
+        "action": "Wait for the status above the chat to update. There’s no need to send another message.",
+        "recovery": "If the status doesn’t change, check Models when the server is connected."
+      }
+    ]
+  },
+  "offline": {
+    "title": "Aura Server is offline",
+    "steps": [
+      {
+        "action": "Close this guide and check the notice above your chat. You can still plan what you want to ask.",
+        "recovery": "Before restarting the server, check for active work. Restarting can interrupt it."
+      }
+    ]
+  },
+  "unknown": {
+    "title": "Model readiness is unconfirmed",
+    "steps": [
+      {
+        "action": "Check Models → Roles to see which model handles Chat. A cloud model may send your message to its provider and incur charges.",
+        "recovery": "If you want to stay on this device, look for an installed model under Local before sending anything."
+      }
+    ]
+  }
+}

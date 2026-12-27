@@ -1,0 +1,30 @@
+{
+  "storage": {
+    "title": "Storage",
+    "what": "Where you save a game determines where you can reopen it.",
+    "why": "A browser can remember scores after a window closes. Another browser profile may have its own separate copy.",
+    "tryIt": "Save a score, reopen the game offline, then try another profile. Which one remembers?",
+    "reflect": "Who else uses that profile? Decide whether they should see the scores."
+  },
+  "permissions": {
+    "title": "Permissions",
+    "what": "A permission gives a particular app or service access to do something.",
+    "why": "A scorekeeper can use nicknames you type. It can work without access to your address book.",
+    "tryIt": "Imagine declining access to contacts. Can players still join by entering a nickname?",
+    "reflect": "If typing works, what would justify sharing the whole address book?"
+  },
+  "cost": {
+    "title": "Costs",
+    "what": "A spending limit in your brief is a goal. A provider must be able to enforce it.",
+    "why": "A game might run for free after installation while an online tool used to build it charges for each request.",
+    "tryIt": "Suppose one request costs a cent. Ten requests cost ten cents, and 100 cost a dollar. Count retries too.",
+    "reflect": "At what point should the project pause and ask you before spending more?"
+  },
+  "recovery": {
+    "title": "Recovery",
+    "what": "Undo can reverse a move. A backup can help recover a lost game.",
+    "why": "Undoing the last point tells you little about whether the game survives a broken laptop.",
+    "tryIt": "Use a practice game. Try undoing one move, then check whether you can reopen an earlier copy separately.",
+    "reflect": "What would you want to restore, and which information should disappear for good?"
+  }
+}

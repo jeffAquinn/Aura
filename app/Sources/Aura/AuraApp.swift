@@ -8,12 +8,21 @@ import UserNotifications
 @main
 struct AuraApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    var body: some Scene { Settings { EmptyView() } }  // menu-bar only: no windows of its own
+    var body: some Scene {
+        Settings { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appTermination) {
+                    Button("Quit Aura") { delegate.quitFromMenu() }
+                        .keyboardShortcut("q", modifiers: .command)
+                }
+            }
+    }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = ChatStore()
+    private let briefQuitGuard = BriefQuitGuard()
     private let speechInput = WhisperInputController()
     private let audioRouting = AuraAudioRouting()
     private var server: ServerManager?
@@ -179,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }, onOpenOnion: { [weak self] in
             self?.openOnion()
         }, speechInput: speechInput, audioRouting: audioRouting)
+        .environment(briefQuitGuard)
         .environment(\.openWorkshop, OpenWorkshopAction { [weak self] taskID in self?.openWorkshop(taskID) })
         .environment(\.openConnections, OpenConnectionsAction { [weak self] id in self?.openConnections(id) })
         .environment(\.openPermissions, OpenPermissionsAction { [weak self] in self?.openPermissions() })
@@ -224,9 +234,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Use this quit event's reason. Other apps can cancel a prior logout.
+        let systemQuit = Self.systemIsQuittingUs()
+        return briefQuitGuard.request(systemQuit: systemQuit, discard: {
+            let alert = NSAlert()
+            alert.messageText = "Discard your project brief and quit Aura?"
+            alert.informativeText = "Your edits are only in this window. Quitting will lose them."
+            alert.addButton(withTitle: "Keep editing")
+            alert.addButton(withTitle: "Discard and quit").hasDestructiveAction = true
+            return alert.runModal() == .alertSecondButtonReturn
+        }, proceed: {
+            self.finishTermination(sender, systemQuit: systemQuit)
+        })
+    }
+
+    private func finishTermination(_ sender: NSApplication, systemQuit: Bool) -> NSApplication.TerminateReply {
         // uv's prune at quit (disk-cleanup.md T5): asked only when the user ticked it in the disk menu.
         // Never for a logout, restart or shutdown: a window or a two-minute prune would hold them up.
-        let askAboutUV = store.asksAboutUVAtQuit && !Self.systemIsQuittingUs()
+        let askAboutUV = store.asksAboutUVAtQuit && !systemQuit
         guard server != nil || askAboutUV else { return .terminateNow }
         Task {
             let uv = askAboutUV ? UVCache.locate() : nil
@@ -521,11 +546,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Open Audit Log", #selector(openAuditLog))
         add("Restart Aura Server", #selector(restartServer))
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Aura", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        let quit = NSMenuItem(title: "Quit Aura", action: #selector(quitFromMenu), keyEquivalent: "q")
+        quit.target = self
+        menu.addItem(quit)
         return menu
     }
 
     @objc private func openPanel() { showPanel() }
+
+    @objc func quitFromMenu() {
+        if panel.attachedSheet != nil && !panel.isVisible { showPanel() }
+        briefQuitGuard.menuQuit { NSApp.terminate(nil) }
+    }
 
     @objc private func openWorkshopFromMenu() { openWorkshop(nil) }
 
