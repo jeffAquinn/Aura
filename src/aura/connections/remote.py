@@ -14,6 +14,8 @@
   ruling, 2026-12-26). Messages wait in a queue while a turn runs, so an "ok" written during the
   turn would otherwise allow a card nobody had seen yet. Slack's own `ts` of the two messages
   decides it; when the order isn't known, the message is not an answer.
+- Where: an answer counts only in the channel where its card was shown, which is the channel it
+  was asked in (Aura's ruling on packet 11, 2026-12-26). The card is shown again only there too.
 
 Gemma's R1 floors gain one channel for approvals (the owner's own Slack account, for Slack's own
 cards only); R2 and R5 apply unchanged. Aura's answers are stored by Slack, like anything else said
@@ -50,7 +52,12 @@ STOPPED = "\n\n(Stopped from the Mac before I finished.)"
 WAITING = "I'm still waiting for your answer on the request above. Reply **allow** or **deny**."
 EARLY = ("You sent that before I showed you the request above, so I haven't taken it as your answer. "
          "I'm still waiting for your answer on it. Reply **allow** or **deny**.")  # fmt: skip
-ELSEWHERE = "A request is waiting for your answer where I asked it. Write to me there and I'll show it again, or answer it on the Mac."
+ELSEWHERE = ("A request is waiting for your answer where I asked it. Write to me there and I'll show it again "
+             "(in a channel, mention me), or answer it on the Mac.")  # fmt: skip
+# The same, for a card Slack has shown: a word written in another channel is not its answer.
+ELSEWHERE_SHOWN = ("A request is waiting for your answer where I asked it. Answer it there (in a channel, mention me "
+                   "with your answer), or on the Mac. "
+                   "Nothing written here counts as an answer to it.")  # fmt: skip
 TOO_LONG = ("I'm still waiting for your answer on a request of {count} actions. It is too long to show whole in Slack, "
             "so it can't be allowed here. Reply **deny** to deny it, or answer it on the Mac, which shows all of it.")  # fmt: skip
 MAC_ONLY = "That request is too long to show whole in Slack, so it can only be allowed on the Mac. Reply **deny** to deny it here."
@@ -216,13 +223,16 @@ class RemoteChat:
                     self._answer(ask, turn, MAC_CARD)
                     return
                 shown = self._shown_at(aura.approval_id)
+                # Only where it was asked: a card's tool and arguments are not posted into another
+                # channel because the owner happened to write there (the security review, 2026-12-26),
+                # and a word written there is not its answer, by the same rule (Aura's ruling on
+                # packet 11, 2026-12-26): the card was shown in its own channel and nowhere else.
+                # A card whose record names no channel is answered on the Mac alone: where it was asked isn't known.
+                if not asked_at or asked_at.get("channel") != ask.channel:
+                    self._answer(ask, turn, ELSEWHERE if shown is None else ELSEWHERE_SHOWN)
+                    return
                 if shown is None:  # not known to have reached Slack: show it, and decide nothing
-                    # Only where it was asked: a card's tool and arguments are not posted into another
-                    # channel because the owner happened to write there (the security review, 2026-12-26).
-                    if asked_at and asked_at.get("channel") and asked_at.get("channel") != ask.channel:
-                        self._answer(ask, turn, ELSEWHERE)
-                    else:
-                        self._show_again(ask, turn, aura)
+                    self._show_again(ask, turn, aura)
                     return
                 word, sent = answer_word(ask.text), slack_time(ask.ts)
                 if word is None or sent is None:
@@ -288,11 +298,14 @@ class RemoteChat:
                 break
         stopped = stopped or (turn is not None and turn.cancelled)  # a Stop after the run's last step
         view.flush()
+        said = "".join(view.reply) + (STOPPED if stopped else "")
         if stopped:
             view.stopped()
             aura.drop_stopped_card(turn.id)  # a turn that ends stopped leaves no card waiting
+            if told := aura.stopped_reply(turn.id):  # work its end dropped, and why: not only "stopped"
+                said += "\n\n" + view.note(told)[1]["text"]
         card = self._waiting(aura, view.card)
-        self._showed(card, self._say(ask, self._compose("".join(view.reply) + (STOPPED if stopped else ""), card)))
+        self._showed(card, self._say(ask, self._compose(said, card)))
         return "stopped" if stopped else "done"
 
     @staticmethod

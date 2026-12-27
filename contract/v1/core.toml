@@ -210,7 +210,9 @@ stems = ["hold", "releas", "enrol", "owner"]
 # One number, and every limit on size comes from it (Aura's review, 2026-12-26). It is the longest
 # line of a stream, in bytes, that a client reads: an event is one line. The server raises no card
 # whose `approval` line would be longer (its calls are told the request was too large to show, and
-# nothing is carried out), so a card that waits can always be read. A client takes an answer or sends
+# nothing is carried out), so a card that waits can always be read. The server's own cap for a card
+# is this number less 1 KiB, which is room for what the mirror feed adds to the line (`seq`,
+# `turn_id`, `origin`). A client takes an answer or sends
 # a body of up to four times this: a change read back holds a file's earlier content and what it
 # holds now.
 [limits]

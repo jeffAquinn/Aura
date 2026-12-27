@@ -174,9 +174,14 @@ class Plan:
         for s in self.steps.values():
             if s.id == step.id:
                 return None
-            if s.tool == REVIEW and (s.status in (RUNNING, WAITING) or self._clear(s)):
+            if self._up(s):
                 return s
         return None
+
+    def _up(self, step: Step) -> bool:
+        """Is `step` a review that is up: ready to be raised, waiting on its card, or running again
+        after its card was dropped with a stopped turn?"""
+        return step.tool == REVIEW and (step.status in (RUNNING, WAITING) or self._clear(step))
 
     @property
     def claimed(self) -> set[str]:
@@ -425,7 +430,12 @@ class Plan:
         """Replace every unfinished step with `new`'s steps (already checked by `make`), keeping the
         goal, the criteria and the finished steps with their evidence. Allowed only when a failed
         step's verdict is a re-plan. A review the user hasn't given yet must still be there, and a
-        step repeated from before keeps its attempts. Returns the new steps' IDs."""
+        step repeated from before keeps its attempts. Returns the new steps' IDs.
+
+        While a review is up (`held_back`), the new steps start with a review that waits for
+        nothing, or the re-plan is refused (Aura's ruling on packet 11, 2026-12-26): the person's
+        review was next, and counting the reviews owed let new work be put before it. With no
+        review up the model's order is taken: `held_back` holds the plan's order once one is."""
         if self.stopped or self.escalated:
             raise PlanError([f"plan {self.id} has ended: make a new plan to go on"])
         self._require_new_card()
@@ -439,6 +449,11 @@ class Plan:
         owed = sum(s.tool == REVIEW for s in dropped)
         if sum(s.tool == REVIEW for s in new.steps.values()) < owed:
             reasons.append(f"the plan still owes the user {owed} review step(s): keep them in the new steps")
+        up = next((s for s in dropped if self._up(s)), None)
+        leading = next(iter(new.steps.values()), None)
+        if up is not None and (leading is None or leading.tool != REVIEW or leading.after):
+            reasons.append(f"the review step {up.id} is up and the user hasn't passed it yet: put a review step first "
+                           "in the new steps, waiting for nothing (no 'after'), and the other steps after it")
         if len(kept) + len(new.steps) > MAX_STEPS:
             reasons.append(f"{len(kept)} finished and {len(new.steps)} new steps pass {MAX_STEPS}: use fewer steps")
         if reasons:

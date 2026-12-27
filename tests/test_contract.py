@@ -568,11 +568,13 @@ def forbidden(path: str, stems: list[str]) -> bool:
 
 def test_every_limit_on_size_comes_from_the_contracts_one_number():
     """The longest line a client reads, and so the largest card the server raises (Aura's review,
-    2026-12-26). The server's cap is this number; each client's tests hold its own constant to the
+    2026-12-26). The server's cap is this number less 1 KiB of room for what the mirror feed adds to
+    a card's line (Aura's ruling on packet 11); each client's tests hold its own constant to the
     same line of core.toml, so none of the three can drift from the others."""
     from aura import brain
 
     assert CORE["limits"]["longest_line_bytes"] == 16 * 1024 * 1024 == brain.CARD_LINE_MAX_BYTES
+    assert brain.CARD_CAP_BYTES == CORE["limits"]["longest_line_bytes"] - 1024  # derived, not a second number
     assert set(CORE["limits"]) == {"why", "longest_line_bytes"}  # one number: a second one is a second thing to keep level
     windows = (contract.CONTRACT.parents[1] / "windows" / "Aura.Core" / "Events.cs").read_text()
     assert "public const int Longest = 16 * 1024 * 1024;" in windows

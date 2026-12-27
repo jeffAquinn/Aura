@@ -343,6 +343,30 @@ struct StoppedTurnTests {
         #expect(fake.answeredCards == ["a-1", "a-2"])
     }
 
+    /// What the server says after `stopped` is shown, though the panel is still stopping: it is how the
+    /// person learns that finished work was dropped, and why (Aura's ruling on packet 12).
+    @Test func whatTheServerSaysAfterAStopIsShownWhileThePanelIsStillStopping() async {
+        let fake = FakeTransport(chat: [[.thinking, .text("partial")]])
+        fake.hangChat = true
+        fake.holdStop = true
+        fake.kept = holds(nil)
+        let s = store(fake)
+        s.send("Have Claude Code file my notes.")
+        #expect(await eventually { s.phase == .streaming })
+        s.stop()
+        #expect(await eventually { fake.stoppedTurns.count == 1 })
+        fake.say(.text(" and more the model was saying"))  // before `stopped`: not shown
+        fake.say(.stopped(partial: true))
+        fake.say(.text("The changes were too large to show, so the working copy was dropped."))
+        fake.say(.done)
+        fake.finishChat()
+        await s.turnTask?.value
+        fake.releaseStop()
+        #expect(await eventually { s.phase == .idle })
+        let said = s.items.filter { $0.role == .aura }.map(\.text).joined(separator: "|")
+        #expect(said.contains("The changes were too large to show") && !said.contains("and more the model was saying"))
+    }
+
     /// T2: a stream that couldn't be read whole is not taken at its word either.
     @Test func aStreamThatCouldntBeReadWholeSaysSoAndAsksWhatWaits() async {
         let fake = FakeTransport(chat: [[.thinking, .approval([card("made-up")]), .done]])

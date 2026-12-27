@@ -1022,7 +1022,9 @@ def stream_turn(
     `on_stop()`: called once the run is closed, when the turn ends stopped or its client has gone,
     before `on_end` and before the lock is released: a turn that ends stopped leaves no card waiting,
     except a Developer's finished change (Aura.drop_stopped_card). Whether the turn ends stopped is read one last time just before, and
-    what is read there is what the stream, `on_end` and the turn's record all say."""
+    what is read there is what the stream, `on_end` and the turn's record all say. Text it returns is
+    what the stopped turn's end has to tell the person (work it dropped, and why): it is sent as the
+    turn's last text, after `stopped` and before `done`, and is part of the reply `on_end` is given."""
 
     view = TurnView(turn, masker, broadcast.publish if broadcast is not None else None)
     ended = threading.Event()
@@ -1044,20 +1046,23 @@ def stream_turn(
         with anyio.CancelScope(shield=True):
             await anyio.to_thread.run_sync(run)
 
-    async def stopped_end() -> None:
-        """The turn ends stopped, and its run is closed: nothing of it is left waiting."""
+    async def stopped_end() -> str | None:
+        """The turn ends stopped, and its run is closed: nothing of it is left waiting. Returns what
+        that has to tell the person, if anything."""
         if on_stop is None:
-            return
+            return None
 
-        def run() -> None:
+        def run() -> str | None:
             try:
                 with acting_as(actor), lineage.acting_for(holder):
-                    on_stop()
+                    told = on_stop()
+                return told if isinstance(told, str) and told else None
             except Exception:
                 log.exception("couldn't settle what a stopped turn left waiting")
+                return None
 
         with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(run)
+            return await anyio.to_thread.run_sync(run)
 
     def out(kind: str, data: dict | None = None) -> str:
         return sse(*view.show(kind, data))
@@ -1141,8 +1146,8 @@ def stream_turn(
                 # A Stop that landed after the run's last step: the turn still ends stopped, and says so.
                 state = "stopped"
                 yield sse(*view.stopped())
-            if state == "stopped":
-                await stopped_end()
+            if state == "stopped" and (told := await stopped_end()):
+                yield sse(*view.note(told))  # e.g. finished changes too large to show were dropped: not only "stopped"
             state = state or "done"  # from here on a Stop is too late: the stream, on_end and the record agree
             await finish(state)
             lifecycle.end(turn, state, error)
@@ -1153,7 +1158,8 @@ def stream_turn(
                 lifecycle.on_cancel()
                 with anyio.CancelScope(shield=True):  # let the step end before closing the run
                     await _close(events, pending, actor, holder)
-                    await stopped_end()
+                    if told := await stopped_end():
+                        view.note(told)  # nobody reads this stream now: the mirror feed and on_end's reply still carry it
                     await finish("abandoned")
                 lifecycle.end(turn, "abandoned")
                 view.show("done", {"state": "abandoned"})  # the mirror feed still sees the turn end
@@ -1859,6 +1865,13 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             cancel()
 
     lifecycle = Lifecycle(aura.toolbox.state, turn, on_cancel=cancel_turn)
+
+    def end_stopped(turn_id: str) -> str | None:
+        """A stopped turn's end (stream_turn's `on_stop`): no card of it is left waiting, and what
+        that dropped without the person having been told is returned, to be sent before the turn ends."""
+        aura.drop_stopped_card(turn_id)
+        return aura.stopped_reply(turn_id)
+
     if getattr(aura.toolbox, "containment", None) is not None:
         aura.toolbox.containment.lifecycle = lifecycle  # Security T5-3: a conversation's turn is stopped by its name
 
@@ -1868,7 +1881,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if not turn.acquire(timeout=CARD_CLOSE_WAIT_S):  # a turn began meanwhile: it is stopped, and its own end settles it
                 return
             try:  # under the turn lock, as every other change to the conversation between turns
-                if conversation == aura.thread_id and aura._pending is not None:
+                if conversation == aura.thread_id:  # with a card or without: a Developer's unfinished task is ended too
                     with lineage.own_view():
                         aura.close_held_card(STOPPED_BY_HOLD)
             finally:
@@ -2350,7 +2363,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     log.warning("Skipped Moment observation (%s)", type(error).__name__)
 
         return stream_turn(events, lifecycle, t, keeper, check_cold=True, masker=masker, holder=aura._holder(),
-                           on_stop=lambda: aura.drop_stopped_card(t.id),
+                           on_stop=lambda: end_stopped(t.id),
                            selected_model=chosen if body.model is None else None,
                            cloud_availability=cloud_availability, vault_root=aura.settings.vault_dir,
                            broadcast=broadcast, said=body.text, provider=chosen.provider,
@@ -2411,7 +2424,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             lifecycle.end(t, "refused", str(e))
             return _error(422, str(e))
         return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker, holder=aura._holder(),
-                           on_stop=lambda: aura.drop_stopped_card(t.id),
+                           on_stop=lambda: end_stopped(t.id),
                            vault_root=aura.settings.vault_dir, broadcast=broadcast, on_end=on_end,
                            provider=aura.active_model.provider)
 

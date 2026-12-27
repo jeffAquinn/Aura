@@ -554,7 +554,8 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         """Replace the unfinished steps of the running plan, after a step failed its retry. steps: the
         new steps from the current state to the same goal (does, tool, done_when, check, after). ruling:
         "what changed — why — what it costs if wrong". The goal, its criteria and the finished steps
-        stay; keep every review step the user hasn't given yet. The user isn't asked: each step's tool
+        stay; keep every review step the user hasn't given yet, and put a review that is waiting for
+        the user now first in the new steps. The user isn't asked: each step's tool
         still asks as usual. At most two re-plans per plan."""
         plan = running()
         if plan is None:
