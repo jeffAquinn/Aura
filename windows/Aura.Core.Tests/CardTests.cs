@@ -315,6 +315,15 @@ public sealed class CardTests
     }
 
     [TestMethod]
+    public void TheRequestThatGivesEachRoleItsModelIsTheOneRecorded()
+    {
+        // The recorded answer lists the roles as the request set them, so the request is built from it.
+        var listed = Wire.Read<Models>(Contract.Filled(Contract.Named("models-change").Body));
+        Same(Contract.Named("models-change").Request, App.ChooseModels(listed.Roles), "models-change");
+        Assert.ThrowsExactly<ArgumentException>(() => App.ChooseModels(new Dictionary<string, ModelChoice>()));
+    }
+
+    [TestMethod]
     public void TheRequestsForTheSitesTheMessagesAndTheChangesAreTheOnesRecorded()
     {
         static JsonElement With(string name) => JsonDocument.Parse(Contract.Named(name).Request.GetRawText().Replace("<id>", "c-0ffee")).RootElement;

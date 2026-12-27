@@ -483,6 +483,40 @@ public sealed class StoreTests
     }
 
     [TestMethod]
+    public async Task ANewConversationIsReadFromTheServerAfterItIsStarted()
+    {
+        // The server answers a new conversation with a status alone: what is shown afterwards is what it keeps.
+        var (server, conversation, chats) = Chats();
+        server.Then(Named("chat-turn"));
+        Assert.IsTrue(await conversation.Say("Plan my week.") && conversation.Lines.Count >= 2);
+        server.Then(Named("conversation-new"))
+            .Then("GET /v1/conversation", () => Network.Said(200, Encoding.UTF8.GetBytes("{\"messages\": [], \"pending\": null}"), "application/json"))
+            .Then(Named("chats-list"), id: "id-2");
+        Assert.IsTrue(await chats.New() && conversation.Lines.Count == 0 && conversation.Waiting is null && !conversation.Unsure && chats.Current == "id-2" && chats.Trouble is null);
+        CollectionAssert.AreEqual(new[] { "POST /v1/chat", "POST /v1/conversation/new", "GET /v1/conversation", "GET /v1/chats" }, server.Asked);
+        Assert.AreEqual(0, server.Left);
+        // While a turn runs it is not asked for at all.
+        (server, conversation, chats) = Chats();
+        var held = HeldAfterThinking(Named("chat-turn"));
+        server.ThenStream("POST /v1/chat", held);
+        var turn = conversation.Say("Plan my week.");
+        await Until(() => conversation.Running);
+        Assert.IsFalse(await chats.New());
+        StringAssert.Contains(chats.Trouble, "Aura is answering");
+        held.Release();
+        await turn;
+        CollectionAssert.AreEqual(new[] { "POST /v1/chat" }, server.Asked);
+        // With its answer lost, the server may have started one all the same: the conversation is read
+        // again, and it is not sent a second time.
+        (server, conversation, chats) = Chats();
+        server.ThenFails("POST /v1/conversation/new")
+            .Then("GET /v1/conversation", () => Network.Said(200, Encoding.UTF8.GetBytes("{\"messages\": [], \"pending\": null}"), "application/json"));
+        Assert.IsFalse(await chats.New());
+        Assert.IsTrue(chats.Trouble is { Length: > 0 } && chats.Current is null && !conversation.Unsure);
+        CollectionAssert.AreEqual(new[] { "POST /v1/conversation/new", "GET /v1/conversation" }, server.Asked);
+    }
+
+    [TestMethod]
     public async Task AnIdThatIsNoIdIsARefusalAndIsNotSentSomeOtherWay()
     {
         var (server, conversation, chats) = Chats();

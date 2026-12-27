@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Windows app: its windows, over the client's stores and the core's rules. It is built with
+       WPF, which is part of .NET on Windows, so there is no package here either. Its windows are
+       written in C#, so everything in this folder but this file and its lock file is source. It
+       is built on Windows only; the library's tests, which run everywhere, don't build it. -->
+  <PropertyGroup>
+    <RootNamespace>Aura.Desktop</RootNamespace>
+    <AssemblyName>Aura</AssemblyName>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <IsPackable>false</IsPackable>
+    <!-- WPF lays text out by the person's own language, so the app can't run with the invariant
+         culture alone, as the libraries do: a line of text would fail to draw. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Aura.Core/Aura.Core.csproj" />
+    <ProjectReference Include="../Aura.Client/Aura.Client.csproj" />
+  </ItemGroup>
+</Project>

@@ -45,7 +45,8 @@ SCANNED = {
 # added fails here until it is listed, since each can bring in packages or change where they come from.
 NOT_SOURCE = {".gitignore", "Aura.slnx", "Directory.Build.props", "global.json", "nuget.config", "Aura.Core/Aura.Core.csproj",
               "Aura.Core/packages.lock.json", "Aura.Client/Aura.Client.csproj", "Aura.Client/packages.lock.json",
-              "Aura.Core.Tests/Aura.Core.Tests.csproj", "Aura.Core.Tests/packages.lock.json"}  # fmt: skip
+              "Aura.Core.Tests/Aura.Core.Tests.csproj", "Aura.Core.Tests/packages.lock.json",
+              "Aura.App/Aura.App.csproj", "Aura.App/packages.lock.json"}  # fmt: skip
 # Ways a package reaches a build without being in a lock file, or from somewhere else, or unchecked.
 NEVER = ("restoresources", "restoreadditionalprojectsources", "packagedownload", "msbuild-sdks", "<sdk ", "<import", "restorelockedmode",
          "nugetaudit", "restorepackagespath", "disableimplicitnugetfallbackfolder", "<exec", "usingtask", "<target ", "<target>", "downloadfile", "<analyzer")  # fmt: skip
@@ -60,13 +61,14 @@ HELD = {
     "scripts/verify-windows-real-server.sh": "b2ea6a58ed3abafd6e1daee506f8390bd261e6ee2fdbf166cef6e2d9678c1a99",
     ".github/workflows/windows-core.yml": "71987e9c926d8bd43891b0b18c251d010003697a2ad8aa1a3650a820859d2b8c",
     "windows/.gitignore": "6c5082c7e6de3e350189c67a1aacf757485ecc26e0a3cf96683528565f3e5f12",
-    "windows/Aura.slnx": "f4a69490b7091e91de2cf7cbf53e8c2e27a99b9409bbcd116eb77e8f6ed1ac69",
+    "windows/Aura.slnx": "de300ec27ddbba6dedc77b5efbc4546d78cc8377b1d754ef7079f86ad19bceae",
     "windows/Directory.Build.props": "76d998b55e67a69b780d44032b2a64eb7d33c886f1564f516de4c8947547e80a",
     "windows/global.json": "f6d7a4064608b374f57a00a671aebced05c259feeb666f9ab365d7b211594308",
     "windows/nuget.config": "f16a7c749bd0ca361a8fc4b47f8ad02fcdb9f325cc4e753456f56a8917a719f3",
     "windows/Aura.Core/Aura.Core.csproj": "05c7ca5ac727b0c3a20f499b8116acc311ad56cdb94f1fa84b74fc8aec2193b0",
     "windows/Aura.Client/Aura.Client.csproj": "8fdcd790aacf4d8cf05ad05937a3a129499927d29d39be71290c3bdebc721ae8",
     "windows/Aura.Core.Tests/Aura.Core.Tests.csproj": "f8ef1b3546c6fe36ff046434aaf386c3fd8e179084ffe6956ad3a3c37c2595c0",
+    "windows/Aura.App/Aura.App.csproj": "d3c02f366c1ee36377db079f0e4d4477284e4bd40e0846527abf24832860dbae",
 }
 
 DOCKERFILE = """FROM $base
@@ -114,24 +116,27 @@ def test_every_package_is_one_that_was_read_through_down_to_the_hash_of_its_file
     assert locked(WINDOWS / "Aura.Core.Tests" / "packages.lock.json") == SCANNED
     assert locked(WINDOWS / "Aura.Core" / "packages.lock.json") == {}  # the library itself takes no package
     assert locked(WINDOWS / "Aura.Client" / "packages.lock.json") == {}  # and neither does the client: System.Net.Http is part of .NET
+    assert locked(WINDOWS / "Aura.App" / "packages.lock.json") == {}  # nor the app: its windows are WPF, which is part of .NET on Windows
     assert sorted(name for name in files() if name.endswith("packages.lock.json")) == [
-        "Aura.Client/packages.lock.json", "Aura.Core.Tests/packages.lock.json", "Aura.Core/packages.lock.json"]
+        "Aura.App/packages.lock.json", "Aura.Client/packages.lock.json", "Aura.Core.Tests/packages.lock.json", "Aura.Core/packages.lock.json"]
 
 
 def test_nothing_under_windows_can_bring_a_package_in_another_way():
     there = files()
     assert {name for name in there if not name.endswith(".cs")} == NOT_SOURCE
-    for name in NOT_SOURCE - {".gitignore", "Aura.Core.Tests/packages.lock.json", "Aura.Core/packages.lock.json", "Aura.Client/packages.lock.json"}:
+    for name in NOT_SOURCE - {".gitignore"} - {name for name in NOT_SOURCE if name.endswith("packages.lock.json")}:
         text = there[name].read_text().lower()  # MSBuild takes its names in any case
         assert not [word for word in NEVER if word in text], name
-    for project in ("Aura.Core/Aura.Core.csproj", "Aura.Client/Aura.Client.csproj", "Aura.Core.Tests/Aura.Core.Tests.csproj"):
+    for project in ("Aura.Core/Aura.Core.csproj", "Aura.Client/Aura.Client.csproj", "Aura.Core.Tests/Aura.Core.Tests.csproj", "Aura.App/Aura.App.csproj"):
         assert re.findall(r"<Project(?:\s[^>]*)?>", there[project].read_text()) == ['<Project Sdk="Microsoft.NET.Sdk">'], project
     assert "PackageReference" not in there["Aura.Core/Aura.Core.csproj"].read_text()
     assert "PackageReference" not in there["Aura.Client/Aura.Client.csproj"].read_text()
-    # A project refers to another only inside windows/: the client to the core, the tests to both.
+    assert "PackageReference" not in there["Aura.App/Aura.App.csproj"].read_text()
+    # A project refers to another only inside windows/: the client to the core, the tests and the app to both.
     referred = {project: re.findall(r'<ProjectReference Include="([^"]*)"', there[project].read_text()) for project in there if project.endswith(".csproj")}
     assert referred == {"Aura.Core/Aura.Core.csproj": [], "Aura.Client/Aura.Client.csproj": ["../Aura.Core/Aura.Core.csproj"],
-                        "Aura.Core.Tests/Aura.Core.Tests.csproj": ["../Aura.Core/Aura.Core.csproj", "../Aura.Client/Aura.Client.csproj"]}
+                        "Aura.Core.Tests/Aura.Core.Tests.csproj": ["../Aura.Core/Aura.Core.csproj", "../Aura.Client/Aura.Client.csproj"],
+                        "Aura.App/Aura.App.csproj": ["../Aura.Core/Aura.Core.csproj", "../Aura.Client/Aura.Client.csproj"]}
     asked = re.findall(r"<PackageReference ([^>]*)/>", there["Aura.Core.Tests/Aura.Core.Tests.csproj"].read_text())
     assert asked == ['Include="MSTest.TestFramework" Version="4.5.3" ', 'Include="MSTest.TestAdapter" Version="4.5.3" ']
     assert "<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>" in there["Directory.Build.props"].read_text()

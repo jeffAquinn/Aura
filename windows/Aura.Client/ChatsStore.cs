@@ -66,6 +66,53 @@ public sealed class ChatsStore(ServerLink link, Requests asks, ConversationStore
     /// <summary>Archive a saved chat, or bring it back.</summary>
     public async Task<bool> Archive(string id, bool archived) => Listed(await Ask(() => asks.ArchiveChat(id, archived)));
 
+    /// <summary>Start a new conversation; the one being left is saved by the server first. The
+    /// server answers with a status alone, so the conversation is read from it afterwards, and no
+    /// card is answerable until it has been. The conversation's store is held while it is asked, as
+    /// for opening a chat. Where the request got no answer the server may have started one all the
+    /// same, and the conversation is read again just so.</summary>
+    public async Task<bool> New()
+    {
+        if (!conversation.Hold())
+        {
+            return No("Aura is answering. Wait for the turn to end, or stop it, first.");
+        }
+        string? body;
+        bool unknown;
+        try
+        {
+            body = await Ask(() => asks.NewConversation());
+            unknown = body is null && lost;
+        }
+        finally
+        {
+            conversation.Release(null);
+        }
+        if (body is null && !unknown)
+        {
+            // The server refused, in its own words: nothing changed (see Replace).
+            if (conversation.Unsure)
+            {
+                await conversation.AskWhatWaits();
+            }
+            return false;
+        }
+        var said = Trouble;
+        Forget();
+        await conversation.Reload();
+        if (body is null)
+        {
+            Trouble = said;
+            Changed?.Invoke();
+            return false;
+        }
+        if (!await Load())
+        {
+            Forget();
+        }
+        return true;
+    }
+
     /// <summary>Make a saved chat the conversation again.</summary>
     public Task<bool> Open(string id) => Replace(() => asks.OpenChat(id));
 

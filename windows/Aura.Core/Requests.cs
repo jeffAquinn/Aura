@@ -61,6 +61,13 @@ public sealed class Requests(string token)
     public Request EditChange(string id, string content, string? expectedSha256) =>
         Post($"/v1/changes/{Named(id)}/edit", new { content, expected_sha256 = expectedSha256 is null ? null : Fingerprint(expectedSha256) });
 
+    /// <summary>Give each role its model. Every role is sent, as the server listed them: it refuses a
+    /// change that leaves one out, and then nothing changes.</summary>
+    public Request ChooseModels(IReadOnlyDictionary<string, ModelChoice> roles) => roles.Count == 0
+        ? throw new ArgumentException("A change of models names every role.", nameof(roles))
+        : new("PUT", "/v1/models", Headers(body: true),
+            JsonSerializer.Serialize(new { roles = roles.ToDictionary(role => role.Key, role => new { provider = role.Value.Provider, model = role.Value.Model }) }));
+
     public Request OpenChat(string id) => Post("/v1/chats/open", new { id = Named(id) });
 
     public Request ArchiveChat(string id, bool archived) => Post("/v1/chats/archive", new { id = Named(id), archived });

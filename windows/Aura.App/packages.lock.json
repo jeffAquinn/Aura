@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows7.0": {
+      "aura.client": {
+        "type": "Project",
+        "dependencies": {
+          "Aura.Core": "[1.0.0, )"
+        }
+      },
+      "aura.core": {
+        "type": "Project"
+      }
+    }
+  }
+}
