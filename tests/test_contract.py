@@ -36,7 +36,7 @@ EXAMPLES = {"sites-none", "sites-one", "site-request-gone", "site-removed", "mes
             "change-undo-newer", "change-flag", "change-undo", "change-edit", "change-edit-stale",
             "health", "chat-capacity", "conversation", "conversation-new", "chats-list", "chat-messages", "chat-messages-unknown",
             "chat-open", "chat-open-unknown", "chat-archive", "chat-delete", "chat-delete-unknown",
-            "status", "chat-turn", "chat-line-ends", "chat-failed", "chat-stopped", "chat-stopped-said", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
+            "status", "chat-turn", "chat-line-ends", "chat-failed", "chat-stopped", "chat-stopped-said", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-stopped-said", "approval-wrong-count", "approval-stale",
             "approval-no-id", "approval-not-started", "approval-waiting", "approval-none-waiting", "stop-nothing-running",
             "error-no-token", "error-wrong-host", "error-not-json", "error-invalid-body", "error-busy",
             "permissions-list", "permissions-change", "permissions-floor-refused",
@@ -318,6 +318,57 @@ def test_a_stopped_turn_that_dropped_work_says_so_before_it_ends(settings, tmp_p
     assert events[3]["data"] == {"text": brain.CHANGES_TOO_LARGE_REPLY}
     said = server.client.get("/v1/conversation", headers=auth).json()["messages"][-1]
     assert said["role"] == "aura" and said["text"] == brain.CHANGES_TOO_LARGE_REPLY  # kept as the turn's reply
+
+
+def test_an_allowed_developer_whose_changes_are_too_large_to_show_says_so_after_the_stop(settings, tmp_path, monkeypatch):
+    # The reply after a stop, from its real cause and on the stream it really comes on (Aura's answer 3 on packet
+    # 28): the person allows the Developer, presses Stop as its engine finishes, and the finished changes are too
+    # large to show. `chat-stopped-said` holds the same order with the cause stood in for; this one is driven end
+    # to end, so its `stopped` event is that of a turn in which tools ran.
+    import threading
+
+    from test_stopped_card import WAIT_S, joined
+    from test_vault_tasks import ENGINES, TASK, FakeVaultContainer, tidy
+
+    from aura import brain
+
+    root = settings.vault_dir
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "Map_of_the_Ascent.md").write_text("# Map\n\n## Index\n")
+    (root / "forms.md").write_text("# The Forms\nThe Good, the True.\n")
+    server = serve(settings, tmp_path, tool_turn(call("ask_developer", task=TASK, engine="Claude Code")), AIMessage("Hello."))
+    developer = server.aura.toolbox.developer
+    developer.container, developer.engines = FakeVaultContainer(tidy), ENGINES
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    asked = server.client.post("/v1/chat", json={"text": "Have Claude Code file my forms note."}, headers=auth)
+    card = next(event["data"] for event in contract.events(asked) if event["event"] == "approval")
+    stops, pressed, told = [], [], []
+    run_task = developer.run_task
+
+    def finished(key, task, engine, folder, vault, on_status=lambda s: None):  # Stop, as the engine's result exists
+        result = run_task(key, task, engine, folder, vault, on_status=on_status)
+        stop = threading.Thread(target=lambda: stops.append(server.client.post("/v1/stop", json={}, headers=auth).json()))
+        stop.start()
+        told.append(server.client.app.state.lifecycle.current.cancel.wait(WAIT_S))  # checked below, where a failure reads plainly
+        pressed.append(stop)
+        return result
+
+    monkeypatch.setattr(developer, "run_task", finished)
+    monkeypatch.setattr(brain, "CARD_CAP_BYTES", 300)  # the changes' card is over the cap
+    server.exchange("approval-stopped-said", "Allow, then a stop that found finished work it had to drop: the allowed "
+                    "Developer's changes were too large to show for approval. The stream ends `stopped`, one `text` "
+                    "event that says what was dropped and why, then `done`, as in `chat-stopped-said`; here `tools` "
+                    "and `partial` are those of a turn in which work ran. The text is the turn's reply and the "
+                    "conversation keeps it. After it a client asks what waits, as after any stopped turn.",
+                    "POST", "/v1/approvals", {"approvals": [True], "approval_id": card["approval_id"]})
+    assert told == [True], "the running turn was not told to stop while the Developer's result was in hand"
+    joined(pressed[0])
+    events = kept("approval-stopped-said")["response"]["events"]
+    assert [event["event"] for event in events][-3:] == ["stopped", "text", "done"]
+    assert events[-3]["data"]["partial"] is True and events[-3]["data"]["tools"] > 0 and stops[0]["stopped"] is True
+    assert events[-2]["data"] == {"text": brain.CHANGES_TOO_LARGE_REPLY}
+    assert server.client.get("/v1/approvals/pending", headers=auth).json() == {"pending": None}
+    assert (root / "forms.md").exists() and sorted(settings.dev_dir.glob("v-*/work")) == []  # nothing written, nothing kept
 
 
 def test_a_plan_and_a_step_of_it_each_wait_at_a_card(settings, tmp_path):
@@ -779,6 +830,8 @@ def test_a_card_whose_default_became_allow_fails():
     ("chat-stopped-said", "the words after a stop", lambda e: e["response"]["events"][3]["data"].update(text="Stopped.")),
     ("chat-stopped-said", "the words coming before the stop", lambda e: e["response"]["events"].insert(2, e["response"]["events"].pop(3))),
     ("chat-stopped-said", "the words left out", lambda e: e["response"]["events"].pop(3)),
+    ("approval-stopped-said", "the words left out", lambda e: e["response"]["events"].pop(-2)),
+    ("approval-stopped-said", "a stop in which nothing ran", lambda e: e["response"]["events"][-3]["data"].update(partial=False)),
     ("chat-stopped", "whether anything had run", lambda e: e["response"]["events"][2]["data"].update(partial=True)),
     ("stop-running", "that the turn was stopped", lambda e: e["response"]["body"].update(stopped=False)),
     ("stop-running", "how the turn ended", lambda e: e["response"]["body"]["turn"].update(state="done")),

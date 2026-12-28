@@ -1,0 +1,66 @@
+{
+  "name": "approval-stopped-said",
+  "about": "Allow, then a stop that found finished work it had to drop: the allowed Developer's changes were too large to show for approval. The stream ends `stopped`, one `text` event that says what was dropped and why, then `done`, as in `chat-stopped-said`; here `tools` and `partial` are those of a turn in which work ran. The text is the turn's reply and the conversation keeps it. After it a client asks what waits, as after any stopped turn.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/approvals",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approvals": [
+        true
+      ],
+      "approval_id": "<id>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "events": [
+      {
+        "event": "thinking",
+        "data": {
+          "turn_id": "<id>"
+        }
+      },
+      {
+        "event": "status",
+        "data": {
+          "text": "[Tool: Developer] Handing the task to Claude Code..."
+        }
+      },
+      {
+        "event": "status",
+        "data": {
+          "text": "[Tool: Developer] · Claude Code is working on a copy of 2 files…"
+        }
+      },
+      {
+        "event": "status",
+        "data": {
+          "text": "[Tool: Developer] · Claude Code: Reading Map_of_the_Ascent.md"
+        }
+      },
+      {
+        "event": "stopped",
+        "data": {
+          "turn_id": "<id>",
+          "tools": 3,
+          "partial": true
+        }
+      },
+      {
+        "event": "text",
+        "data": {
+          "text": "The Developer's changes were too large to show you for approval, so none of them was written to your vault, and its working copy was dropped. Ask for a smaller task, or one folder at a time."
+        }
+      },
+      {
+        "event": "done",
+        "data": {}
+      }
+    ]
+  }
+}

@@ -10,7 +10,7 @@ public sealed class FolderTests
     public static readonly string[] Named =
     [
         "approval-allowed", "approval-card", "approval-denied", "approval-no-id", "approval-none-waiting", "approval-not-started",
-        "approval-stale", "approval-waiting", "approval-wrong-count",
+        "approval-stale", "approval-stopped-said", "approval-waiting", "approval-wrong-count",
         "change-edit", "change-edit-stale", "change-flag", "change-one", "change-undo", "change-undo-newer", "change-unknown", "changes-list",
         "chat-archive", "chat-capacity", "chat-delete", "chat-delete-unknown", "chat-failed", "chat-line-ends", "chat-messages", "chat-messages-unknown",
         "chat-open", "chat-open-unknown", "chat-stopped-said", "chat-stopped", "chat-turn", "chats-list",

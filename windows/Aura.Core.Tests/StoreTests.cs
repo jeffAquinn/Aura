@@ -395,6 +395,32 @@ public sealed class StoreTests
     }
 
     [TestMethod]
+    public async Task AnAllowedCardWhoseTurnIsStoppedShowsWhatWasDroppedAndAsksWhatWaits()
+    {
+        // The reply after a stop comes in practice on an answer's stream (approval-stopped-said): the person
+        // allowed the Developer, and its finished changes were dropped at the stop. An answered card's stream
+        // that ends stopped is not taken to mean nothing waits: the server is asked (Aura's answer 3, packet 28).
+        var said = Named("approval-stopped-said").Response.GetProperty("events").EnumerateArray()
+            .Single(one => one.GetProperty("event").GetString() == "text").GetProperty("data").GetProperty("text").GetString()!;
+        var (server, store) = await WithACard();
+        server.Then(Named("approval-stopped-said")).Then(Named("approval-none-waiting"));
+        await store.Allow(TheCard);
+        CollectionAssert.AreEqual(new[] { "POST /v1/chat", "POST /v1/approvals", "GET /v1/approvals/pending" }, server.Asked);
+        CollectionAssert.AreEqual(new[] { new Shown("status", "Stopped."), new Shown("aura", said) }, store.Lines.TakeLast(2).ToArray());
+        Assert.IsTrue(store.Waiting is null && !store.Unsure && !store.Running);
+
+        // The other way, so that the question above is seen to come from the stop (Aura's review of packet 31):
+        // the same stream without its `stopped` event is an answer whose turn ended whole, and nothing is asked.
+        var lines = StreamTests.Lines(Named("approval-stopped-said")).ToList();
+        lines.RemoveRange(lines.IndexOf("event: stopped"), 3);
+        (server, store) = await WithACard();
+        server.ThenStream("POST /v1/approvals", new MemoryStream(StreamTests.Sent([.. lines])));
+        await store.Allow(TheCard);
+        CollectionAssert.AreEqual(new[] { "POST /v1/chat", "POST /v1/approvals" }, server.Asked);
+        Assert.IsTrue(store.Lines[^1] == new Shown("aura", said) && store.Waiting is null && !store.Unsure);
+    }
+
+    [TestMethod]
     public async Task WhatAStoppedTurnDroppedIsNeverJoinedToTheReplyTheStopCutShort()
     {
         // The recorded stream with part of a reply before the stop, as a turn stopped while it was answering

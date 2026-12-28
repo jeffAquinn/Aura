@@ -8,7 +8,7 @@ public sealed class StreamTests
 {
     /// <summary>Every stream in contract/v1/, by name.</summary>
     public static readonly string[] Streams =
-        ["approval-allowed", "approval-card", "approval-denied", "chat-failed", "chat-line-ends", "chat-stopped-said", "chat-stopped", "chat-turn", "plan-card", "plan-step-card"];
+        ["approval-allowed", "approval-card", "approval-denied", "approval-stopped-said", "chat-failed", "chat-line-ends", "chat-stopped-said", "chat-stopped", "chat-turn", "plan-card", "plan-step-card"];
 
     /// <summary>One example's stream as the lines the server writes: an event line, a data line and
     /// an empty line for each event. Where an event keeps its data line as the server wrote it (`wire`),
@@ -41,6 +41,7 @@ public sealed class StreamTests
     /// down, as with the answers. A plan and a step are held through the types that read them.</summary>
     private static readonly Dictionary<string, string[]> Ignored = new()
     {
+        ["approval-stopped-said"] = ["stopped: tools", "stopped: turn_id"],
         ["chat-stopped"] = ["stopped: tools", "stopped: turn_id"],
         ["chat-stopped-said"] = ["stopped: tools", "stopped: turn_id"],
         ["plan-card"] = ["approval: actions[].plan.criteria", "approval: actions[].plan.gaps", "approval: actions[].plan.steps[].check",
@@ -350,6 +351,8 @@ public sealed class StreamTests
         // A stopped turn whose end dropped work says so after `stopped` and before `done` (chat-stopped-said).
         var dropped = Contract.Named("chat-stopped-said").Response.GetProperty("events")[3].GetProperty("data").GetProperty("text").GetString()!;
         Assert.IsTrue(dropped.Length > 20 && Read(Contract.Named("chat-stopped-said")) is [ModelNamed, Thinking, TurnStopped, ReplyText said, Done] && said.Text == dropped);
+        // The same from its real cause, on an answer's stream: work had run, so the stop says `partial` (approval-stopped-said).
+        Assert.IsTrue(Read(Contract.Named("approval-stopped-said")) is [Thinking, .., TurnStopped { Partial: true }, ReplyText after, Done] && after.Text == dropped);
         Assert.IsTrue(Feed("event: stopped", "data: {\"turn_id\": \"t-1\", \"tools\": 1, \"partial\": true}", "") is [TurnStopped { Partial: true }]);
         Assert.IsTrue(Feed("event: stopped", "data: {}", "") is [TurnStopped { Partial: false }]);
         Assert.IsTrue(Feed("event: error", "data: {}", "") is [Unreadable]);  // a failure with no words is not one
