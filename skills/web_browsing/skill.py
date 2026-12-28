@@ -47,7 +47,6 @@ LINK = re.compile(r"(?<!!)\[([^\]]{1,500}+)\]\(\s*<?((?:[^()\s<>]++|\([^()\s<>]*
 # A picture that is itself a link, [![alt](picture)](address): the link is the outer one, named by the alt text.
 PICTURE_LINK = re.compile(r"\[!\[([^\]]{0,300}+)\]\([^()\s]*+\)\s*\]\(")
 # The line read_page itself writes at the top of a part. Words in the page's body can't stand in for it.
-NEXT_START = re.compile(r"^Part: characters [\d,]+ to [\d,]+ of [\d,]+; next start=(\d{1,9})\.", re.MULTILINE)
 HELP = ("Say 'open' and a web address, 'open the second link' or a link's name, 'read more', 'find' and a word, "
         "or 'go back'.")
 NO_PAGE = "I need a web address, like 'example dot com', or a page to find that link on. Open a site first."
@@ -248,10 +247,10 @@ def run(args: dict) -> str:
                 return answer("ask", "There is no page open to read on from. Open a site first.")
             if plain in TOP:
                 return step("read", "Reading this page from the top.", current_url, start=0)
-            starts = [next_start] if next_start.isdecimal() and next_start.isascii() else NEXT_START.findall(page)
-            if not starts:
-                return answer("ask", "I don't know where the next part starts. Read the page again, or it may have ended.")
-            return step("read", "Reading the next part.", current_url, start=int(starts[0]))
+            # Only the number Aura gives: a line in the page's own text could be written to look like one.
+            if not (next_start.isdecimal() and next_start.isascii()):
+                return answer("ask", "There is no next part that I know of: the page may have ended. Read it again to check.")
+            return step("read", "Reading the next part.", current_url, start=int(next_start))
         if plain in BACK:
             seen = [line for line, _ in itertools.groupby(filter(None, map(str.strip, history.splitlines())))]
             # The page before this one's first visit. Going back adds the page reached to the history,

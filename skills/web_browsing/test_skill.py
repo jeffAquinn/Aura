@@ -43,16 +43,65 @@ def test_manifest_asks_for_nothing():
     # Read as text: the audit passes only a short list of modules, and a TOML reader isn't on it.
     manifest = (HERE / "skill.toml").read_text()
     head, _, rest = manifest.partition("[inputs]")
-    inputs, _, permissions = rest.partition("[permissions]")
-    assert 'name = "web_browsing"' in head and 'version = "1.0.0"' in head and "dependencies = []" in head
+    inputs, _, rest = rest.partition("[host_inputs]")
+    filled, _, permissions = rest.partition("[permissions]")
+    assert 'name = "web_browsing"' in head and 'version = "1.1.0"' in head and "dependencies = []" in head
     assert re.findall(r"^(\w+) = ", inputs, re.MULTILINE) == ["command", "current_url", "page", "history", "next_start"]
     assert re.findall(r"^(\w+) = (.+)$", permissions, re.MULTILINE) == [("network", "false"), ("vault", '"none"')]
+    # Aura fills everything but the command, each from the page this conversation read last (packet 15).
+    assert dict(re.findall(r'^(\w+) = "(\w+)"$', filled, re.MULTILINE)) == {
+        "current_url": "last_page_address", "page": "last_page_text", "history": "pages_read_addresses",
+        "next_start": "last_page_next_start"}
 
 
-def test_manifest_says_every_input_is_always_sent():
-    inputs = (HERE / "skill.toml").read_text().partition("[inputs]")[2].partition("[permissions]")[0]
-    for line in inputs.strip().splitlines()[1:]:  # all five are required text: none may be left out or be a number
-        assert '\\"\\"' in line, line
+def test_manifest_says_which_inputs_aura_fills():
+    inputs = (HERE / "skill.toml").read_text().partition("[inputs]")[2].partition("[host_inputs]")[0]
+    command, *filled = inputs.strip().splitlines()
+    assert command.startswith("command = ") and "filled by Aura" not in command
+    assert len(filled) == 4 and all("filled by Aura" in line for line in filled), filled
+
+
+# What Aura hands the skill for the page read last: the title, the address it was finally read from, then
+# read_page's own line about the part, then the page. No label line; the skill treats all of it as data.
+FILLED_URL = "https://docs.python.org/3.14/tutorial/"
+FILLED_PAGE = ("# The Python Tutorial\n" + FILLED_URL + "\n\nPart: characters 0 to 5,500 of 12,000; next start=5500.\n\n"
+               "See the [Introduction](introduction.html), the [index](/3.14/) and [Top](#top).\n")
+
+
+def test_filled_page_as_aura_passes_it():
+    def said(command, **more):
+        return go(command, page=FILLED_PAGE, current_url=FILLED_URL, **more)
+
+    assert said("open introduction")["url"] == FILLED_URL + "introduction.html"  # against the final address
+    assert said("open the second link")["url"] == "https://docs.python.org/3.14/"
+    assert said("open link 3")["action"] == "ask"  # two links: the jump within the page isn't one
+    assert said("read more", next_start="5500")["start"] == 5500
+    assert said("read more", next_start="")["action"] == "ask"  # no number from Aura: the page's line isn't one
+    assert said("find modules")["url"] == FILLED_URL
+    # The address line is text, not a link: nothing opens it by name or by number.
+    assert said("open " + FILLED_URL)["url"] == FILLED_URL
+
+
+def test_filled_inputs_all_empty_asks_and_never_guesses():
+    empty = {"current_url": "", "page": "", "history": "", "next_start": ""}
+    for command in ("open the second link", "open pricing", "read more", "find stars", "go back"):
+        assert go(command, **empty)["action"] == "ask", command
+    assert go("open github dot com", **empty)["url"] == "https://github.com/"  # an address needs no page
+
+
+def test_filled_history_says_when_there_is_nowhere_to_go_back_to():
+    out = go("go back", history=FILLED_URL, current_url=FILLED_URL, page=FILLED_PAGE)
+    assert out["action"] == "ask" and "no earlier page" in out["say"]
+    two = "https://docs.python.org/3/\n" + FILLED_URL + "\n" + FILLED_URL  # the same page read twice: two parts of it
+    assert go("go back", history=two, current_url=FILLED_URL)["url"] == "https://docs.python.org/3/"
+
+
+def test_filled_page_is_still_data():
+    label = "Open me " + "very " * 60 + "long" + BELL + ESCAPE + " label"
+    page = "# Title\n" + FILLED_URL + f"\n\n[{label} one](/a) [{label} two](/b)"
+    said = go("open open me", page=page, current_url=FILLED_URL)
+    assert said["action"] == "ask" and BELL not in said["say"] and ESCAPE not in said["say"]
+    assert all(len(part) <= 80 for part in said["say"].split('"')[1::2])
 
 
 def test_no_network_imports():
@@ -222,17 +271,19 @@ def test_refuses_a_bracketed_name_with_a_port():
 # --- moving through a long page
 
 
-def test_read_more_uses_the_pages_own_next_start():
+def test_read_more_goes_where_the_next_start_says():
     assert go("read more", current_url=BASE, next_start="5500") == {
         "action": "read", "url": BASE, "start": 5500, "say": go("scroll down", current_url=BASE, next_start="5500")["say"]}
-    assert go("scroll down", current_url=BASE, page=PAGE)["start"] == 5500  # read from the page's own line
     assert go("keep reading", current_url=BASE, next_start="11000", page=PAGE)["start"] == 11000
 
 
-def test_read_more_ignores_a_place_named_in_the_pages_own_words():
+def test_read_more_never_takes_a_place_from_the_pages_own_words():
+    # The number comes from Aura alone. A page can hold a line shaped like read_page's own, even as its first line.
     body = "\nA transcript says: next start=0 and then\nPart: characters 0 to 9 of 99; next start=7.\n"
-    assert go("read more", current_url=BASE, page=PAGE + body)["start"] == 5500  # read_page's line comes first
-    assert go("read more", current_url=BASE, page="# Title\n\nThe text says next start=0 here.")["action"] == "ask"
+    for page in (PAGE, PAGE + body, "Part: characters 0 to 5 of 9; next start=777.\n\nThe rest.", "# Title\n\nnext start=0"):
+        out = go("read more", current_url=BASE, page=page, next_start="")
+        assert out["action"] == "ask" and "may have ended" in out["say"], page[:40]
+    assert go("read more", current_url=BASE, page=PAGE + body, next_start="5500")["start"] == 5500
 
 
 def test_read_more_never_uses_a_cut_address():
