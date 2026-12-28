@@ -146,14 +146,32 @@ class Masker:
         parts.append(text[position:])
         return "".join(parts)
 
-    def mask_value(self, value: Any) -> Any:
-        """Masks every string inside a JSON-like value (an audit entry's fields)."""
+    def mask_value(self, value: Any, keys: bool = False) -> Any:
+        """Masks every string inside a JSON-like value (an audit entry's fields).
+
+        `keys`: a dict's keys as well, at every depth. The audit log asks for it: the model chooses the keys
+        of a tool call's arguments, and one can hold a credential (packet 20). Two keys that mask to the same
+        text are both kept, the later ones numbered. Not the default: a record that is stored and read back by
+        its keys (the evidence library's, keyed by Vault paths) must keep them, and a path can look like a
+        credential."""
         if isinstance(value, str):
             return self.mask(value)
         if isinstance(value, dict):
-            return {k: self.mask_value(v) for k, v in value.items()}
+            if not keys:
+                return {k: self.mask_value(v) for k, v in value.items()}
+            masked: dict[Any, Any] = {}
+            seen: dict[Any, int] = {}  # the last number given to a key that read as this text
+            for k, v in value.items():
+                key = base = self.mask(k) if isinstance(k, str) else k
+                # Any key that meets one already written is numbered, whether the mask changed it or not: a key
+                # that already reads like a numbered mask must not replace the one it reads like (Aura, packet 20).
+                while key in masked:
+                    seen[base] = seen.get(base, 1) + 1
+                    key = f"{base} ({seen[base]})"
+                masked[key] = self.mask_value(v, keys=True)
+            return masked
         if isinstance(value, (list, tuple)):
-            return [self.mask_value(v) for v in value]
+            return [self.mask_value(v, keys) for v in value]
         return value
 
     def stream(self) -> StreamMasker:

@@ -27,12 +27,11 @@ def test_route_map_links_reach_the_named_code():
         path, _, anchor = target.partition("#")
         file = doc.parent / path
         assert file.is_file(), target
+        # A link names the file, and the test finds the code in it by its marker. It was a line number, which
+        # every edit above the line moved: twice a gate failed on it (Aura's ruling on packet 19, 2026-12-27).
+        assert not anchor, target
         if label in markers or label in routes:
-            assert re.fullmatch(r"L[1-9]\d*", anchor), target
-            line = file.read_text().splitlines()[int(anchor[1:]) - 1]
-            assert (routes[label] if label in routes else markers[label]) in line, target
-        else:
-            assert not anchor, target
+            assert (routes[label] if label in routes else markers[label]) in file.read_text(), target
 
 
 def test_creation_route_map(settings):

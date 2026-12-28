@@ -17,7 +17,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from types import MappingProxyType
@@ -3236,7 +3236,7 @@ class Aura:
             self.toolbox.audit.record(
                 "approval",
                 tool=action["name"],
-                args=_brief({**action["args"], **(edit or {})}),
+                args=_brief(self.toolbox.audit.masker.mask_value({**action["args"], **(edit or {})}, keys=True), action["name"], _declared(self._tools, action["name"])),
                 decision=("approved with edits" if edit else "approved") if ok else "denied",
             )
             if ok and edit:
@@ -3766,9 +3766,74 @@ class Tools(list):
         self.seen = seen
 
 
-def _brief(args: dict[str, Any]) -> dict[str, Any]:
-    """Args for the audit log, with long values (file contents) shortened."""
-    def short(v: Any) -> Any:
-        return v[:200] + f"... ({len(v)} chars)" if isinstance(v, str) and len(v) > 200 else v
+def _declared(tools: Iterable[Any], name: str) -> set[str] | None:
+    """The inputs the tool called `name` declares, or None where it isn't among `tools`."""
+    return next((set(t.args) for t in tools if t.name == name), None)
 
-    return {k: short(v) for k, v in args.items()}
+
+ROW_LIMIT = 4000  # characters of JSON an approval row's args may come to, whatever the call held
+ROW_ITEMS, ROW_TEXT, ROW_DEPTH = 50, 200, 6  # a list's items or a dict's keys, a string, and nesting, each cut here
+
+
+def _brief(args: dict[str, Any], tool: str = "", declared: Collection[str] | None = None) -> dict[str, Any]:
+    """A call's arguments for the audit log's approval row. The card itself shows them in full.
+
+    Which keys: only a name the tool declares. The model chooses the keys it sends, and a tool drops one it
+    doesn't know without a word, so any other key is counted, not named (as the halt record does, packet 17;
+    for every tool, Aura's ruling on packet 20). Where what is declared isn't known, a key is written only if
+    it could be a name: an identifier, and short.
+
+    Which values: a skill's are never written, only each one's length or type, as in every other record of a
+    skill's call (skills.recorded_call, packet 16). A skill gets a card when it may reach the internet and the
+    conversation has read something private (R2), the turn its inputs are likeliest to hold that. Any other
+    tool's are shortened at every depth: a long string, a long list, a dict with many keys, deep nesting
+    (packet 20). Then the row as a whole is held to ROW_LIMIT: the largest values give way to their size.
+
+    The caller masks `args` first: a credential lying across a cut would leave a piece the mask doesn't know."""
+    def short(v: Any, depth: int = 0) -> Any:
+        if isinstance(v, (dict, list, tuple)) and depth >= ROW_DEPTH:
+            return f"... ({type(v).__name__}, nested deeper, not recorded)"
+        if isinstance(v, dict):
+            cut: dict[Any, Any] = {}
+
+            def put(key: Any, value: Any) -> None:  # a cut key that meets one already written is numbered, never lost
+                n, named = 1, key
+                while named in cut:
+                    n += 1
+                    named = f"{key} ({n})"
+                cut[named] = value
+
+            for k, inner in list(v.items())[:ROW_ITEMS]:
+                put(k[:80] + f"... ({len(k)} chars)" if isinstance(k, str) and len(k) > 80 else k, short(inner, depth + 1))
+            if len(v) > ROW_ITEMS:
+                put("...", f"{len(v) - ROW_ITEMS} more keys")
+            return cut
+        if isinstance(v, (list, tuple)):
+            more = [f"... ({len(v) - ROW_ITEMS} more items)"] if len(v) > ROW_ITEMS else []
+            return [*(short(inner, depth + 1) for inner in v[:ROW_ITEMS]), *more]
+        return v[:ROW_TEXT] + f"... ({len(v)} chars)" if isinstance(v, str) and len(v) > ROW_TEXT else v
+
+    def size(v: Any) -> str:
+        return f"{len(v):,} characters, not recorded" if isinstance(v, str) else f"{type(v).__name__}, not recorded"
+
+    def is_name(key: object) -> bool:
+        if not isinstance(key, str):
+            return False
+        return key in declared if declared is not None else key.isidentifier() and len(key) <= 40
+
+    def as_json(v: Any) -> int:
+        return len(json.dumps(v, default=str))
+
+    skill = tool.startswith("skill_")
+    named = [k for k in args if is_name(k)]
+    if declared is None:  # nothing says how many inputs there can be: as many names as a dict keeps keys
+        named = named[:ROW_ITEMS]
+    kept = {k: size(args[k]) if skill else short(args[k]) for k in named}
+    left = set(kept)  # the values not yet replaced by their size: kept here, not read from a value's own words
+    while left and as_json(kept) > ROW_LIMIT:  # ends: each pass replaces one value with a short sentence
+        largest = max(left, key=lambda k: as_json(kept[k]))
+        kept[largest] = f"{as_json(kept[largest]):,} characters as JSON, not recorded"
+        left.discard(largest)
+    if as_json(kept) > ROW_LIMIT:  # so many inputs that even their names don't fit
+        return {"inputs": len(kept), "undeclared inputs": len(args) - len(kept)}
+    return {**kept, **({"undeclared inputs": len(args) - len(kept)} if len(args) > len(kept) else {})}

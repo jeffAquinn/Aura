@@ -183,3 +183,49 @@ def test_stored_literal_inside_a_shaped_credential_does_not_expose_its_suffix():
 
     assert "AAAA" not in output
     assert "Z" not in output
+
+
+def test_mask_value_masks_a_dictionary_key_too_when_asked():
+    """Packet 20 (code review of packet 19): a dict's values were masked and its keys kept, so a credential
+    sent as a key (the model chooses the keys of a tool call's arguments) reached the audit log in clear.
+    The audit log asks for keys; a caller that stores a record and reads its keys back does not."""
+    literal = "demo-literal-secret-12345"
+    token = "sk-ant-" + "x" * 20
+    masker = Masker(lambda: [literal])
+
+    masked = masker.mask_value({"args": {literal: "1", f"key {token}": [{token: 2}], "plain": 3, 7: "kept"}}, keys=True)
+    assert literal not in str(masked) and token not in str(masked)
+    assert masked["args"]["plain"] == 3 and masked["args"][7] == "kept"  # other keys and non-text keys as they were
+    # Two keys that mask to the same text are both kept, so nothing is dropped from the record.
+    assert len(masked["args"]) == 4 and sum(MASK in str(key) for key in masked["args"]) == 2
+    assert masker.mask_value(masked, keys=True) == masked  # masking again changes nothing
+
+
+def test_mask_value_leaves_keys_alone_unless_asked():
+    """Code review, packet 20: the evidence library keys a record by Vault paths and reads them back, and a
+    path can look like a credential ("task-" and twenty characters). Masking its keys refused the record."""
+    path = "Notes/task-breakdown-for-sprint-twelve.md"
+    record = {"source_revisions": {path: "abc"}}
+    assert Masker().mask_value(record) == record
+    assert path not in str(Masker().mask_value(record, keys=True))
+
+
+def test_many_keys_that_mask_alike_are_numbered_quickly():
+    """Code review, packet 20: each colliding key counted up from 1 again, masking as it went: 2,000 took 6 s."""
+    import time
+
+    keys = {"sk-ant-" + f"{n:020d}": n for n in range(3000)}
+    began = time.monotonic()
+    masked = Masker().mask_value(keys, keys=True)
+    # Generous for a slow machine: the old way took 6 s for 2,000 and grew with the square (about 14 s here).
+    assert time.monotonic() - began < 5 and len(masked) == 3000 and sorted(masked.values()) == list(range(3000))
+    assert MASK in masked and f"{MASK} (3000)" in masked
+
+
+def test_a_key_that_reads_like_a_numbered_mask_never_replaces_another():
+    """Aura on packet 20: a key the mask doesn't change was written over an earlier numbered key, so sending
+    "[secret hidden] (2)" after two credential keys dropped a value from the row without a word."""
+    first, second = "sk-ant-" + "a" * 20, "sk-ant-" + "b" * 20
+    masked = Masker().mask_value({first: 1, second: 2, f"{MASK} (2)": 3, MASK: 4, "plain": 5}, keys=True)
+    assert len(masked) == 5 and sorted(masked.values()) == [1, 2, 3, 4, 5] and masked["plain"] == 5
+    assert first not in str(masked) and second not in str(masked)

@@ -228,7 +228,7 @@ class AuditLog:
     def _entry(self, event: str, fields: dict[str, Any]) -> dict[str, Any]:
         entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": event,
                  "actor": str(fields.pop("actor", None) or _ACTOR.get())}
-        entry.update(self.masker.mask_value(fields))  # never a credential, even one pasted into a message
+        entry.update(self.masker.mask_value(fields, keys=True))  # never a credential, even one pasted into a message or sent as a key
         return entry
 
     def _append(self, f: Any, entry: dict[str, Any]) -> str:
