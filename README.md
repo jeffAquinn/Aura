@@ -546,6 +546,11 @@ in a vault that has none of the three parts; it never overwrites a file, and a p
 Aura gains abilities only as new folders under `skills/`; nothing can edit its core (the
 constitution, the agent, the Governor or the tests). A skill is `skill.toml` (name, version,
 purpose, inputs, pinned dependencies, permissions), `skill.py` (`run(args)`) and `test_skill.py`.
+A skill that needs the web page a conversation read last can ask Aura to fill an input with it, in a
+`[host_inputs]` table: the page's text (one part), its address, where its next part starts, or the
+addresses of the pages read. Aura takes these from that conversation's own `read_page` results; the
+model is never asked for them and can't set them. A skill that reads the Vault can't have the table,
+and the audit card says which inputs are filled.
 
 1. Put a skill folder in `~/Documents/Aura_Vault/Skills Inbox/` (an example:
    `examples/skills/pdf_text`), then click **Audit** in the Workshop (menu bar → Open Workshop…)

@@ -7,6 +7,7 @@ answered for this exact query, and a query with characters the card can't show i
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -295,7 +296,8 @@ class WebReading:
                     del self._kept[old]
         return result
 
-    def read(self, tool: str, url: str, limit: int | None = None, start: int = 0, find: str = "", goal: str = "") -> str:
+    def read(self, tool: str, url: str, limit: int | None = None, start: int = 0, find: str = "", goal: str = "",
+             facts: dict | None = None) -> str:  # fmt: skip
         """`start` and `find` choose which part of a page comes back, and `goal` which pages of a site
         are read. They are used here, on this Mac: none is ever part of what is sent to the site."""
         find = clean_find(find)
@@ -325,10 +327,16 @@ class WebReading:
                 if at >= 0:
                     start = at
                 elif start:
-                    prefix = f"'{find}' isn't on this page after character {start:,}. Reading on from there.\n\n"
+                    prefix = f"'{_plain(find)}' isn't on this page after character {start:,}. Reading on from there.\n\n"
                 else:
-                    prefix = f"'{find}' isn't on this page. This is its start.\n\n"
-            head = f"# {page.title[:TITLE_CHARS]}\n{page.url or url}\n\n" if page.title else ""
+                    prefix = f"'{_plain(find)}' isn't on this page. This is its start.\n\n"
+            # The address the page was finally read from, always, under its title if it has one: after a
+            # redirect its links resolve against this, not the address asked for (packet 15, 6.3).
+            # Each is one line, so a page can't put a line of its own where the address goes: its title with
+            # line breaks made spaces, and its final address only if it is on the site this read was allowed.
+            title = " ".join(page.title.split())[:TITLE_CHARS]
+            final = _final_address(page.url, url)
+            head = (f"# {title}\n" if title else "") + f"{final}\n\n"
             # Everything around the part comes out of its size, so the lines that say how to read on
             # are never the ones untrusted() cuts.
             room = MAX_CHARS - len(head) - len(prefix) - POSITION_ROOM - len(CITE) - sum(len(n) + 2 for n in notes)
@@ -343,6 +351,8 @@ class WebReading:
                 top = f"Part: {position}: the end of the page.\n\n"
                 bottom = f"\n… ({position}: the end of the page.)"
             text = head + top + prefix + whole[start:end] + bottom
+            if facts is not None:  # beside the text, where the page's own words can't write (skill_fill.py reads these)
+                facts.update(address=final, next_start=end if end < len(whole) else None)
             if part:
                 # Which part was shown and the phrase looked for, not the page's body. A part can come
                 # from the kept copy, with no fetch and so no web_read of its own. The page is already
@@ -382,6 +392,26 @@ class WebReading:
         if notes:
             text += "\n\n" + "\n".join(notes)
         return untrusted(url, text + CITE)
+
+
+def _plain(find: str) -> str:
+    """The words looked for, as they are written back into a result: without the marks that make a link, so
+    they can't be read as one of the page's links."""
+    return " ".join(re.sub(r"[\[\]()<>]", " ", find).split())
+
+
+def _final_address(reported: object, asked: str) -> str:
+    """The address a page was finally read from, as the reader reported it, if that is one line on the site that
+    was asked for; otherwise the address asked for. A read reaches one approved site, so a page that says it
+    came from anywhere else isn't believed."""
+    from aura.developer.web_reader import WebReaderError, host_of
+
+    if not isinstance(reported, str) or not reported.strip() or any(c in reported for c in "\r\n"):
+        return asked
+    try:
+        return reported.strip() if host_of(reported) == host_of(asked) else asked
+    except WebReaderError:
+        return asked
 
 
 def _find(markdown: str, wanted: str, begin: int = 0) -> int:
@@ -465,13 +495,14 @@ def stage_site(reading: WebReading, url: str, incoming: Path, goal: str = "") ->
 
 
 def reading_tools(reading: WebReading) -> list[BaseTool]:
-    @tool
-    def read_page(url: str, start: int = 0, find: str = "") -> str:
+    @tool(response_format="content_and_artifact")
+    def read_page(url: str, start: int = 0, find: str = "") -> tuple[str, dict]:
         """Read one public web page (https only) as text: documentation, an article, a README.
         The first read from a site shows the user an approval card for that site; once approved,
         its pages are read without asking. A long page comes in parts: `start` reads on from a
         character position, and `find` jumps to a heading or phrase. Cite the page's address."""
-        return reading.read("read_page", url, start=start, find=find)
+        facts: dict = {}  # the page's final address and where its next part starts: kept with the result, not shown
+        return reading.read("read_page", url, start=start, find=find, facts=facts), facts
 
     @tool
     def map_site(url: str) -> str:

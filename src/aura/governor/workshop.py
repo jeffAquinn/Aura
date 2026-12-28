@@ -152,6 +152,12 @@ OWN_COPIES = "staged_edits.json"  # in Aura's data folder too: the copies of edi
 IMAGE_LOCK_WAIT = 2 * INSPECT_TIMEOUT + 2 * BUILD_TIMEOUT + 300.0
 
 
+# What each [host_inputs] source is, in the words of the audit card (skills.HOST_SOURCES).
+HOST_SOURCE_WORDS = {"last_page_text": "the page's text, one part", "last_page_address": "the page's address",
+                     "last_page_next_start": "where the page's next part starts",
+                     "pages_read_addresses": "the addresses of the pages read"}
+
+
 @dataclass
 class Task:
     id: str
@@ -1265,6 +1271,10 @@ class Workshop:
             return report
         report.version, report.purpose = manifest["version"], manifest["purpose"]
         add(Finding("manifest", "pass", f"valid manifest; vault access: {manifest['permissions']['vault']}; network: none"))
+        if manifest["host_inputs"]:  # the user approves from this card: it says what the skill is handed (packet 15, D1)
+            named = ", ".join(f"{name} ({HOST_SOURCE_WORDS[source]})" for name, source in manifest["host_inputs"].items())
+            add(Finding("manifest", "pass", f"Aura fills {len(manifest['host_inputs'])} of its inputs from the web page this "
+                                            f"conversation read last, and the model can't set them: {named}"))
 
         live = self.settings.skills_dir / name
         if live.is_dir():

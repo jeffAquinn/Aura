@@ -350,8 +350,10 @@ class Sandbox:
     def run(
         self, code: str, on_status: Callable[[str], None] = lambda _: None, image: str | None = None,
         mounts: tuple[tuple[Path, str], ...] = (), pull_never: bool = False, private: bool = False,
-        staged: bool = False,
+        staged: bool = False, logged: str | None = None,
     ) -> RunResult:
+        # `logged`: what the audit keeps in place of the code, for a run whose code holds what must not be
+        # recorded (a skill's host-filled inputs: packet 15). The container is handed `code` either way.
         docker = find_docker()
         if image is None:
             self.ensure_image(docker, on_status)
@@ -395,7 +397,7 @@ class Sandbox:
             raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
         self.audit.record(
             "code_run", container=name, exit_code=result.exit_code, timed_out=result.timed_out,
-            seconds=round(result.seconds, 2), code=code[:2000],
+            seconds=round(result.seconds, 2), code=(code if logged is None else logged)[:2000],
         )
         return result
 

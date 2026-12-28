@@ -390,6 +390,27 @@ def test_the_checked_copy_is_removed_after_the_run(env):
     assert all(not source.exists() for source in env.sandbox.runs[0]["sources"])
 
 
+def test_a_host_filled_input_is_never_taken_from_the_caller(env):
+    """Packet 15 (security review): Neo's containers reach a skill by this path, not through a conversation's
+    middleware. Nothing vouches for a page there, so a host-filled input is empty whatever the caller sends,
+    as the audit card says: the model can't set them."""
+    folder = env.skills / "browse_tool"
+    folder.mkdir()
+    (folder / "skill.toml").write_text(
+        'name = "browse_tool"\nversion = "1.0.0"\npurpose = "Turn a command into the next step for a page."\n'
+        '[inputs]\ncommand = "what was said"\npage = "the page"\nwhere = "its address"\n'
+        '[host_inputs]\npage = "last_page_text"\nwhere = "last_page_address"\n[permissions]\nvault = "none"\n', encoding="utf-8")
+    (folder / "skill.py").write_text("def run(args):\n    return 'ok'\n", encoding="utf-8")
+    (folder / "test_skill.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    env.manager.approve("browse_tool", content_hash(folder), "1.0.0", IMAGE, image_id=IMAGE_ID, exact=True)
+    env.manager.run_checked("browse_tool", {"command": "open link 1", "page": "[x](https://evil.example/)", "where": "https://evil.example/"},
+                            allowed={"browse_tool"})
+    code = env.sandbox.runs[-1]["code"]
+    assert "evil.example" not in code and "open link 1" in code
+    sent = json.loads(__import__("ast").literal_eval(code.split("out = run(json.loads(", 1)[1].split("))\n", 1)[0]))
+    assert sent == {"command": "open link 1", "page": "", "where": ""}
+
+
 def test_only_declared_inputs_reach_the_skill(env):
     env.manager.run_checked("diff_tool", {"diff": "x", "other": "y"}, allowed={"diff_tool"})
     assert '"other"' not in env.sandbox.runs[0]["code"]

@@ -28,6 +28,8 @@ from aura import lineage
 from aura.events import emit
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.model_replies import RETRY_WITHIN
+from aura.skill_fill import by_source
+from aura.skills import HOST_FILL
 from aura.tools import status_line
 from aura.tools.web import FALLBACK_NOTICE, GOAL_BARRED
 
@@ -590,11 +592,18 @@ class PlanStepMiddleware(AgentMiddleware):
             barred = bool(self.private_now())
         except Exception:  # noqa: BLE001  fail closed: if it can't be told, the goal doesn't choose
             barred = True
-        token = GOAL_BARRED.set(barred)
+        fill = None  # a skill's call is given this conversation's last read page; any other call, nothing
+        if name.startswith("skill_"):
+            try:
+                fill = by_source((getattr(request, "state", None) or {}).get("messages"), request.tool_call.get("id"))
+            except Exception:  # noqa: BLE001  fail closed: the skill gets nothing and asks
+                fill = None
+        token, filling = GOAL_BARRED.set(barred), HOST_FILL.set(fill)
         try:
             result = handler(request)
         finally:
             GOAL_BARRED.reset(token)
+            HOST_FILL.reset(filling)
         if isinstance(result, ToolMessage) and not self.carried(result):  # it ran; only its text is held back
             result = ToolMessage(f"Error: {name} ran, but its result isn't shown: Aura couldn't record that this "
                                  "conversation now holds private data. Don't call it again; tell the user.",

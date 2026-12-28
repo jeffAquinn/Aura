@@ -193,6 +193,28 @@ def test_the_risk_badge_comes_only_from_rules():
 # ── Workstation agents: declarative imports through the same Governor ───────────────────────
 
 
+def test_the_audit_says_which_inputs_aura_fills(env):
+    """Packet 15, D1: a skill that is handed page text by Aura says so on the card the user approves from."""
+    settings, workshop, _, _ = env
+    folder = settings.skills_inbox / "browse"
+    folder.mkdir()
+    (folder / "skill.toml").write_text(
+        'name = "browse"\nversion = "1.0.0"\npurpose = "Turn a command into the next step for a page."\ndependencies = []\n\n'
+        '[inputs]\ncommand = "what was said"\npage = "the page"\nwhere = "its address"\nseen = "addresses read"\n\n'
+        '[host_inputs]\npage = "last_page_text"\nwhere = "last_page_address"\nseen = "pages_read_addresses"\n\n'
+        '[permissions]\nnetwork = false\nvault = "none"\n')
+    (folder / "skill.py").write_text("def run(args):\n    return 'ok'\n")
+    (folder / "test_skill.py").write_text("from skill import run\n\n\ndef test_run():\n    assert run({}) == 'ok'\n")
+    task = workshop.propose("browse", wait=True)
+    filled = [f.message for f in task.report.findings if "fills" in f.message]
+    assert len(filled) == 1 and filled[0].startswith("Aura fills 3 of its inputs from the web page this conversation read last")
+    for said in ("page (the page's text, one part)", "where (the page's address)", "seen (the addresses of the pages read)"):
+        assert said in filled[0], said
+    assert "the model can't set them" in filled[0]
+    plain = workshop.propose("pdf_text", wait=True)
+    assert not [f for f in plain.report.findings if "fills" in f.message]
+
+
 def test_agent_candidate_audits_then_deploys_from_the_workstation(env):
     settings, workshop, _manager, _sandbox = env
     candidate = workshop.agents.create("research_scout", "Summarize public research sources.", origin="imported",

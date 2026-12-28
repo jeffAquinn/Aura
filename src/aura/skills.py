@@ -20,8 +20,9 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -237,6 +238,20 @@ def real_folder(vault_dir: Path, folder: Path) -> Path:
     return folder
 
 
+# The conversation's own values for those sources, for the one skill call running now, or None where no
+# conversation vouched for the call. Set around each skill call by that conversation's middleware
+# (PlanStepMiddleware), as tools.web.GOAL_BARRED is, and read in _run_in_sandbox against the approved
+# manifest. Never the model's arguments: with the filled inputs out of the tool's schema, a value the
+# model sends for one is dropped, and here it is overwritten (packet 15, Aura's ruling).
+HOST_FILL: ContextVar[Mapping[str, str] | None] = ContextVar("aura_host_fill", default=None)
+NOT_RECORDED = "[filled by Aura: not recorded]"  # what the audit shows in place of a filled input's value
+
+# What a manifest's [host_inputs] may ask Aura to fill, from the conversation's own read_page results and
+# nowhere else: the newest page's text (one part), the address it was finally read from, where its next
+# part starts, and the addresses read so far, oldest first.
+HOST_SOURCES = ("last_page_text", "last_page_address", "last_page_next_start", "pages_read_addresses")
+
+
 def load_manifest(folder: Path) -> dict[str, Any]:
     """Validate a skill folder's structure and manifest; raise SkillError explaining any problem."""
     for required in ("skill.toml", "skill.py", "test_skill.py"):
@@ -284,6 +299,19 @@ def manifest_of(folder_name: str, files: dict[str, bytes]) -> dict[str, Any]:
         raise SkillError("network access is not allowed for skills (Sprint 5 policy)")
     if perms.get("vault", "none") not in ("read", "none"):
         raise SkillError("vault permission must be 'read' or 'none'")
+    # Inputs Aura fills from the conversation, so the model doesn't copy them (packet 15, Aura's ruling D1). Each
+    # names one of the skill's own inputs and one fixed source; nothing else can be asked for. Never on a skill
+    # that reads the Vault: what is filled is web page text, and it must not reach the places that stage Vault files.
+    host = m.get("host_inputs", {})
+    if not isinstance(host, dict):
+        raise SkillError("[host_inputs] must be a table")
+    for key, source in host.items():
+        if key not in inputs:
+            raise SkillError(f"[host_inputs] names '{key}', which isn't one of its inputs")
+        if not isinstance(source, str) or source not in HOST_SOURCES:
+            raise SkillError(f"[host_inputs].{key} must be one of: {', '.join(HOST_SOURCES)}")
+    if host and perms.get("vault", "none") != "none":
+        raise SkillError("a skill that reads the Vault can't have [host_inputs]")
     deps = m.get("dependencies", [])
     if not isinstance(deps, list) or not all(isinstance(d, str) and PIN.match(d) for d in deps):
         raise SkillError("every dependency must be pinned exactly, like 'pypdf==7.1.1'")
@@ -311,7 +339,7 @@ def manifest_of(folder_name: str, files: dict[str, bytes]) -> dict[str, Any]:
             raise SkillError("[hol].prompt must be 10-12000 characters")
     return {"name": name, "version": m["version"], "purpose": m["purpose"], "inputs": inputs,
             "permissions": {"network": False, "vault": perms.get("vault", "none")}, "dependencies": deps,
-            "hol": hol}  # fmt: skip
+            "hol": hol, "host_inputs": dict(host)}  # fmt: skip
 
 
 def migratable(approvals: dict[str, Any]) -> dict[str, str | None]:
@@ -658,7 +686,8 @@ class SkillManager:
 
     def _tool(self, skill: Skill, emit_status: Callable[[str], None]) -> BaseTool:
         m = skill.manifest or {}
-        fields = {k: (str, Field(description=v)) for k, v in m["inputs"].items()}
+        filled = m.get("host_inputs") or {}  # Aura fills these: the model is never asked for them
+        fields = {k: (str, Field(description=v)) for k, v in m["inputs"].items() if k not in filled}
         Args = create_model(f"{skill.name}_args", **fields)  # noqa: N806
         image = self.approvals()[skill.name]["image"]
 
@@ -698,6 +727,14 @@ class SkillManager:
         if approval.get("exact") is not True or approval.get("digest") != skill.digest or read.digest() != (approval["digest"], True):
             raise SkillChanged(f"{skill.name} changed after its approval")
         manifest = manifest_of(skill.name, read.files)  # what it may do is what these files say: they were approved
+        host = manifest.get("host_inputs") or {}
+        how: dict[str, Any] = {}
+        if host:  # from the approved manifest: whatever was sent for a filled input is replaced, "" if nothing vouched
+            given = HOST_FILL.get() or {}
+            sent = {k: v for k, v in inputs.items() if k not in host}
+            inputs = {**sent, **{name: str(given.get(source, "")) for name, source in host.items()}}
+            # The audit keeps each run's code, and this code holds the inputs: a filled value is never recorded.
+            how["logged"] = CALL.format(args=json.dumps({**sent, **dict.fromkeys(host, NOT_RECORDED)}))
         holds = getattr(self.sandbox, "holds", None)
         if holds:
             policy = holds.snapshot()
@@ -708,7 +745,7 @@ class SkillManager:
                 copy = Path(private) / skill.name
                 read.write(copy)
                 if manifest["permissions"]["vault"] != "read":
-                    result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image, mounts=((copy, "/skill"),))
+                    result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image, mounts=((copy, "/skill"),), **how)
                 else:  # T3: only its declared inputs, as copies; Neo: no personal files
                     files, shallow = vault_inputs(skill.name, manifest, inputs)
                     named = private_places.named(inputs)  # brain marked the chat
@@ -792,7 +829,11 @@ class SkillManager:
         asked = manifest.get("permissions", {})
         if asked.get("network", False) is not False or asked.get("vault", "none") not in ("none", "read"):
             raise SkillRefused("permissions", f"{name} asks for more than an offline, read-only run")
-        wanted = {key: value for key, value in inputs.items() if key in manifest.get("inputs", {})}
+        # A host-filled input is never the caller's to set. No conversation's middleware stands around this
+        # path (an agent's container), so nothing vouches for a page: each one is empty, and the skill asks.
+        host = manifest.get("host_inputs") or {}
+        wanted = {key: value for key, value in inputs.items() if key in manifest.get("inputs", {}) and key not in host}
+        wanted.update(dict.fromkeys(host, ""))
         reads = asked.get("vault") == "read"
         if reads and workspace is None:
             raise SkillRefused("workspace", f"{name} reads files, and this run has no workspace")
