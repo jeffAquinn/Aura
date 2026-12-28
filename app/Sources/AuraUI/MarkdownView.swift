@@ -171,7 +171,7 @@ private struct LocalImageReference: Identifiable {
     var id: String { url.path }
 }
 
-private struct ExternalLinkReference: Identifiable {
+struct ExternalLinkReference: Identifiable {
     let url: URL
     let label: String
     var id: String { url.absoluteString }
@@ -187,13 +187,17 @@ private struct ExternalLinkReference: Identifiable {
 
 /// References are parsed from Markdown source only to decide how it is presented. Local images
 /// must resolve inside the current Vault; HTTP(S) URLs are shown as non-loading approval cards.
-private enum RichMedia {
+enum RichMedia {
     private static let markdownLink = try! NSRegularExpression(pattern: #"!?\[([^\]]*)\]\((https?://[^\s)]+)\)"#)
     private static let markdownImage = try! NSRegularExpression(pattern: #"!\[([^\]]*)\]\(([^\s)]+)\)"#)
     private static let rawURL = try! NSRegularExpression(pattern: #"https?://[^\s<>\]\[()]+"#)
+    /// What ends a sentence or an emphasis around an address, and never an address as people write one.
+    private static let trailing = CharacterSet(charactersIn: ".,;:!?*'\"`\u{2019}\u{201D}")
+    /// What an address can be written inside, and what closes each.
+    private static let closes: [Character: Character] = ["`": "`", "\"": "\"", "\u{201C}": "\u{201D}"]
     private static let imageExtensions = Set(["png", "jpg", "jpeg", "gif", "heic", "tiff", "webp"])
 
-    static func localImages(in source: String, vaultRoot: String?) -> [LocalImageReference] {
+    fileprivate static func localImages(in source: String, vaultRoot: String?) -> [LocalImageReference] {
         guard let vaultRoot, !vaultRoot.isEmpty else { return [] }
         let root = URL(fileURLWithPath: vaultRoot).resolvingSymlinksInPath().standardizedFileURL
         let range = NSRange(source.startIndex..., in: source)
@@ -216,11 +220,30 @@ private enum RichMedia {
         }
         var seen = Set<String>()
         return rawURL.matches(in: source, range: range).compactMap { match in
-            guard let range = Range(match.range, in: source), let url = URL(string: String(source[range])),
+            guard let range = Range(match.range, in: source), let url = URL(string: written(source, range)),
                   ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil,
                   seen.insert(url.absoluteString).inserted else { return nil }
             return ExternalLinkReference(url: url, label: labels[url.absoluteString] ?? url.host ?? url.absoluteString)
         }
+    }
+
+    /// The address as it was written, without what was written around it (the user, 2026-12-28: a card sent
+    /// the closing backtick and the full stop to the browser with the address, and the site answered that
+    /// no such page exists). What stands before the address says where it ends:
+    /// - a Markdown link's `](`: the address is whole, up to the closing parenthesis the match stopped at;
+    /// - a backtick or a double quote: it ends at the one that closes it, and is whole up to there;
+    /// - anything else: the punctuation that ends its sentence or closes an emphasis is not part of it.
+    /// So an address that really ends in "!" or holds a quote is kept where it is marked off (the code review).
+    private static func written(_ source: String, _ range: Range<String.Index>) -> String {
+        let matched = source[range]
+        let before = source[..<range.lowerBound]
+        if before.hasSuffix("](") { return String(matched) }
+        if let opener = before.last, let closer = closes[opener], let end = matched.firstIndex(of: closer) {
+            return String(matched[..<end])
+        }
+        var address = matched
+        while let last = address.unicodeScalars.last, trailing.contains(last) { address = address.dropLast() }
+        return String(address)
     }
 
     private static func localURL(_ raw: String, root: URL) -> URL? {
