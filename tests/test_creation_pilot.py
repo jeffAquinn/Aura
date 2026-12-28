@@ -71,3 +71,28 @@ def test_group_can_report_without_small_cells():
 def test_worksheet_rejects_drift(before, after):
     with pytest.raises(AssertionError):
         check_sheet(PILOT.replace(before, after, 1))
+
+
+SKIP_RULE = "Suppress a measure if one or two people skipped it."
+
+
+def reportable(rules: str, group: int, one: int, other: int) -> bool:
+    """Whether a two-category tally may be reported under `rules`, read from their own sentences."""
+    minimum = int(re.search(r"Minimum group size is (\d+)", rules)[1])
+    floor = int(re.search(r"either category has fewer than (\d+)", rules)[1])
+    skipped = group - one - other
+    if group < minimum or min(one, other) < floor:
+        return False
+    return not (SKIP_RULE in rules and 0 < skipped < floor)
+
+
+def test_a_measure_one_or_two_people_skipped_is_suppressed():
+    """Aura's ruling on packet 27, with the owner's word (2026-12-28). The script tells people they can skip any
+    question. A task's skip count is the group less its attempts, so a published tally gives it away, and a
+    count of 1 in a group of seven who sat in one room can point to one person. Skips take the same floor of 3."""
+    assert SKIP_RULE in RULES
+    assert not reportable(RULES, 7, 3, 3)  # seven people, six attempts, a 3/3 split: one person skipped
+    assert not reportable(RULES, 8, 3, 3)  # two skipped
+    assert reportable(RULES, 7, 4, 3) and reportable(RULES, 6, 3, 3)  # nobody skipped: as before
+    assert reportable(RULES, 9, 3, 3)  # three skipped: at the floor, like any other count
+    assert reportable(RULES.replace(SKIP_RULE, ""), 7, 3, 3)  # without the rule that tally would be reported
