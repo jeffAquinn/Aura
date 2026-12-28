@@ -102,6 +102,13 @@ Observer shows a plan as it runs. For reading, Aura's code also writes a Markdow
 `_scratch/Plans/<plan id>.md`, the same way it saves chats to `Chats/` without a card. Nothing is
 ever read back from that copy (Q1, decided).
 
+**What each place keeps of a skill step's result (packet 18, 2026-12-27).** A plan's record in
+`state.sqlite` and its Markdown copy in `_scratch/Plans/` both hold a step's summary and the reason
+its check gave. For a step that runs a skill, those can quote the start of what the skill returned,
+and the copy is a Vault file the user can read (its text goes through the mask first). The audit
+log does not hold that text: for a skill's step, `path_step_checked` and `path_self_corrected` say
+what became of the call in fixed words and how long the result was.
+
 ## 4. `skill_generate_plan` (Aura's Step 3)
 
 **Aura proposed:** a skill that takes a goal, reasons about it, writes a Task Graph and saves it to

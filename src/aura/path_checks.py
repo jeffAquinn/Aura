@@ -57,6 +57,14 @@ EMPTY = {"", "none", "nothing", "n/a", "na", "everything", "-", "unknown", "tbd"
 class CheckResult:
     status: str  # passed, failed or unproven
     why: str = ""
+    # The reason without any result it quotes ("sandbox result", not "sandbox result: Exit code 1 …"). The check
+    # doesn't know whose result it reads; a record that must not hold a skill's text takes this form
+    # (tools/plans.recorded_reason, packet 18). Where `why` quotes nothing, it is the same.
+    plain: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.plain and self.why:
+            object.__setattr__(self, "plain", self.why)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -317,17 +325,20 @@ def evaluate(check: Any, result: str, vault: Any, runs: Any = None) -> CheckResu
             if status == PASSED:
                 return CheckResult(PASSED)
             if status != FAILED:  # e.g. the sandbox is unavailable: the code never ran
-                return CheckResult(UNPROVEN, "the check's code didn't run: " + _clip(" ".join(ran.split()), 200))
-            return CheckResult(FAILED, "the check's code didn't pass: " + _clip(" ".join(ran.split()), 200))
+                return CheckResult(UNPROVEN, "the check's code didn't run: " + _clip(" ".join(ran.split()), 200),
+                                   plain="the check's code didn't run")
+            return CheckResult(FAILED, "the check's code didn't pass: " + _clip(" ".join(ran.split()), 200),
+                               plain="the check's code didn't pass")
         if kind in ON_RESULT:
             head = result.lstrip()[:320]
             status = execution_status(head)
             if status in (FAILED, UNPROVEN):
-                return CheckResult(status, "sandbox result: " + _clip(head, 120))
+                return CheckResult(status, "sandbox result: " + _clip(head, 120), plain="sandbox result")
             if not head or NOT_OK.match(head):
-                return CheckResult(FAILED, "the tool returned " + (f"“{_clip(result, 120)}”" if head else "nothing"))
+                return CheckResult(FAILED, "the tool returned " + (f"“{_clip(result, 120)}”" if head else "nothing"),
+                                   plain="the tool returned an error or a refusal" if head else "the tool returned nothing")
             if NOTHING.match(result.lstrip()[:300]):
-                return CheckResult(FAILED, f"the tool found nothing: “{_clip(result, 120)}”")
+                return CheckResult(FAILED, f"the tool found nothing: “{_clip(result, 120)}”", plain="the tool found nothing")
         if kind == "tool_ok":
             return CheckResult(PASSED)
         if kind == "count_at_least":

@@ -518,7 +518,9 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             proof = proof_in(p)
             if proof != proved or (goal is not None and p.criteria_results != plan.criteria_results):
                 raise PlanError([f"plan {plan.id} changed while step {step}'s check ran: call finish_step again"])
-            p.finish(step, outcome, summary, evidence=proof or False, check=result, criteria=goal)
+            p.finish(step, outcome, summary, evidence=proof or False, check=result, criteria=goal,
+                     recorded=f"finished as {outcome} by the model",  # for a skill's step: not the model's own words
+                     recorded_check=recorded_reason(target.tool, result, returned) if result is not None else "")
 
         try:
             # The Creative Process (T3): evidence alone isn't proof. The step's check runs in code on
@@ -526,7 +528,8 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             target = plan.step(step)
             proved = proof_in(plan)
             ran = python_runs(plan, messages)  # T11: a python check is proved only by its own run_python call
-            result = (path_checks.evaluate(target.check, _result(messages, proved) if proved else "", vault, ran)
+            returned = _result(messages, proved) if proved else None  # what the step's tool returned, if it did
+            result = (path_checks.evaluate(target.check, returned or "", vault, ran)
                       if finished and (proved or not target.uses_tool) else None)
             # T10: after a step that passed its own check, the goal's criteria are checked again.
             goal = (goal_results(plan, vault, ran)
@@ -540,7 +543,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         if result is not None:  # recorded once the plan is saved; a failed audit write never unsays the save
             try:
                 store.audit.record("path_step_checked", plan=plan.id, step=step, kind=target.check.get("kind"),
-                                   status=result.status, why=_clip(result.why, 300))
+                                   status=result.status, why=_clip(recorded_reason(target.tool, result, returned), 300))
                 if goal is not None:
                     store.audit.record("path_criteria_checked", plan=plan.id, step=step, total=len(saved.criteria),
                                        passed=saved.criteria_passed, failed=[_clip(u, 160) for u in saved.goal_unmet])
@@ -595,6 +598,32 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
     return [make_plan, plan_status, finish_step, review_step, replan]
 
 
+# What the audit log keeps of a skill step's result (packet 18: Aura's ruling on packet 17, with the user's
+# word). A plan's own status keeps what a step returned, for the user to read. The rows it writes to the audit
+# log don't: a skill's result can quote its inputs, which may be private, so a row says what happened in fixed
+# words and how long the result was, as the halt record does (middleware.RecursionCircuitBreaker).
+
+def recorded_reason(tool: str | None, checked: path_checks.CheckResult, result: str | None) -> str:
+    """A step's check as `path_step_checked` keeps it. For a skill's step: the check's reason without the result
+    it quotes, then what became of the call and the result's length. `result` is None where no result is at
+    hand. For any other step: the check's reason, as before."""
+    if not (tool or "").startswith("skill_"):
+        return checked.why
+    from aura.skills import outcome_of  # here: aura.skills imports from this package
+
+    kept = f"{outcome_of(result)}, {len(result):,} characters" if result is not None else ""
+    return ": ".join(part for part in (checked.plain, kept) if part)
+
+
+def recorded_summary(step: Step) -> str:
+    """A failed step's summary as `path_self_corrected` keeps it. For a skill's step: what was decided when it
+    failed (Step.recorded), which never holds the result's text; a step saved before that was kept is recorded
+    in fixed words. For any other step: its summary, as before."""
+    if not (step.tool or "").startswith("skill_"):
+        return step.summary
+    return step.recorded or "the step failed"
+
+
 def _note_self_correction(store: PlanStore, plan: Plan, step_id: str) -> None:
     """One audit entry when a step's failure leads to a retry, a re-plan or the path stopping itself."""
     step = plan.steps.get(step_id)
@@ -602,7 +631,7 @@ def _note_self_correction(store: PlanStore, plan: Plan, step_id: str) -> None:
         return
     kind, why = (ESCALATE, plan.escalated) if plan.escalated else plan.verdict(step)
     try:
-        store.audit.record("path_self_corrected", plan=plan.id, step=step_id, kind=kind, why=_clip(why or step.summary, 300),
+        store.audit.record("path_self_corrected", plan=plan.id, step=step_id, kind=kind, why=_clip(why or recorded_summary(step), 300),
                            attempts=step.attempts, criteria_passed=plan.criteria_passed)
     except Exception:
         log.warning("couldn't audit the self-correction of step %s of plan %s", step_id, plan.id, exc_info=True)
@@ -903,15 +932,18 @@ class PlanSteps:
                 if errored:
                     s.errors += 1
                     if s.errors >= STEP_ERRORS:
-                        p.finish(s.id, "failed", f"{tool_name} failed {s.errors} times: {head}")
+                        p.finish(s.id, "failed", f"{tool_name} failed {s.errors} times: {head}",
+                                 recorded=f"{tool_name} failed {s.errors} times: error")
                     return
-                p.finish(s.id, "done", head, evidence=call_id, check=checked, criteria=goal)
+                p.finish(s.id, "done", head, evidence=call_id, check=checked, criteria=goal,
+                         recorded_check=recorded_reason(tool_name, checked, str(result)) if checked is not None else "")
 
             saved = self.store.change(plan.id, change)
             after = saved.steps.get(step.id)
             if checked is not None:
                 self.store.audit.record("path_step_checked", plan=plan.id, step=step.id, kind=step.check.get("kind"),
-                                        status=checked.status, why=_clip(checked.why, 300), by="code")
+                                        status=checked.status, why=_clip(recorded_reason(tool_name, checked, str(result)), 300),
+                                        by="code")
                 if goal is not None:
                     self.store.audit.record("path_criteria_checked", plan=plan.id, step=step.id, total=len(saved.criteria),
                                             passed=saved.criteria_passed, failed=[_clip(u, 160) for u in saved.goal_unmet])
@@ -1102,7 +1134,8 @@ def off_path(store: PlanStore | None, tool_name: str) -> str | None:
             if s.detours > STEP_DETOURS and s.status in (RUNNING, WAITING, "pending"):
                 if s.status == "pending":
                     p.start(s.id)
-                p.finish(s.id, "failed", f"no progress: {s.detours} calls that weren't {s.tool}")
+                stuck = f"no progress: {s.detours} calls that weren't {s.tool}"  # Aura's own words: no result in them
+                p.finish(s.id, "failed", stuck, recorded=stuck)
             elif s.detours > 2 * STEP_DETOURS and s.status == FAILED:  # its retry was offered and not taken
                 p.escalate(f"step {s.id} made no progress: {s.detours} calls that weren't {s.tool}")
 
