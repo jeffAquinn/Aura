@@ -32,8 +32,13 @@ FILES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css", ".map
 STOP = frozenset({"a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "how", "i", "in",
                   "is", "it", "my", "of", "on", "or", "that", "the", "this", "to", "what", "when", "where", "which", "who",
                   "why", "will", "with", "you", "your"})  # fmt: skip
-NEEDS_SCRIPT = re.compile(r"(?:enable|requires?|need(?:s)? to enable|turn on) javascript|javascript is (?:disabled|required)",
+NEEDS_SCRIPT = re.compile(r"(?:enable|requires?|need(?:s)? to enable|turn on) (?:javascript|js\b)|javascript is (?:disabled|required)",
                           re.IGNORECASE)  # fmt: skip
+# What a page says when it stands in for the one asked for and wants the reader shown to be a person. Only a
+# page of very little text is judged by it: an article may say any of this.
+BOT_CHECK = re.compile(r"just a moment|checking your browser|(?:verify(?:ing)?|confirm) (?:that )?you are (?:a )?human|"
+                       r"are you a robot|not a robot|press (?:and|&) hold|attention required|security check|captcha|"
+                       r"cookies to continue", re.IGNORECASE)  # fmt: skip
 # A bounded, possessive label: a page of "[" with no "]" can't make this look again and again (code review).
 LINK = re.compile(r"\[([^\]\n]{0,300}+)\]\([^)\s]{0,2000}+\)")
 
@@ -137,7 +142,7 @@ def _text(markdown: object) -> str:
 
 def quality(markdown: str) -> list[str]:
     """What is wrong with a read page, in plain words, or [] when nothing is: 'very little text',
-    'mostly links', 'may need JavaScript'."""
+    'mostly links', 'may need JavaScript', 'may be a bot check'."""
     text = _text(markdown)
     labels = LINK.findall(text)
     visible = " ".join(LINK.sub(lambda m: m.group(1), text).split())
@@ -148,6 +153,8 @@ def quality(markdown: str) -> list[str]:
         flags.append("mostly links")
     if flags == ["very little text"] and NEEDS_SCRIPT.search(visible):
         flags.append("may need JavaScript")
+    if "very little text" in flags and BOT_CHECK.search(visible):
+        flags.append("may be a bot check")
     return flags
 
 

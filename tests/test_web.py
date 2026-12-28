@@ -66,7 +66,10 @@ def test_tavily_errors_degrade_to_duckduckgo(audit, error):
     ddg = Spy()
     r = approved(WebSearch("tvly-key", audit, tavily=Spy(error=error), duckduckgo=ddg), "q")
     assert (r.backend, r.fallback) == ("duckduckgo", True)
-    assert audit.entries()[-1]["event"] == "search_fallback"
+    kinds = [entry["event"] for entry in audit.entries()]
+    assert kinds[-2:] == ["search_fallback", "search_answered"]  # why it fell back, then what the search came to (packet 32)
+    assert audit.entries()[-1] | {"ts": 0, "prev": 0} == {"ts": 0, "prev": 0, "event": "search_answered", "actor": "aura",
+                                                         "backend": "duckduckgo", "results": 1, "refused": 0, "left_out": 0}
 
 
 def test_both_backends_failing_is_reported_not_raised(audit):

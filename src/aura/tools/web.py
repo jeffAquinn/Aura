@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from langchain_core.tools import BaseTool, InjectedToolCallId, tool
 
@@ -75,19 +76,72 @@ def duckduckgo_backend(query: str, n: int, retry_delay: float = 1.5) -> list[Hit
     return [Hit(r.get("title", ""), r.get("href", ""), r.get("body", "")) for r in rows]
 
 
+HIT_TITLE_CHARS = 200
+HIT_URL_CHARS = 2_000  # an address longer than this would fill the results' room by itself
+
+
+def clean_hits(hits: object, limit: int = MAX_RESULTS) -> list[Hit]:
+    """A search service's results as they are shown: outside text, so nothing of it is taken on trust (packet 32).
+    A title is one line, so it can't write the line where the address goes. An address is https or http, with a
+    host, no sign-in part before the host ("https://bank.example@other.example/" opens other.example), no
+    backslash (a browser reads one as a slash, so the site it opens is not the one written), nothing but
+    characters that show, and a bounded length: anything else is not something a person could safely open, and
+    its result is left out. An address is listed once. A field that isn't text is empty, and a title or snippet
+    keeps only what shows. Never raises: a result that can't be read is no result, where before it ended the
+    search or sent the query on to a second service."""
+    return _cleaned(hits, limit)[0]
+
+
+def _cleaned(hits: object, limit: int = MAX_RESULTS) -> tuple[list[Hit], int]:
+    """The results kept, and how many of those sent were refused for having no address to open safely. A repeat
+    of an address, or a result past the limit, is not refused: it is only not shown again."""
+    kept: list[Hit] = []
+    seen: set[str] = set()
+    refused = 0
+    for hit in hits if isinstance(hits, (list, tuple)) else ():
+        url = hit.url.strip() if isinstance(hit, Hit) and isinstance(hit.url, str) else ""
+        try:
+            parts = urlsplit(url)
+            usable = (parts.scheme in ("http", "https") and bool(parts.hostname) and parts.username is None
+                      and parts.password is None and len(url) <= HIT_URL_CHARS and url.isprintable() and "\\" not in url
+                      and not any(c.isspace() for c in url))  # fmt: skip
+        except ValueError:
+            usable = False
+        if not usable:
+            refused += 1
+            continue
+        if url in seen or len(kept) >= limit:
+            continue
+        seen.add(url)
+        title = " ".join(_visible(hit.title).split())[:HIT_TITLE_CHARS]
+        kept.append(Hit(title, url, _visible(hit.content)))
+    return kept, refused
+
+
+def _visible(text: object) -> str:
+    """A result's words without what doesn't show: control characters, and the marks that reorder or hide
+    text beside an address. Spaces and line breaks stay. Not text: empty."""
+    return "".join(c for c in text if c.isprintable() or c.isspace()) if isinstance(text, str) else ""
+
+
 def format_hits(query: str, hits: list[Hit]) -> str:
     """The results, labelled as untrusted information (R5), then Aura's own instruction to cite."""
-    if not hits:
-        return f"No results for '{query}'."
+    return shown_hits(query, clean_hits(hits))[0]  # cleaned here too: no way to show a result as it came (Aura, packet 32)
+
+
+def shown_hits(query: str, hits: list[Hit]) -> tuple[str, int]:
+    """The results as text, and how many of them it holds: those that fit the results' room, in order."""
     room = TOTAL_CHARS - len(CITE) - _LABEL_CHARS
-    out = ""
+    out, shown = "", 0
     for i, h in enumerate(hits, 1):
         snippet = " ".join(h.content.split())[:SNIPPET_CHARS]
         block = f"[{i}] {h.title}\n    {h.url}\n    {snippet}\n\n"
         if len(out) + len(block) > room:
             break
-        out += block
-    return untrusted(RESULTS_SOURCE, out) + CITE
+        out, shown = out + block, i
+    if not shown:
+        return f"No results for '{query}'.", 0
+    return untrusted(RESULTS_SOURCE, out) + CITE, shown
 
 
 class WebSearch:
@@ -130,18 +184,36 @@ class WebSearch:
         if self._tavily:
             try:
                 with sent("tavily"):
-                    return SearchResults(format_hits(query, self._tavily(query, MAX_RESULTS)), "tavily", False)
+                    found = self._tavily(query, MAX_RESULTS)
             except Exception as e:  # network, quota, bad key, ...: degrade, don't fail
                 reason = f"Tavily failed: {type(e).__name__}: {e}"
                 self.audit.record("search_fallback", query=query, reason=reason)
+            else:  # an answer, whatever is in it: the query goes to no second service (packet 32)
+                return self._answered(query, found, "tavily")
         try:
             with sent("duckduckgo"):
-                hits = self._duckduckgo(query, MAX_RESULTS)
+                found = self._duckduckgo(query, MAX_RESULTS)
         except Exception as e:
             return SearchResults(
                 f"Web search is unavailable right now ({reason}; DuckDuckGo failed: {e}).", "none", False
             )
-        return SearchResults(format_hits(query, hits), "duckduckgo", True)
+        return self._answered(query, found, "duckduckgo")
+
+    def _answered(self, query: str, found: object, backend: str) -> SearchResults:
+        """A service's answer, cleaned and shown, and what became of the search recorded: which service
+        answered, how many results are shown, how many it sent were refused for having no address to open
+        safely, and how many more are not shown (a repeat, or no room). The refused count is kept apart: it is
+        the one that says something about the service's answer (Aura's review). Not the query (the approval's
+        rows hold it) and nothing of a result."""
+        hits, refused = _cleaned(found)
+        text, shown = shown_hits(query, hits)
+        sent = len(found) if isinstance(found, (list, tuple)) else 0
+        try:
+            self.audit.record("search_answered", backend=backend, results=shown, refused=refused,
+                              left_out=max(0, sent - shown - refused))
+        except OSError:  # the results are in hand: a row that can't be written doesn't take them back
+            log.exception("couldn't record search_answered")
+        return SearchResults(text, backend, backend == "duckduckgo")
 
 
 def web_tools(search: WebSearch) -> list[BaseTool]:
@@ -321,6 +393,7 @@ class WebReading:
             whole, prefix = page.markdown, ""
             said = _site_said(page)
             start = max(0, min(int(start), len(whole)))
+            opening = not start  # the call that begins the page, wherever a `find` then takes it
             found = None
             if find:
                 at = _find(whole, find, start)  # from `start` on, so find and start together still move forward
@@ -342,6 +415,11 @@ class WebReading:
                 # it: this line sits inside the block marked as not to be followed (Aura's review).
                 head = (f"The site answered {said} for this address. What follows is its own error page, not the "
                         "page asked for.\n\n") + head
+            if opening:  # about the whole page, so said by the call that begins it: a fact, as above
+                from aura.tools.web_rank import quality
+
+                if wrong := quality(whole):
+                    head += f"About this page: {', '.join(wrong)}.\n\n"
             # Everything around the part comes out of its size, so the lines that say how to read on
             # are never the ones untrusted() cuts.
             room = MAX_CHARS - len(head) - len(prefix) - POSITION_ROOM - len(CITE) - sum(len(n) + 2 for n in notes)
@@ -386,7 +464,7 @@ class WebReading:
             for place, page in enumerate(result.pages):
                 if place in copies:
                     continue
-                flags = (quality(page.markdown) if ranked else []) + _site_flag(page)
+                flags = quality(page.markdown) + _site_flag(page)  # every read, not only one chosen by a goal (packet 32)
                 opening = " ".join(page.markdown.split())[:CRAWL_PAGE_CHARS]
                 lines.append(f"- {page.title or '(untitled)'} — {page.url}{f' ({", ".join(flags)})' if flags else ''}\n  {opening}")
             text = "\n".join(lines)[:CRAWL_TOTAL_CHARS]
@@ -501,7 +579,7 @@ def stage_site(reading: WebReading, url: str, incoming: Path, goal: str = "") ->
         body = page.markdown.encode("utf-8")[:STAGED_PAGE_BYTES].decode("utf-8", errors="ignore")
         answered = f"Site answered: {said}\n" if (said := _site_said(page)) else ""
         (folder / name).write_text(f"Source: {page.url}\nTitle: {page.title}\n{answered}\n{body}", encoding="utf-8")
-        flags = (quality(page.markdown) if result.ranked else []) + _site_flag(page)
+        flags = quality(page.markdown) + _site_flag(page)
         index.append(f"- [{page.title or page.url}]({name}) — {page.url}{f' ({", ".join(flags)})' if flags else ''}")
     if copies:
         index += ["", (f"{len(copies)} near-cop{'y' if len(copies) == 1 else 'ies'} of a page above "

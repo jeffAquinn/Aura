@@ -1517,6 +1517,11 @@ tools/vault_map.py	seed	"vault_libraries_seeded"
 tools/vault_map.py	seed	"vault_libraries_seeded"	created	created
 tools/vault_map.py	seed	"vault_map_laid_out"		
 tools/vault_map.py	seed	"vault_map_laid_out"	created	created
+tools/web.py	_answered	"search_answered"		
+tools/web.py	_answered	"search_answered"	backend	backend
+tools/web.py	_answered	"search_answered"	left_out	max(0, sent - shown - refused)
+tools/web.py	_answered	"search_answered"	refused	refused
+tools/web.py	_answered	"search_answered"	results	shown
 tools/web.py	_for_goal	"web_read_ranked"		
 tools/web.py	_for_goal	"web_read_ranked"	chosen	len(chosen)
 tools/web.py	_for_goal	"web_read_ranked"	mapped	len(mapped.links)

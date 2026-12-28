@@ -101,7 +101,7 @@ def test_a_crawl_marks_each_page_the_site_answered_with_an_error(tmp_path):
                          Page("https://docs.python.org/3/b", "Gone", "# Not here", 404))
     text = web.read("crawl_site", "https://docs.python.org/3/", limit=5)
     a, b = (next(line for line in text.splitlines() if f"/3/{name}" in line) for name in "ab")
-    assert "site answered" not in a and "(the site answered 404 (not found))" in b
+    assert "site answered" not in a and "the site answered 404 (not found))" in b
 
 
 def test_the_reads_row_counts_the_pages_the_site_answered_with_an_error(tmp_path, monkeypatch):
@@ -139,4 +139,4 @@ def test_a_staged_page_the_site_answered_with_an_error_says_so_in_its_file_and_t
     gone = next(text for name, text in files.items() if name.startswith("02-"))
     served = next(text for name, text in files.items() if name.startswith("01-"))
     assert "Site answered: 404 (not found)\n" in gone and "Site answered" not in served
-    assert "(the site answered 404 (not found))" in files["index.md"]
+    assert "the site answered 404 (not found))" in files["index.md"]
