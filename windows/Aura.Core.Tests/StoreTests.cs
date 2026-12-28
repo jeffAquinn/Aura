@@ -381,6 +381,35 @@ public sealed class StoreTests
     }
 
     [TestMethod]
+    public async Task AStoppedTurnThatDroppedWorkSaysSoAfterTheStop()
+    {
+        // The server's words for what the stop dropped come after `stopped` (chat-stopped-said): they are shown
+        // as Aura's reply, below "Stopped.", and what waits is still asked, as after any stopped turn.
+        var said = Named("chat-stopped-said").Response.GetProperty("events")[3].GetProperty("data").GetProperty("text").GetString()!;
+        var (server, store) = Conversation();
+        server.Then(Named("chat-stopped-said")).Then(Named("approval-none-waiting"));
+        Assert.IsTrue(await store.Say("Hi"));
+        CollectionAssert.AreEqual(new[] { "POST /v1/chat", "GET /v1/approvals/pending" }, server.Asked);
+        CollectionAssert.AreEqual(new[] { new Shown("status", "Stopped."), new Shown("aura", said) }, store.Lines.TakeLast(2).ToArray());
+        Assert.IsTrue(store.Waiting is null && !store.Unsure && !store.Running);
+    }
+
+    [TestMethod]
+    public async Task WhatAStoppedTurnDroppedIsNeverJoinedToTheReplyTheStopCutShort()
+    {
+        // The recorded stream with part of a reply before the stop, as a turn stopped while it was answering
+        // sends it. The words after `stopped` were added to that half reply, above "Stopped." (packet 28).
+        var lines = StreamTests.Lines(Named("chat-stopped-said")).ToList();
+        var said = Named("chat-stopped-said").Response.GetProperty("events")[3].GetProperty("data").GetProperty("text").GetString()!;
+        lines.InsertRange(lines.IndexOf("event: stopped"), ["event: text", "data: {\"text\": \"Tides follow\"}", ""]);
+        var (server, store) = Conversation();
+        server.ThenStream("POST /v1/chat", new MemoryStream(StreamTests.Sent([.. lines]))).Then(Named("approval-none-waiting"));
+        Assert.IsTrue(await store.Say("Hi"));
+        CollectionAssert.AreEqual(new[] { new Shown("aura", "Tides follow"), new Shown("status", "Stopped."), new Shown("aura", said) },
+            store.Lines.TakeLast(3).ToArray());
+    }
+
+    [TestMethod]
     public async Task NothingIsSentASecondTimeByItself()
     {
         var (server, store) = Conversation();

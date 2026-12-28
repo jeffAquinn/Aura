@@ -395,6 +395,7 @@ public sealed class CardTests
             ["approval-denied"] = AfterStream.NothingWaits, ["approval-allowed"] = AfterStream.NothingWaits,
             // A turn the server says failed or was stopped: neither says whether a card still waits.
             ["chat-failed"] = AfterStream.AskWhatWaits, ["chat-stopped"] = AfterStream.AskWhatWaits,
+            ["chat-stopped-said"] = AfterStream.AskWhatWaits,
         };
         CollectionAssert.AreEquivalent(StreamTests.Streams, after.Keys.ToArray());
         foreach (var (name, next) in after)
@@ -402,7 +403,7 @@ public sealed class CardTests
             var (said, end, events) = Ended(StreamTests.Lines(Contract.Named(name)));
             Assert.AreEqual(next, said, name);
             Assert.IsTrue(end.Whole && !events.OfType<Unreadable>().Any(), name);
-            Assert.IsTrue(end.Failed == (name == "chat-failed") && end.Stopped == (name == "chat-stopped"), name);
+            Assert.IsTrue(end.Failed == (name == "chat-failed") && end.Stopped == (name is "chat-stopped" or "chat-stopped-said"), name);
             // The card to show is the one the stream raised, under its own id.
             var raised = StreamTests.Read(Contract.Named(name)).OfType<CardRaised>().Select(card => card.Card.ApprovalId).ToArray();
             CollectionAssert.AreEqual(raised, end.Cards.Select(card => card.ApprovalId).ToArray(), name);

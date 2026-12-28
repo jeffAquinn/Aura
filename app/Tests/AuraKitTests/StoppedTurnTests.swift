@@ -367,6 +367,21 @@ struct StoppedTurnTests {
         #expect(said.contains("The changes were too large to show") && !said.contains("and more the model was saying"))
     }
 
+    /// What the server says after `stopped` is a reply of its own, below "Stopped." (contract/v1/chat-stopped-said):
+    /// it is never joined to the reply the stop cut short, also when that reply's last words were still
+    /// waiting to be drawn when the stop came (packet 28).
+    @Test func whatAStoppedTurnDroppedIsNeverJoinedToTheReplyTheStopCutShort() async {
+        let dropped = "The changes were too large to show, so the working copy was dropped."
+        let fake = FakeTransport(chat: [[.thinking, .text("Tides"), .text(" follow"), .stopped(partial: true), .text(dropped), .done]])
+        fake.kept = holds(nil)
+        let s = store(fake)
+        s.send("Have Claude Code file my notes.")
+        await s.turnTask?.value
+        #expect(await eventually { s.phase == .idle })
+        let shown = s.items.filter { $0.role == .aura || $0.role == .status }.map(\.text)
+        #expect(shown.suffix(3) == ["Tides follow", "Stopped. Whatever Aura had already done stays done.", dropped])
+    }
+
     /// T2: a stream that couldn't be read whole is not taken at its word either.
     @Test func aStreamThatCouldntBeReadWholeSaysSoAndAsksWhatWaits() async {
         let fake = FakeTransport(chat: [[.thinking, .approval([card("made-up")]), .done]])

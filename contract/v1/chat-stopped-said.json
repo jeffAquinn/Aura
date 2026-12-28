@@ -1,0 +1,52 @@
+{
+  "name": "chat-stopped-said",
+  "about": "A stopped turn whose end dropped work the person had not been told of: `stopped`, then one `text` event that says what was dropped and why, then `done`. The text is Aura's reply to that turn and the conversation keeps it. A client shows it as a reply of its own, after the stop, never joined to a reply the stop cut short. `tools` and `partial` describe the stop as in `chat-stopped` and say nothing about the text: here they are those of a turn stopped before anything ran, and where work was really dropped they will not be. Without the text a stopped turn ends as in `chat-stopped`.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "Hi"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "events": [
+      {
+        "event": "model",
+        "data": {
+          "provider": "ollama",
+          "model": "example-model"
+        }
+      },
+      {
+        "event": "thinking",
+        "data": {
+          "turn_id": "<id>"
+        }
+      },
+      {
+        "event": "stopped",
+        "data": {
+          "turn_id": "<id>",
+          "tools": 0,
+          "partial": false
+        }
+      },
+      {
+        "event": "text",
+        "data": {
+          "text": "The Developer's changes were too large to show you for approval, so none of them was written to your vault, and its working copy was dropped. Ask for a smaller task, or one folder at a time."
+        }
+      },
+      {
+        "event": "done",
+        "data": {}
+      }
+    ]
+  }
+}

@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Aura.Core;
 
-/// <summary>One event of a turn's stream (contract/v1/: chat-turn, chat-failed, chat-stopped,
+/// <summary>One event of a turn's stream (contract/v1/: chat-turn, chat-failed, chat-stopped, chat-stopped-said,
 /// approval-card, approval-denied, approval-allowed, plan-card, plan-step-card).</summary>
 public abstract record TurnEvent;
 

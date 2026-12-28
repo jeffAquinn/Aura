@@ -36,7 +36,7 @@ EXAMPLES = {"sites-none", "sites-one", "site-request-gone", "site-removed", "mes
             "change-undo-newer", "change-flag", "change-undo", "change-edit", "change-edit-stale",
             "health", "chat-capacity", "conversation", "conversation-new", "chats-list", "chat-messages", "chat-messages-unknown",
             "chat-open", "chat-open-unknown", "chat-archive", "chat-delete", "chat-delete-unknown",
-            "status", "chat-turn", "chat-line-ends", "chat-failed", "chat-stopped", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
+            "status", "chat-turn", "chat-line-ends", "chat-failed", "chat-stopped", "chat-stopped-said", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
             "approval-no-id", "approval-not-started", "approval-waiting", "approval-none-waiting", "stop-nothing-running",
             "error-no-token", "error-wrong-host", "error-not-json", "error-invalid-body", "error-busy",
             "permissions-list", "permissions-change", "permissions-floor-refused",
@@ -254,6 +254,70 @@ def test_a_turn_that_is_stopped_says_so_and_ends(settings, tmp_path, monkeypatch
     assert kept("stop-running")["request"]["body"] == {"turn_id": "<id>"}
     assert kept("stop-running")["response"]["body"]["stopped"] is True
     assert kept("stop-running")["response"]["body"]["turn"]["state"] == "stopped"
+
+
+def test_a_stopped_turn_that_dropped_work_says_so_before_it_ends(settings, tmp_path, monkeypatch):
+    # Since 9f803d8 a stopped turn whose end dropped work the person wasn't told of says so: a `text` event
+    # after `stopped` and before `done` (Aura's ruling on packet 11). The contract had no example of it, so a
+    # client built from the contract alone had nothing to hold that order to (packet 28). What the end
+    # dropped is stood in for here (`_say_after_stop`, which the Developer's too-large changes call:
+    # tests/test_card_size.py drives that for real); the stream is the server's own. Two things follow from the
+    # stand-in (Aura's review of packet 28). The `stopped` event here is that of a turn in which nothing ran,
+    # which the real cause never sends with these words: the example's `about` says so. And this test reaches
+    # the server through two private names, `drop_stopped_card` and `_say_after_stop`: if the real path stopped
+    # calling them, the example could still be recorded, and only tests/test_card_size.py would say so.
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from aura import brain
+    from aura.brain import TurnCancelled
+
+    started, told = threading.Event(), threading.Event()
+
+    class Told(Keeper):
+        def cancel(self) -> None:
+            told.set()
+
+    def working(*args, **kwargs):
+        started.set()
+        told.wait(10)
+        raise TurnCancelled
+
+    monkeypatch.setattr(ScriptedModel, "_generate", working)
+    server = serve(settings, tmp_path, AIMessage("x"), keeper=Told())
+    drop = server.aura.drop_stopped_card
+
+    def dropped(turn_id: str):  # the turn's end finds work it has to drop, as a too-large change is found
+        found = drop(turn_id)
+        server.aura._say_after_stop(turn_id, brain.CHANGES_TOO_LARGE_REPLY)
+        return found
+
+    monkeypatch.setattr(server.aura, "drop_stopped_card", dropped)
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+
+    def stream() -> None:
+        server.exchange("chat-stopped-said", "A stopped turn whose end dropped work the person had not been told of: "
+                        "`stopped`, then one `text` event that says what was dropped and why, then `done`. The text is "
+                        "Aura's reply to that turn and the conversation keeps it. A client shows it as a reply of its "
+                        "own, after the stop, never joined to a reply the stop cut short. `tools` and `partial` "
+                        "describe the stop as in `chat-stopped` and say nothing about the text: here they are those "
+                        "of a turn stopped before anything ran, and where work was really dropped they will not be. "
+                        "Without the text a stopped turn ends as in `chat-stopped`.", "POST", "/v1/chat", {"text": "Hi"})
+
+    with ThreadPoolExecutor(1) as pool:
+        turn = pool.submit(stream)
+        try:
+            assert started.wait(10)
+            running = server.client.get("/v1/health", headers=auth).json()["active_turn"]["id"]
+            assert server.client.post("/v1/stop", json={"turn_id": running}, headers=auth).json()["stopped"] is True
+        finally:
+            told.set()
+        turn.result(10)
+    events = kept("chat-stopped-said")["response"]["events"]
+    assert [event["event"] for event in events] == ["model", "thinking", "stopped", "text", "done"]
+    assert events[3]["data"] == {"text": brain.CHANGES_TOO_LARGE_REPLY}
+    said = server.client.get("/v1/conversation", headers=auth).json()["messages"][-1]
+    assert said["role"] == "aura" and said["text"] == brain.CHANGES_TOO_LARGE_REPLY  # kept as the turn's reply
 
 
 def test_a_plan_and_a_step_of_it_each_wait_at_a_card(settings, tmp_path):
@@ -712,6 +776,9 @@ def test_a_card_whose_default_became_allow_fails():
     ("chat-failed", "the failure's words", lambda e: e["response"]["events"][2]["data"].update(message="OSError: No space left")),
     ("chat-failed", "the end after a failure", lambda e: e["response"]["events"].pop()),
     ("chat-stopped", "the stop's name", lambda e: e["response"]["events"][2].update(event="cancelled")),
+    ("chat-stopped-said", "the words after a stop", lambda e: e["response"]["events"][3]["data"].update(text="Stopped.")),
+    ("chat-stopped-said", "the words coming before the stop", lambda e: e["response"]["events"].insert(2, e["response"]["events"].pop(3))),
+    ("chat-stopped-said", "the words left out", lambda e: e["response"]["events"].pop(3)),
     ("chat-stopped", "whether anything had run", lambda e: e["response"]["events"][2]["data"].update(partial=True)),
     ("stop-running", "that the turn was stopped", lambda e: e["response"]["body"].update(stopped=False)),
     ("stop-running", "how the turn ended", lambda e: e["response"]["body"]["turn"].update(state="done")),
