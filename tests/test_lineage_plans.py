@@ -293,3 +293,28 @@ def test_the_index_and_graph_are_refused_under_a_hold_that_reaches_them(tmp_path
         with lin.acting_for(who):
             assert kept.id in [e.id for e in store.matching(GOAL)]
     assert {(holder("plan", "p-1"), who) for who in readers} <= links_of(records)
+
+
+def test_stop_on_the_review_card_of_a_plan_on_hold_ends_that_plan(app, owner):  # noqa: F811
+    """Aura and the code review on packet 26: the card of a held plan says "Stop ends the plan", and Stop did
+    nothing, because a held plan isn't the running one. And a Stop links nobody into the plan: it adds no words."""
+    from aura.tools.plans import REVIEW_TOOL
+
+    _, aura = app
+    vault, records, plans = aura.toolbox.vault, aura.toolbox.lineage, aura.toolbox.plans
+    thread, other = holder("thread", "t-plans"), holder("thread", "t-other")
+    for who in (thread, other):
+        records.begin(who)
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    records.read(thread, vault.root / "report.md", sha(b"SOURCE-MARK\n"))
+    with lin.acting_for(thread):
+        plan = plans.create(make("Summarise the figures", [step("Check the outline with the user", tool="review")], TOOLS))
+        plans.change(plan.id, lambda p: (p.start("s1"), p.wait("s1")))
+    owner.flag(vault.root / "report.md")
+    assert plans.held(plan.id)
+    with lin.acting_for(other):
+        aura._plan_steps.answered(REVIEW_TOOL, False, {"step": "s1"})
+    assert plans.get(plan.id).stopped
+    # The conversation that pressed Stop is not made a parent of the plan. (The plan's own end is on record,
+    # as any plan's is: its link to the resolution shelf.)
+    assert (other, holder("plan", plan.id)) not in links_of(records)

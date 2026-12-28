@@ -709,10 +709,10 @@ def test_a_replan_that_starts_with_a_review_is_accepted_while_a_review_is_up():
     plan = failed_its_retry(review_after=[1])
     first = new_steps(step("Check the outline with the user", tool="review"), step("Fetch another source", tool="web_search"))
     added = plan.replan(first, Ruling("s2", "another source", "two sites failed", "a weaker note"))
-    assert added == ["s4", "s5"] and [plan.steps[i].tool for i in added] == ["review", "web_search"]
-    assert [s.id for s in plan.ready()] == ["s4"]  # the review is up again, and holds back the step after it
-    with pytest.raises(PlanError, match="step s5 can't start: it comes after the review step s4"):
-        plan.start("s5")
+    assert added == ["s3", "s4"] and [plan.steps[i].tool for i in added] == ["review", "web_search"]  # s3: the review kept
+    assert [s.id for s in plan.ready()] == ["s3"]  # the review is still up, and holds back the step after it
+    with pytest.raises(PlanError, match="step s4 can't start: it comes after the review step s3"):
+        plan.start("s4")
 
 
 def test_a_replan_takes_the_models_order_when_no_review_is_up():
@@ -727,3 +727,26 @@ def test_a_replan_takes_the_models_order_when_no_review_is_up():
     again = failed_its_retry(review_after=[2])
     with pytest.raises(PlanError, match="the plan still owes the user 1 review"):
         again.replan(new_steps(step("Fetch another source", tool="web_search")), Ruling("s2", "another source", "two failed", "weaker"))
+
+
+@pytest.mark.parametrize("up", ["ready", "waiting", "running after a drop"])
+def test_a_replan_keeps_the_review_that_is_up_itself_id_and_all(up):
+    """Aura on packets 13 and 26: the first new step had to be a review, not the review the person was about
+    to be asked, so a re-plan could swap that question for an emptier one, and a card already shown for it
+    matched nothing afterwards. The review that is up is kept as it is; the model's leading review stands for it."""
+    plan = failed_its_retry(review_after=[1])
+    if up != "ready":
+        plan.start("s3")
+        plan.wait("s3")
+    if up == "running after a drop":
+        plan.resume("s3")
+    review = plan.steps["s3"]
+    was = (review.does, review.done_when, review.status, review.after)
+    other = new_steps(step("Tell the user it went fine", tool="review"), step("Fetch another source", tool="web_search", after=[1]))
+    added = plan.replan(other, Ruling("s2", "another source", "two sites failed", "a weaker note"))
+    assert added == ["s3", "s4"]  # the model's first step is the review that was up; the rest are new
+    kept = plan.steps["s3"]
+    assert (kept.does, kept.done_when, kept.status, kept.after) == was and kept.does == "Check the outline with the user"
+    assert plan.steps["s4"].after == ("s3",) and "s2" not in plan.steps
+    assert list(plan.steps) == ["s1", "s3", "s4"]  # the review before the new work, in the plan's own order
+    assert plan.held_back(plan.steps["s4"]) is kept

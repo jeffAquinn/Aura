@@ -446,7 +446,11 @@ class Plan:
 
         While a review is up (`held_back`), the new steps start with a review that waits for
         nothing, or the re-plan is refused (Aura's ruling on packet 11, 2026-12-26): the person's
-        review was next, and counting the reviews owed let new work be put before it. With no
+        review was next, and counting the reviews owed let new work be put before it. That first
+        review stands for the one that is up, which is kept as it is, id and all (her rulings on
+        packets 13 and 26): the question the person was about to be asked can't be swapped for
+        another by re-planning around it, and a card already shown for it still names its step, so
+        their Continue passes the review they saw. With no
         review up the model's order is taken: `held_back` holds the plan's order once one is."""
         if self.stopped or self.escalated:
             raise PlanError([f"plan {self.id} has ended: make a new plan to go on"])
@@ -471,10 +475,15 @@ class Plan:
         if reasons:
             raise PlanError(reasons)
         first = max((int(i[1:]) for i in self.steps if i[1:].isdigit()), default=0) + 1
-        names = {old: f"s{first + n}" for n, old in enumerate(new.steps)}
+        order = list(new.steps)
+        stands_in = order[0] if up is not None else None  # the model's leading review: the one that is up, kept
+        fresh = [old for old in order if old != stands_in]
+        names = {**({stands_in: up.id} if up is not None else {}), **{old: f"s{first + n}" for n, old in enumerate(fresh)}}
         added: dict[str, Step] = {}
         repeated: set[str] = set()  # a failed step is repeated by one new step at most: the first like it
         for old, step in new.steps.items():
+            if old == stands_in:
+                continue
             before = next((d for d in dropped if d.status == FAILED and d.id not in repeated
                            and (d.tool, d.check) == (step.tool, step.check)), None)
             if before is not None:
@@ -483,12 +492,12 @@ class Plan:
                                      after=tuple(names[a] for a in step.after), check=step.check,
                                      attempts=before.attempts if before else 0,
                                      failures=before.failures if before else ())
-        self.steps = {**kept, **added}
+        self.steps = {**kept, **({up.id: up} if up is not None else {}), **added}  # the review before the new work
         self.replans += 1
         self.replan_baseline = self.criteria_passed
         self.rulings.append(ruling)
         self._settle()
-        return list(added)
+        return [names[old] for old in order]
 
     def retry(self, step_id: str, ruling: Ruling) -> Step:
         """Try a failed step again, once, with a changed approach recorded as a ruling."""

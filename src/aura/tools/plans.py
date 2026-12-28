@@ -1024,6 +1024,22 @@ class PlanSteps:
         except Exception:  # bookkeeping never breaks the closing of a card
             log.warning("couldn't fail the plan's step for %s, whose card a hold voided", tool_name, exc_info=True)
 
+    def _stop_for_review(self, args: dict[str, Any] | None) -> None:
+        """Stop on a review card: the plan that holds the review the card names ends (packet 26).
+
+        The newest active plan, on hold or not: a held plan's card says "Stop ends the plan", and a held plan is
+        not the running one, so its Stop did nothing (Aura, and the code review). Only if that plan has the
+        review step the card names: with no step to tie the card to a plan, a Stop would end whichever plan was
+        running. By id, with `stop_plan`: a Stop adds no words to the plan, so it links nobody into it, and it
+        is tried again if a turn saves the plan at the same moment. Never raises: a card is being answered."""
+        try:
+            active = self.store.active() if self.store is not None else []
+            plan = active[-1] if active else None
+            if plan is not None and _review_step(plan, (args or {}).get("step", "")) is not None:
+                stop_plan(self.store, plan.id)
+        except Exception:
+            log.warning("couldn't record the Stop on a review card", exc_info=True)
+
     def answered(self, tool_name: str, allowed: bool, args: dict[str, Any] | None = None) -> None:
         """The user answered the card: Allow, the step runs; Deny, the step fails. On a review card,
         Continue (Allow) ends the review step done, and Stop (Deny) stops the whole plan."""
@@ -1032,10 +1048,11 @@ class PlanSteps:
         goal = (goal_results(running, self.vault, {})
                 if running is not None and running.criteria and self.vault is not None else None)
 
+        if review and not allowed:  # Stop wins, whatever else the card held or answered first
+            self._stop_for_review(args)
+            return
+
         def change(p: Plan, s: Step) -> None:
-            if review and not allowed:  # Stop wins, whatever else the card held or answered first
-                p.stop()
-                return
             if s.status == FAILED and not allowed:  # Deny on the card a retry raised: an answer too (T4)
                 p.deny(s.id, f"You denied {tool_name} on its card.")
                 return
