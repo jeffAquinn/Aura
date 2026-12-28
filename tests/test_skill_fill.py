@@ -407,6 +407,167 @@ def test_a_skill_call_stopped_for_repeating_is_recorded_without_its_input_values
     assert other.command == 'list_vault({"path": "notes"})'
 
 
+def test_a_skills_result_is_kept_out_of_the_halt_record_and_stays_in_the_reply():
+    """Packet 17 (Aura on packet 16, question 4; the user's go 2026-12-27): a skill's output can quote its inputs,
+    so the `recursion_halted` row gets the result's status and length only, and no hash. The halt message, which
+    is the reply in the conversation, still shows the result: it is how the user learns what kept repeating."""
+    import re
+
+    from aura.middleware import RETRY_LIMIT, RecursionCircuitBreaker
+
+    output = "Tidied: My account number is 12-3456 and the code is plum."
+    answer = ToolMessage(output, tool_call_id="1", name="skill_tidy")
+    breaker = RecursionCircuitBreaker()
+    stopped = None
+    for _ in range(RETRY_LIMIT):
+        stopped = breaker.observe("skill_tidy", {"text": "x"}, answer)
+    kept = f"returned, {len(output)} characters"  # no first line of Aura's in a bare answer
+    assert stopped.audit_result == kept
+    assert stopped.audit_attempts == (f"skill_tidy(text: 1 characters) → {kept}",) * RETRY_LIMIT
+    written = f"{stopped.audit_result} {stopped.audit_attempts} {stopped.command}"  # everything the audit row holds
+    assert "12-3456" not in written and "plum" not in written and "Tidied" not in written
+    # Aura on packet 17: a first line that is none of her phrases reads "returned", and the row doesn't quote it.
+    assert stopped.audit_result.startswith("returned, ") and output.split(":")[0] not in written
+    assert not re.search(r"[0-9a-f]{12,}", written)  # no hash: a short value could be found by trying every candidate
+    assert "12-3456" in stopped.message and stopped.result.startswith("Tidied:")  # the reply still says what repeated
+
+    # A refusal Aura's own middleware wrote for the call is marked as an error, and recorded as one.
+    refused = ToolMessage("Error: not run. This work was stopped.", tool_call_id="1", name="skill_tidy", status="error")
+    breaker = RecursionCircuitBreaker()
+    for _ in range(RETRY_LIMIT):
+        stopped = breaker.observe("skill_tidy", {"text": "x"}, refused)
+    assert stopped.audit_result == f"error, {len(refused.content)} characters" and "stopped" in stopped.message
+
+    # Two different results of the same length are still different: the comparison is on the text itself.
+    breaker = RecursionCircuitBreaker()
+    for n in range(RETRY_LIMIT * 2):
+        assert breaker.observe("skill_tidy", {"text": "x"}, ToolMessage(f"answer {n % 2}", tool_call_id="1", name="skill_tidy")) is None
+
+    # Any other tool's halt record is as before: its result and its attempts.
+    listing = ToolMessage("Error: nothing here", tool_call_id="1", name="list_vault", status="error")
+    breaker = RecursionCircuitBreaker()
+    for _ in range(RETRY_LIMIT):
+        other = breaker.observe("list_vault", {"path": "notes"}, listing)
+    assert other.audit_result == other.result == "Error: nothing here" and other.audit_attempts == other.attempts
+
+
+def test_a_skills_outcome_is_said_in_auras_words_never_the_skills(settings):
+    """Code review, packet 17: the skill tool reports a failure as ordinary text, so the message's status is
+    always "success" and the halt row would have called a blocked or crashed skill a success. The row now says
+    what happened in one of a few fixed phrases, read from the words Aura herself puts first in a skill's
+    result. Each phrase is checked here against what the real tool returns, so a change of wording there fails."""
+    from aura.skills import SkillChanged, SkillFlagged, outcome_of
+    from aura.tools.sandbox import RunResult, SandboxUnavailable
+
+    aura, _ = browsing(settings)
+    aura.reload_tools()
+    tool = next(t for t in aura._tools if t.name == "skill_browse")
+    secret = "account 12-3456, code plum"
+
+    def returns(result=None, raises=None):
+        def run(code, **how):
+            if raises is not None:
+                raise raises
+            return result
+
+        aura.toolbox.skills.sandbox.run = run
+        return tool.invoke({"command": "go back"})
+
+    cases = [
+        (returns(RunResult(secret, "", 0, False, 0.1, "t")), "exit code 0"),
+        (returns(RunResult("", f"Traceback: {secret}", 1, False, 0.3, "t")), "exit code 1"),
+        (returns(RunResult(secret, "", 137, False, 2.0, "t")), "exit code 137"),
+        (returns(RunResult(secret, "", None, True, 30.0, "t")), "timed out"),
+        (returns(raises=SandboxUnavailable(f"Docker isn't running. {secret}")), "couldn't run"),
+    ]
+
+    def refuse(error):
+        def run_in_sandbox(*args, **kwargs):
+            raise error
+
+        aura.toolbox.skills._run_in_sandbox = run_in_sandbox
+        return tool.invoke({"command": "go back"})
+
+    cases.append((refuse(SkillFlagged("flagged")), "disabled by the Continuous Audit"))
+    cases.append((refuse(SkillChanged("changed")), "changed after its approval"))
+    for text, said in cases:
+        assert outcome_of(text) == said, (said, text[:60])
+        assert "12-3456" not in outcome_of(text) and "plum" not in outcome_of(text)
+    # A skill can't choose its own outcome: its output comes after Aura's first line, and only that line is read.
+    for forged in (f"Exit code 0 (0.1s).\nstdout:\nExit code 1 (9s). {secret}", f"{secret}\nTimed out after 30s", "", "   ", secret):
+        assert outcome_of(forged) in ("exit code 0", "returned"), forged[:30]
+    assert outcome_of(None) == "returned"  # type: ignore[arg-type]
+
+
+def test_a_failed_skill_is_not_recorded_as_a_success():
+    from aura.middleware import RETRY_LIMIT, RecursionCircuitBreaker
+    from aura.tools.sandbox import RunResult, format_result
+
+    crash = format_result(RunResult("", "Traceback: account 12-3456", 1, False, 0.3, "t"), 30.0)
+    answer = ToolMessage(crash, tool_call_id="1", name="skill_tidy")  # the tool reports it as text: status "success"
+    breaker = RecursionCircuitBreaker()
+    for _ in range(RETRY_LIMIT):
+        stopped = breaker.observe("skill_tidy", {"text": "x"}, answer)
+    assert stopped.audit_result == f"exit code 1, {len(crash)} characters"
+    assert "12-3456" not in f"{stopped.audit_result} {stopped.audit_attempts}" and "12-3456" in stopped.message
+
+
+def test_a_halt_record_names_only_the_inputs_a_skill_declares(settings):
+    """Code review, packet 17: the row took every key the model sent as an input's name, and the tool drops an
+    undeclared key without a word, so text put in a key reached the audit log."""
+    from conftest import call, tool_turn
+    from langchain_core.messages import AIMessage
+
+    from aura.middleware import RETRY_LIMIT, RecursionCircuitBreaker
+    from aura.tools.sandbox import RunResult
+
+    answer = ToolMessage("ok", tool_call_id="1", name="skill_browse")
+    sent = {"command": "go", "acct 12-3456 plum": "v", "another_key": "w"}
+    breaker = RecursionCircuitBreaker()
+    for _ in range(RETRY_LIMIT):
+        stopped = breaker.observe("skill_browse", sent, answer, declared={"command", "page"})
+    assert stopped.command == "skill_browse(command: 2 characters, 2 undeclared inputs)"
+    # With no list of what is declared, a name is written only if it could be one: an identifier, and short.
+    breaker = RecursionCircuitBreaker()
+    for _ in range(RETRY_LIMIT):
+        stopped = breaker.observe("skill_browse", {**sent, "x" * 200: "y"}, answer)
+    assert stopped.command == "skill_browse(another_key: 1 characters, command: 2 characters, 2 undeclared inputs)"
+
+    # Through the agent and its middleware, which knows what the skill declares.
+    again = [tool_turn(call("skill_browse", command="go back", acct_12_3456_plum="v")) for _ in range(RETRY_LIMIT)]
+    aura, _ = browsing(settings, *again, AIMessage("This reply must not run."))
+    aura.toolbox.skills.sandbox.run = lambda code, **how: RunResult("ok", "", 0, False, 0.1, "test")
+    aura.chat("Go back until it works.")
+    row = aura.toolbox.audit.entries()[-1]
+    assert row["event"] == "recursion_halted" and "12_3456" not in str(row) and "plum" not in str(row)
+    assert row["command"] == "skill_browse(command: 7 characters, 1 undeclared input)"
+    assert row["result"].startswith("exit code 0, ")
+
+
+def test_a_halted_skill_call_writes_no_result_text_to_the_audit_log(settings):
+    """The same, through the agent, its middleware and the real audit log."""
+    import re
+
+    from conftest import call, tool_turn
+    from langchain_core.messages import AIMessage
+
+    from aura.middleware import RETRY_LIMIT
+    from aura.tools.sandbox import RunResult
+
+    again = [tool_turn(call("skill_browse", command="go back")) for _ in range(RETRY_LIMIT)]
+    aura, _ = browsing(settings, *again, AIMessage("This reply must not run."))
+    aura.toolbox.skills.sandbox.run = lambda code, **how: RunResult("The page says: account 12-3456, code plum.", "", 0, False, 0.1, "test")
+    reply = aura.chat("Go back until it works.")
+    assert reply.startswith("HALT: RECURSION DETECTED") and "12-3456" in reply  # the user sees what repeated
+    row = aura.toolbox.audit.entries()[-1]
+    assert row["event"] == "recursion_halted" and row["tool"] == "skill_browse"
+    assert re.fullmatch(r"exit code 0, \d+ characters", row["result"]), row["result"]
+    assert len(row["attempts"]) == RETRY_LIMIT and all(a.endswith(row["result"]) for a in row["attempts"])
+    assert "12-3456" not in str(row) and "plum" not in str(row) and "go back" not in str(row)
+    # Aura on packet 17: the halt message is for the chat. The row is built from its own fields and never holds it.
+    assert "message" not in row and "HALT" not in str(row) and "Repeated result or state" not in str(row)
+
+
 def test_the_fill_is_set_for_each_skill_call_and_put_back():
     from types import SimpleNamespace
 

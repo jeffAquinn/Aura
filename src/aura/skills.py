@@ -238,6 +238,27 @@ def real_folder(vault_dir: Path, folder: Path) -> Path:
     return folder
 
 
+def outcome_of(result: object) -> str:
+    """What became of a skill's call, in one of a few fixed phrases: "exit code 1", "timed out", "couldn't run",
+    "disabled by the Continuous Audit", "changed after its approval", or "returned" when it is none of those.
+    It is read from the first line of the result only, which Aura writes herself (format_result's line, or the
+    skill tool's own refusal); the skill's output comes after it and can't stand in for it. This is what a record
+    may keep of a skill's result in place of its text (packet 17): a blocked or crashed skill must not read as a
+    working one, and no word of its output is kept."""
+    first = result.split("\n", 1)[0] if isinstance(result, str) else ""
+    if code := re.match(r"Exit code (-?\d{1,4}) \(", first):
+        return f"exit code {code.group(1)}"
+    if first.startswith("Timed out after "):
+        return "timed out"
+    if first.startswith("Couldn't run the skill:"):
+        return "couldn't run"
+    if first.startswith("The ") and " skill was disabled by the Continuous Audit" in first:
+        return "disabled by the Continuous Audit"
+    if first.startswith("The ") and " skill's files changed after the user approved them" in first:
+        return "changed after its approval"
+    return "returned"
+
+
 def recorded_call(inputs: Mapping[str, Any], host: Collection[str] = ()) -> str:
     """What the audit keeps of a skill's call: the code that ran, with each input's name and length in place of
     its value. The sandbox records the code of every run, and a skill call's code holds its inputs: text the
