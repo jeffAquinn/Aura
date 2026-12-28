@@ -153,6 +153,25 @@ class Page:
     url: str
     title: str
     markdown: str
+    status: int | None = None  # what the site answered with, where Firecrawl says (packet 30); None: not known
+
+
+def _status(value: object) -> int | None:
+    """A status a site can answer with, or None. The answer is text written in a container that read an
+    outside page, so only a whole number from 100 to 599 counts (never True, a string or a fraction)."""
+    return value if type(value) is int and 100 <= value <= 599 else None
+
+
+SITE_SAID = {401: "refused: it wants a sign-in", 403: "refused: often a bot check, or a page that isn't public",
+             404: "not found", 410: "gone", 429: "too many requests: it is turning readers away for now"}
+
+
+def site_said(status: int | None) -> str | None:
+    """An error status in plain words, as "404 (not found)"; None for a page the site served, or a status
+    not known. The site's page is still returned: this only says that it isn't the page asked for."""
+    if status is None or status < 400:
+        return None
+    return f"{status} ({SITE_SAID.get(status) or ('the site\'s own error' if status >= 500 else 'an error')})"
 
 
 @dataclass
@@ -251,7 +270,7 @@ def _pages(payload: object) -> list[Page]:
             continue
         meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
         url = meta.get("sourceURL") or meta.get("url") or ""
-        pages.append(Page(str(url), str(meta.get("title") or ""), item["markdown"]))
+        pages.append(Page(str(url), str(meta.get("title") or ""), item["markdown"], _status(meta.get("statusCode"))))
     return pages
 
 
@@ -375,6 +394,8 @@ class WebReader:
         outcome.denied = sorted({line.split()[1] for line in egress if line.startswith("DENY") and len(line.split()) > 1})
         self.audit.record("web_read", read=kind, url=url, pages=len(outcome.pages), links=len(outcome.links),
                           allowed=outcome.allowed, denied=outcome.denied[:20], error=bool(outcome.error),
+                          site_errors=sum(site_said(page.status) is not None for page in outcome.pages),
+                          site_statuses=sorted({page.status for page in outcome.pages if site_said(page.status)}),
                           stopped=outcome.stopped, seconds=round(time.monotonic() - started, 2))  # fmt: skip
         return outcome
 

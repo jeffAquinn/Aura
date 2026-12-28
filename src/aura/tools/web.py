@@ -319,6 +319,7 @@ class WebReading:
         if tool == "read_page":
             page = result.pages[0]
             whole, prefix = page.markdown, ""
+            said = _site_said(page)
             start = max(0, min(int(start), len(whole)))
             found = None
             if find:
@@ -337,6 +338,10 @@ class WebReading:
             title = " ".join(page.title.split())[:TITLE_CHARS]
             final = _final_address(page.url, url)
             head = (f"# {title}\n" if title else "") + f"{final}\n\n"
+            if said:  # first: what follows is the site's error page (packet 30). A fact, with no instruction in
+                # it: this line sits inside the block marked as not to be followed (Aura's review).
+                head = (f"The site answered {said} for this address. What follows is its own error page, not the "
+                        "page asked for.\n\n") + head
             # Everything around the part comes out of its size, so the lines that say how to read on
             # are never the ones untrusted() cuts.
             room = MAX_CHARS - len(head) - len(prefix) - POSITION_ROOM - len(CITE) - sum(len(n) + 2 for n in notes)
@@ -381,7 +386,7 @@ class WebReading:
             for place, page in enumerate(result.pages):
                 if place in copies:
                     continue
-                flags = quality(page.markdown) if ranked else []
+                flags = (quality(page.markdown) if ranked else []) + _site_flag(page)
                 opening = " ".join(page.markdown.split())[:CRAWL_PAGE_CHARS]
                 lines.append(f"- {page.title or '(untitled)'} — {page.url}{f' ({", ".join(flags)})' if flags else ''}\n  {opening}")
             text = "\n".join(lines)[:CRAWL_TOTAL_CHARS]
@@ -398,6 +403,20 @@ def _plain(find: str) -> str:
     """The words looked for, as they are written back into a result: without the marks that make a link, so
     they can't be read as one of the page's links."""
     return " ".join(re.sub(r"[\[\]()<>]", " ", find).split())
+
+
+def _site_said(page: object) -> str | None:
+    """The error the site answered this page with, in plain words, or None (web_reader.site_said). The
+    reader's module is imported here, as everywhere in this file: it is loaded on first use."""
+    from aura.developer.web_reader import site_said
+
+    return site_said(getattr(page, "status", None))
+
+
+def _site_flag(page: object) -> list[str]:
+    """The same, as a flag beside a page in a list of pages."""
+    said = _site_said(page)
+    return [f"the site answered {said}"] if said else []
 
 
 def _final_address(reported: object, asked: str) -> str:
@@ -480,8 +499,9 @@ def stage_site(reading: WebReading, url: str, incoming: Path, goal: str = "") ->
     for n, page in enumerate(pages, 1):
         name = f"{n:02d}-{_slug(page.title or page.url)}.md"
         body = page.markdown.encode("utf-8")[:STAGED_PAGE_BYTES].decode("utf-8", errors="ignore")
-        (folder / name).write_text(f"Source: {page.url}\nTitle: {page.title}\n\n{body}", encoding="utf-8")
-        flags = quality(page.markdown) if result.ranked else []
+        answered = f"Site answered: {said}\n" if (said := _site_said(page)) else ""
+        (folder / name).write_text(f"Source: {page.url}\nTitle: {page.title}\n{answered}\n{body}", encoding="utf-8")
+        flags = (quality(page.markdown) if result.ranked else []) + _site_flag(page)
         index.append(f"- [{page.title or page.url}]({name}) — {page.url}{f' ({", ".join(flags)})' if flags else ''}")
     if copies:
         index += ["", (f"{len(copies)} near-cop{'y' if len(copies) == 1 else 'ies'} of a page above "

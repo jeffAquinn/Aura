@@ -368,6 +368,8 @@ developer/web_reader.py	_read	"web_read"	links	len(outcome.links)
 developer/web_reader.py	_read	"web_read"	pages	len(outcome.pages)
 developer/web_reader.py	_read	"web_read"	read	kind
 developer/web_reader.py	_read	"web_read"	seconds	round(time.monotonic() - started, 2)
+developer/web_reader.py	_read	"web_read"	site_errors	sum(site_said(page.status) is not None for page in outcome.pages)
+developer/web_reader.py	_read	"web_read"	site_statuses	sorted({page.status for page in outcome.pages if site_said(page.status)})
 developer/web_reader.py	_read	"web_read"	stopped	outcome.stopped
 developer/web_reader.py	_read	"web_read"	url	url
 developer/workflow.py	_noted	event		
