@@ -424,8 +424,10 @@ class WebBridge(ComputerBridge):
         tool = str(request.get("tool") or "")
         args = request.get("args") if isinstance(request.get("args"), dict) else {}
         url = str(args.get("url") or "")[:2_000]
-        if tool not in BRIDGE_TOOLS:
-            return self._refuse(tool, url, "", f"Unknown tool {tool}.")
+        if tool not in BRIDGE_TOOLS:  # its name is the agent's own words: the record keeps its length (packet 22)
+            sent = f"({len(tool):,} characters, not recorded)" if tool else ""
+            # Nor what came as its address: no tool is going to read it, so it is only more of the agent's words.
+            return self._refuse(sent, f"({len(url):,} characters, not recorded)" if url else "", "", f"Unknown tool {sent}.")
         try:
             host = host_of(url)
         except WebReaderError as e:

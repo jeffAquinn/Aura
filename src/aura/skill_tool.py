@@ -56,7 +56,7 @@ MAX_REFUSALS_SHOWN = 5  # refusals of one turn that reach the terminal and the a
 SETTLE_WAIT = 2.0  # seconds a turn's end waits for requests in hand to be refused, before it counts them
 MAX_INPUTS = 8  # load_manifest's limit on a skill's inputs
 STDOUT_KEPT, STDERR_KEPT = 6_000, 2_000
-NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")  # skills.NAME
+NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}\Z")  # skills.NAME; \Z: `$` would also let a final newline through
 MAILBOX_WAIT = 600  # skill_mcp.py waits this long: the match bound and a sandbox run, with room
 CLIENT_TIMEOUT = MAILBOX_WAIT + 60  # the MCP client's limit: the script always answers first
 

@@ -225,7 +225,8 @@ class ConsultBridge(ComputerBridge):
             return self._refuse("Not sent: the request couldn't be read. It may be too large: quote fewer lines.")
         tool = str(request.get("tool") or "")
         if tool != TOOL:
-            return self._refuse(f"Unknown tool {tool[:40]}.")
+            # Its name is the agent's own words, and this reason goes into the audit log: its length (packet 22).
+            return self._refuse(f"Unknown tool ({len(tool):,} characters, not recorded).")
         args = request.get("args") if isinstance(request.get("args"), dict) else {}
         question, findings = args.get("question"), args.get("findings", "")
         if not isinstance(question, str) or not isinstance(findings, str):

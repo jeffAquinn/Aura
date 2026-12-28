@@ -74,15 +74,21 @@ SYSTEM_SHORTCUTS = {"cmd+space", "ctrl+space", "cmd+alt+space", "cmd+option+spac
                     "cmd+shift+3", "cmd+shift+4", "cmd+shift+5", "cmd+shift+6", "ctrl+up", "ctrl+down", "ctrl+left",
                     "ctrl+right", "cmd+ctrl+q", "cmd+ctrl+f", "cmd+h", "cmd+alt+h", "cmd+option+h", "cmd+m",
                     "cmd+alt+d", "cmd+option+d"}
-REQUEST_ID = re.compile(r"^[a-f0-9]{8,64}$")
-BUNDLE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,199}$")
+REQUEST_ID = re.compile(r"^[a-f0-9]{8,64}\Z")  # \Z here and below: `$` would also let a final newline through
+BUNDLE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,199}\Z")  # \Z: `$` would also let a final newline through
 KEY = re.compile(r"^(?:(?:cmd|ctrl|alt|option|shift)\+){0,4}"  # no fn, and no F-keys (Mission Control)
                  r"(?:[a-z0-9]|return|enter|tab|space|escape|esc|delete|backspace|"
-                 r"up|down|left|right|home|end|pageup|pagedown|[\-=\[\];',./`\\])$")
+                 r"up|down|left|right|home|end|pageup|pagedown|[\-=\[\];',./`\\])\Z")
 
 
 class ComputerError(Exception):
-    pass
+    """`said`: where the message quotes what the agent sent, the sentence with a place for it, what was sent,
+    and what it should have been ("tool", "app" or "key"). The record is built from these, so it can name what
+    was sent only where that is a name (packet 22); the message itself goes back to the agent as it is."""
+
+    def __init__(self, message: str, said: tuple[str, str, str] | None = None):
+        super().__init__(message)
+        self.said = said
 
 
 def _now() -> str:
@@ -356,10 +362,21 @@ class ComputerBridge:
             action = self._check(tool, args, app)
         except ComputerError as error:
             self.grant.refused += 1
-            self.on_action({"tool": tool, "app": app, "allowed": False, "reason": str(error)})
+            # The record keeps a tool, an app or a key as sent only where it is one. The request is the agent's
+            # own words, and it is refused here before any of them is checked: text sent as a tool's name went
+            # into the row, and into the reason that quotes it (packet 22). The agent's answer still quotes it.
+            reason = str(error)
+            if error.said is not None:  # built from the sentence and what was sent, never by finding text in it
+                sentence, value, kind = error.said
+                reason = sentence.format(f"'{value}'" if self._named(kind, value) else _unnamed(value))
+            self.on_action({"tool": tool if not tool or self._named("tool", tool) else _unnamed(tool),
+                            "app": app if not app or self._named("app", app) else _unnamed(app),
+                            "allowed": False, "reason": reason})
             return {"ok": False, "error": str(error)}
         self.grant.actions += 1
         self._recent.append(self.clock())
+        if tool == "list_windows":  # it names no app, and none is checked for it: what was sent as one isn't kept
+            app = ""
         self.on_action({"tool": tool, "app": app, "allowed": True, "detail": _detail(tool, args)})
         from aura import lineage  # here: lineage's imports reach back to this package
 
@@ -376,11 +393,21 @@ class ComputerBridge:
             self.on_action({"tool": tool, "app": app, "allowed": True, "failed": str(result.get("error") or "")})
         return result
 
+    def _named(self, kind: str, value: str) -> bool:
+        """Whether `value` is a name of its kind, which a record may hold as sent: one of the tools; an app the
+        user named, or anything with an app identifier's shape and no longer than 80 characters (the user needs
+        to see which app was asked for); a key Aura knows."""
+        if kind == "tool":
+            return value in TOOLS
+        if kind == "app":
+            return self.grant.allows(value) or (bool(BUNDLE.match(value)) and len(value) <= 80)
+        return bool(KEY.match(value))
+
     def _check(self, tool: str, args: dict[str, Any], app: str) -> dict[str, Any]:
         if self.grant.state != "approved":
             raise ComputerError("Computer use isn't approved for this session, so Neo has none.")
         if tool not in TOOLS:
-            raise ComputerError(f"Unknown computer tool '{tool}'.")
+            raise ComputerError(f"Unknown computer tool '{tool}'.", ("Unknown computer tool {}.", tool, "tool"))
         now = self.clock()
         self._recent = [t for t in self._recent if now - t < 1.0]
         if len(self._recent) >= PER_SECOND:
@@ -391,7 +418,8 @@ class ComputerBridge:
         if tool == "list_windows":
             return {"tool": tool, "apps": apps}
         if not self.grant.allows(app):
-            raise ComputerError(f"'{app}' isn't one of the apps the user named for computer use ({', '.join(apps)}).")
+            raise ComputerError(f"'{app}' isn't one of the apps the user named for computer use ({', '.join(apps)}).",
+                                ("{} isn't one of the apps the user named for computer use (" + ", ".join(apps).replace("{", "{{").replace("}", "}}") + ").", app, "app"))
         action: dict[str, Any] = {"tool": tool, "app": app, "apps": apps}
         if tool in ("click", "scroll"):
             action["x"], action["y"] = _coordinate(args.get("x")), _coordinate(args.get("y"))
@@ -413,9 +441,11 @@ class ComputerBridge:
         if tool == "key":
             combo = str(args.get("combo") or "").lower().replace(" ", "")
             if not KEY.match(combo):
-                raise ComputerError(f"'{combo}' isn't a key Aura can press (for example cmd+s, return, tab).")
+                raise ComputerError(f"'{combo}' isn't a key Aura can press (for example cmd+s, return, tab).",
+                                    ("{} isn't a key Aura can press (for example cmd+s, return, tab).", combo, "key"))
             if combo in SYSTEM_SHORTCUTS or combo.replace("option", "alt") in SYSTEM_SHORTCUTS:
-                raise ComputerError(f"'{combo}' is a system shortcut that acts outside the named apps.")
+                raise ComputerError(f"'{combo}' is a system shortcut that acts outside the named apps.",
+                                    ("{} is a system shortcut that acts outside the named apps.", combo, "key"))
             action["combo"] = combo
         return action
 
@@ -424,6 +454,11 @@ def _coordinate(value: Any) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 10_000:
         raise ComputerError("Coordinates are whole points from 0 to 10000, inside the app's window.")
     return value
+
+
+def _unnamed(value: str) -> str:
+    """What an action's record keeps of text sent where a tool, an app or a key belongs."""
+    return f"({len(value):,} characters, not recorded)"
 
 
 def _detail(tool: str, args: dict[str, Any]) -> str:

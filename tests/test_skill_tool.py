@@ -408,3 +408,11 @@ def test_the_tools_own_text_says_the_count_is_this_runs():
     assert "At most 20 skill calls in this run" in source and "across the crew" not in source
     assert st.CALLS_PER_TURN == 20
 
+
+
+def test_a_skill_name_with_a_final_newline_is_not_a_name():
+    """Packet 21's sweep: this pattern ended in `$`, which lets one final newline through, where skills.NAME
+    ends in `\\Z`. The name went on to be refused as not one of the role's skills, and into that row as sent."""
+    name, _, why = st.envelope({"tool": "run_skill", "args": {"name": "diff_tool\n", "args": {}}})
+    assert name == "" and "skill name" in why
+    assert st.envelope({"tool": "run_skill", "args": {"name": "diff_tool", "args": {}}})[0] == "diff_tool"

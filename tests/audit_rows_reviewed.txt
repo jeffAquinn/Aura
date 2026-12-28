@@ -1,0 +1,1593 @@
+# file<TAB>function<TAB>event<TAB>field<TAB>expression: every field an audit row is written with, as
+# tests/test_audit_rows.py reads them from src/aura. `**` is a mapping spread into the row; `#1` is a field
+# given by position. A line here says the field was read.
+agency/__main__.py	run_side	"agency_report_run"		
+agency/__main__.py	run_side	"agency_report_run"	actor	"operator"
+agency/__main__.py	run_side	"agency_report_run"	exit_code	outcome.exit_code
+agency/__main__.py	run_side	"agency_report_run"	report_sha256	report
+agency/__main__.py	run_side	"agency_report_run"	scope_sha256	scope
+agency/__main__.py	run_side	"agency_report_run"	seconds	outcome.seconds
+agency/__main__.py	run_side	"agency_report_run"	side	side
+agency/__main__.py	run_side	"agency_report_run"	status	outcome.status
+agency/__main__.py	run_side	"agency_report_run"	tree_sha256	tree
+agents.py	_record_lifecycle	"agent_lifecycle"		
+agents.py	_record_lifecycle	"agent_lifecycle"	**	entry
+agents.py	create	"agent_candidate_created"		
+agents.py	create	"agent_candidate_created"	agent	name
+agents.py	create	"agent_candidate_created"	origin	origin
+agents.py	prepare_revalidation	"agent_revalidation_proposed"		
+agents.py	prepare_revalidation	"agent_revalidation_proposed"	agent	name
+agents.py	prepare_revalidation	"agent_revalidation_proposed"	prior_state	state
+agents.py	retire	"agent_record_removed"		
+agents.py	retire	"agent_record_removed"	agent	name
+agents.py	retire	"agent_record_removed"	reason	"unaudited"
+audit.py	anchor_intent	"plan_intent_anchor"		
+audit.py	anchor_intent	"plan_intent_anchor"	**	reference
+brain.py	_context_capacity	"context_budget_capped"		
+brain.py	_context_capacity	"context_budget_capped"	budget	explicit
+brain.py	_context_capacity	"context_budget_capped"	model	choice.model
+brain.py	_context_capacity	"context_budget_capped"	provider	choice.provider
+brain.py	_context_capacity	"context_budget_capped"	window	reported
+brain.py	_creative_path_stream	"path_planned"		
+brain.py	_creative_path_stream	"path_planned"	criteria	len(path.criteria)
+brain.py	_creative_path_stream	"path_planned"	gaps	path.gaps
+brain.py	_creative_path_stream	"path_planned"	seconds	round(time.monotonic() - started, 3)
+brain.py	_creative_path_stream	"path_planned"	source	path.source
+brain.py	_creative_path_stream	"path_planned"	steps	len(path.steps)
+brain.py	_decided	"approval"		
+brain.py	_decided	"approval"	args	_brief(self.toolbox.audit.masker.mask_value({**action["args"], **(edit or {})}, keys=True), action["name"], _declared(self._tools, action["name"]))
+brain.py	_decided	"approval"	decision	("approved with edits" if edit else "approved") if ok else "denied"
+brain.py	_decided	"approval"	tool	action["name"]
+brain.py	_install_tools	"capabilities_not_published"		
+brain.py	_install_tools	"capabilities_not_published"	error	f"{type(e).__name__}: {e}"
+brain.py	_note_budget	"context_budget_changed"		
+brain.py	_note_budget	"context_budget_changed"	after	after
+brain.py	_note_budget	"context_budget_changed"	before	before
+brain.py	_note_budget	"context_budget_changed"	model	self.active_model.model
+brain.py	_note_budget	"context_budget_changed"	provider	self.active_model.provider
+brain.py	_note_budget	"context_budget_changed"	source	source
+brain.py	_record_turn	"context_turn"		
+brain.py	_record_turn	"context_turn"	**	{"window": self._budget, **measured, "source": self._budget_source}
+brain.py	_record_turn	"context_turn"	model	self.active_model.model
+brain.py	_record_turn	"context_turn"	provider	self.active_model.provider
+brain.py	_restore	"approval_unrecoverable"		
+brain.py	_restore	"approval_unrecoverable"	conversation	self.thread_id
+brain.py	_restore	"approval_unrecoverable"	reason	problem
+brain.py	_settle_too_large	"approval_too_large"		
+brain.py	_settle_too_large	"approval_too_large"	bytes	size
+brain.py	_settle_too_large	"approval_too_large"	limit	CARD_CAP_BYTES
+brain.py	_settle_too_large	"approval_too_large"	tools	[action.tool for action in actions]
+brain.py	_summary_failed	"context_summary_failed"		
+brain.py	_summary_failed	"context_summary_failed"	budget	self._budget
+brain.py	_summary_failed	"context_summary_failed"	history_tokens	history_tokens
+brain.py	_summary_failed	"context_summary_failed"	model	self.active_model.model
+brain.py	_summary_failed	"context_summary_failed"	provider	self.active_model.provider
+brain.py	_synthesis_section	"synthesis_offered"		
+brain.py	_synthesis_section	"synthesis_offered"	small	small
+brain.py	_synthesis_section	"synthesis_offered"	sources	found.offered
+brain.py	_taint_conversation	"conversation_tainted"		
+brain.py	_taint_conversation	"conversation_tainted"	by	by
+brain.py	_taint_conversation	"conversation_tainted"	thread	self.thread_id[:8]
+brain.py	end_task	"model_advice_ended"		
+brain.py	end_task	"model_advice_ended"	model	f"{target.provider}:{target.model}"
+brain.py	end_task	"model_advice_ended"	reason	reason
+brain.py	use_for_task	"model_advice_used"		
+brain.py	use_for_task	"model_advice_used"	model	f"{choice.provider}:{choice.model}"
+brain.py	use_for_task	"model_advice_used"	scope	"task"
+brain.py	use_for_task	"model_advice_used"	settings	settings
+changes.py	record	"agent_change"		
+changes.py	record	"agent_change"	**	context
+changes.py	record	"agent_change"	after_sha256	hashlib.sha256(after).hexdigest() if after is not None else None
+changes.py	record	"agent_change"	before_sha256	self.keep(before) if before is not None else None
+changes.py	record	"agent_change"	id	change_id
+changes.py	record	"agent_change"	kind	KINDS.get(kind, kind)
+changes.py	record	"agent_change"	lines_after	_lines(after)
+changes.py	record	"agent_change"	lines_before	_lines(before)
+changes.py	record	"agent_change"	path	path
+changes.py	sweep	"agent_change_expired"		
+changes.py	sweep	"agent_change_expired"	actor	"aura"
+changes.py	sweep	"agent_change_expired"	bytes	size
+changes.py	sweep	"agent_change_expired"	sha256	blob.name
+changes.py	sweep	"agent_change_expired"	why	why
+concepts.py	_write	"generated_file_kept"		
+concepts.py	_write	"generated_file_kept"	path	f"{FOLDER}/{path.name}"
+concepts.py	_write	"generated_file_kept"	reason	"not Aura's rendering"
+concepts.py	change	EVENTS[action]		
+concepts.py	change	EVENTS[action]	**	{"replaces": replaced.id} if action == "approve" and replaced is not None else {}
+concepts.py	change	EVENTS[action]	entry	concept.id
+concepts.py	propose	"concept_proposed"		
+concepts.py	propose	"concept_proposed"	entry	concept.id
+connections/discord.py	check	"connection_checked"		
+connections/discord.py	check	"connection_checked"	connection	self.id
+connections/discord.py	check	"connection_checked"	results	{k: v["ok"] for k, v in checks.items()}
+connections/discord.py	disconnect	"connection_disconnected"		
+connections/discord.py	disconnect	"connection_disconnected"	connection	self.id
+connections/discord.py	set_credentials	"connection_connected"		
+connections/discord.py	set_credentials	"connection_connected"	account	profile["bot"]
+connections/discord.py	set_credentials	"connection_connected"	connection	self.id
+connections/discord.py	set_credentials	"connection_connected"	servers	len(profile["servers"])
+connections/discord.py	set_credentials	"connection_credentials_set"		
+connections/discord.py	set_credentials	"connection_credentials_set"	connection	self.id
+connections/google.py	_redeem	"connection_connected"		
+connections/google.py	_redeem	"connection_connected"	account	tokens["account"]
+connections/google.py	_redeem	"connection_connected"	connection	self.id
+connections/google.py	_redeem	"connection_connected"	services	[s for s in self._wanted if SERVICES[s].label not in missing]
+connections/google.py	_watch	"connection_sign_in_failed"		
+connections/google.py	_watch	"connection_sign_in_failed"	connection	self.id
+connections/google.py	_watch	"connection_sign_in_failed"	reason	signin.error
+connections/google.py	access_token	"connection_expired"		
+connections/google.py	access_token	"connection_expired"	connection	self.id
+connections/google.py	begin	"connection_sign_in_started"		
+connections/google.py	begin	"connection_sign_in_started"	connection	self.id
+connections/google.py	begin	"connection_sign_in_started"	services	list(wanted)
+connections/google.py	check	"connection_checked"		
+connections/google.py	check	"connection_checked"	connection	self.id
+connections/google.py	check	"connection_checked"	results	{k: v["ok"] for k, v in checks.items()}
+connections/google.py	disconnect	"connection_disconnected"		
+connections/google.py	disconnect	"connection_disconnected"	connection	self.id
+connections/google.py	remove_credentials	"connection_credentials_removed"		
+connections/google.py	remove_credentials	"connection_credentials_removed"	connection	self.id
+connections/google.py	set_credentials	"connection_credentials_set"		
+connections/google.py	set_credentials	"connection_credentials_set"	connection	self.id
+connections/mcp_host.py	_compare	"mcp_new_tools"		
+connections/mcp_host.py	_compare	"mcp_new_tools"	connection	server.id
+connections/mcp_host.py	_compare	"mcp_new_tools"	tools	new[:20]
+connections/mcp_host.py	_paused	"mcp_pause_failed"		
+connections/mcp_host.py	_paused	"mcp_pause_failed"	connection	server_id
+connections/mcp_host.py	_paused	"mcp_pause_failed"	error	type(error).__name__
+connections/mcp_host.py	call	"mcp_call"		
+connections/mcp_host.py	call	"mcp_call"	arguments	sorted(arguments)
+connections/mcp_host.py	call	"mcp_call"	connection	server.id
+connections/mcp_host.py	call	"mcp_call"	outcome	outcome
+connections/mcp_host.py	call	"mcp_call"	size	size
+connections/mcp_host.py	call	"mcp_call"	tool	tool
+connections/mcp_host.py	recheck	"mcp_recheck_failed"		
+connections/mcp_host.py	recheck	"mcp_recheck_failed"	connection	server.id
+connections/mcp_host.py	recheck	"mcp_recheck_failed"	error	type(error).__name__
+connections/mcp_host.py	source	"mcp_tool_unavailable"		
+connections/mcp_host.py	source	"mcp_tool_unavailable"	connection	server.id
+connections/mcp_host.py	source	"mcp_tool_unavailable"	connection	str(server.id)[:20]
+connections/mcp_host.py	source	"mcp_tool_unavailable"	tool	""
+connections/mcp_host.py	source	"mcp_tool_unavailable"	tool	name[:80]
+connections/mcp_host.py	source	"mcp_tool_unavailable"	why	"the connection's id"
+connections/mcp_host.py	source	"mcp_tool_unavailable"	why	str(why)
+connections/mcp_pins.py	_read	"mcp_store_unreadable"		
+connections/mcp_pins.py	_read	"mcp_store_unreadable"	file	FILE
+connections/mcp_pins.py	approve	"mcp_approved"		
+connections/mcp_pins.py	approve	"mcp_approved"	connection	server_id
+connections/mcp_pins.py	approve	"mcp_approved"	digests	[d[:16] for d in record.digests]
+connections/mcp_pins.py	approve	"mcp_approved"	tools	[str(d.get("name"))[:80] for d in definitions]
+connections/mcp_pins.py	approve	"mcp_not_saved"		
+connections/mcp_pins.py	approve	"mcp_not_saved"	connection	server_id
+connections/mcp_pins.py	approve	"mcp_not_saved"	error	type(error).__name__
+connections/mcp_pins.py	pause	"mcp_paused"		
+connections/mcp_pins.py	pause	"mcp_paused"	connection	server_id
+connections/mcp_pins.py	pause	"mcp_paused"	why	why[:300]
+connections/mcp_pins.py	remove	"mcp_removed"		
+connections/mcp_pins.py	remove	"mcp_removed"	connection	server_id
+connections/slack.py	_redeem	"connection_connected"		
+connections/slack.py	_redeem	"connection_connected"	account	who
+connections/slack.py	_redeem	"connection_connected"	connection	self.id
+connections/slack.py	_redeem	"connection_connected"	services	[s for s in self._wanted if SERVICES[s].label not in missing]
+connections/slack.py	_renew_user_token	"connection_expired"		
+connections/slack.py	_renew_user_token	"connection_expired"	connection	self.id
+connections/slack.py	_renew_user_token	"connection_token_renewed"		
+connections/slack.py	_renew_user_token	"connection_token_renewed"	connection	self.id
+connections/slack.py	_renew_user_token	"connection_token_renewed"	token	"user"
+connections/slack.py	_watch	"connection_sign_in_failed"		
+connections/slack.py	_watch	"connection_sign_in_failed"	connection	self.id
+connections/slack.py	_watch	"connection_sign_in_failed"	reason	signin.error
+connections/slack.py	begin	"connection_sign_in_started"		
+connections/slack.py	begin	"connection_sign_in_started"	connection	self.id
+connections/slack.py	begin	"connection_sign_in_started"	services	list(wanted)
+connections/slack.py	check	"connection_checked"		
+connections/slack.py	check	"connection_checked"	connection	self.id
+connections/slack.py	check	"connection_checked"	results	{k: v["ok"] for k, v in checks.items()}
+connections/slack.py	check	"connection_expired"		
+connections/slack.py	check	"connection_expired"	connection	self.id
+connections/slack.py	disconnect	"connection_disconnected"		
+connections/slack.py	disconnect	"connection_disconnected"	connection	self.id
+connections/slack.py	remove_credentials	"connection_credentials_removed"		
+connections/slack.py	remove_credentials	"connection_credentials_removed"	connection	self.id
+connections/slack.py	remove_live	"connection_live_removed"		
+connections/slack.py	remove_live	"connection_live_removed"	connection	self.id
+connections/slack.py	renew_app_token	"connection_token_renewed"		
+connections/slack.py	renew_app_token	"connection_token_renewed"	connection	self.id
+connections/slack.py	set_credentials	"connection_credentials_set"		
+connections/slack.py	set_credentials	"connection_credentials_set"	connection	self.id
+connections/slack.py	set_live	"connection_live_set"		
+connections/slack.py	set_live	"connection_live_set"	bot	who.get("user")
+connections/slack.py	set_live	"connection_live_set"	connection	self.id
+containment.py	_reached_now	EVENT		
+containment.py	_reached_now	EVENT	approvals	0
+containment.py	_reached_now	EVENT	kind	holder.partition(":")[0]
+containment.py	_reached_now	EVENT	new	True
+containment.py	_reached_now	EVENT	running	"unknown"
+containment.py	_reached_now	EVENT	state	"requested"
+containment.py	stop_holder	EVENT		
+containment.py	stop_holder	EVENT	approvals	record["approvals"]
+containment.py	stop_holder	EVENT	kind	kind
+containment.py	stop_holder	EVENT	new	record["new"]
+containment.py	stop_holder	EVENT	running	found or "unknown"
+containment.py	stop_holder	EVENT	state	state
+corrections.py	held_in_review	"correction_held"		
+corrections.py	held_in_review	"correction_held"	actor	reviewer
+corrections.py	held_in_review	"correction_held"	correction	correction_id
+corrections.py	held_in_review	"correction_held"	how	"review"
+corrections.py	held_in_review	"correction_held"	session	session
+corrections.py	held_in_review	"correction_held"	ticket	ticket
+developer/container.py	ensure_image	"developer_image_built"		
+developer/container.py	ensure_image	"developer_image_built"	image	IMAGE
+developer/container.py	needs_image	"needs_image_built"		
+developer/container.py	needs_image	"needs_image_built"	digest	needs_image.digest(recipe)
+developer/container.py	needs_image	"needs_image_built"	id	image
+developer/container.py	needs_image	"needs_image_built"	image	needs_image.tag(recipe)
+developer/container.py	needs_image	"needs_image_built"	packages	[f"{f['name']}=={f['version']}" for f in recipe["files"]]
+developer/container.py	run	"container_finished"		
+developer/container.py	run	"container_finished"	container	name
+developer/container.py	run	"container_finished"	exit_code	outcome.exit_code
+developer/container.py	run	"container_finished"	interrupted	not ended
+developer/container.py	run	"container_finished"	kind	"developer"
+developer/container.py	run	"container_finished"	seconds	seconds
+developer/container.py	run	"container_finished"	stopped	outcome.stopped
+developer/container.py	run	"container_finished"	timed_out	outcome.timed_out
+developer/container.py	run	"container_started"		
+developer/container.py	run	"container_started"	**	limits
+developer/container.py	run	"container_started"	allowed_hosts	list(engine.hosts)
+developer/container.py	run	"container_started"	container	name
+developer/container.py	run	"container_started"	engine	engine.name
+developer/container.py	run	"container_started"	kind	"developer"
+developer/container.py	run	"container_started"	workspace	"read-only" if workspace_read_only else "read-write"
+developer/container.py	run	"defensive_analysis_required"		
+developer/container.py	run	"defensive_analysis_required"	engine	engine.name
+developer/container.py	run	"defensive_analysis_required"	read_only	workspace_read_only
+developer/container.py	run	"developer_run"		
+developer/container.py	run	"developer_run"	cost_usd	round(outcome.cost_usd, 4)
+developer/container.py	run	"developer_run"	egress_denied	denied[:20]
+developer/container.py	run	"developer_run"	engine	engine.name
+developer/container.py	run	"developer_run"	exit_code	outcome.exit_code
+developer/container.py	run	"developer_run"	seconds	seconds
+developer/container.py	run	"developer_run"	stopped	outcome.stopped
+developer/container.py	run	"developer_run"	timed_out	outcome.timed_out
+developer/container.py	run_check	"container_finished"		
+developer/container.py	run_check	"container_finished"	container	name
+developer/container.py	run_check	"container_finished"	exit_code	outcome.exit_code
+developer/container.py	run_check	"container_finished"	kind	"check"
+developer/container.py	run_check	"container_finished"	seconds	outcome.seconds
+developer/container.py	run_check	"container_finished"	status	outcome.status
+developer/container.py	run_check	"container_started"		
+developer/container.py	run_check	"container_started"	**	{"needs_image": image} if needs else {}
+developer/container.py	run_check	"container_started"	container	name
+developer/container.py	run_check	"container_started"	kind	"check"
+developer/container.py	run_check	"container_started"	network	"none"
+developer/container.py	run_check	"container_started"	workspace	"throwaway copy"
+developer/container.py	run_report	"container_finished"		
+developer/container.py	run_report	"container_finished"	container	name
+developer/container.py	run_report	"container_finished"	exit_code	outcome.exit_code
+developer/container.py	run_report	"container_finished"	kind	"report"
+developer/container.py	run_report	"container_finished"	seconds	spent()
+developer/container.py	run_report	"container_finished"	status	outcome.status
+developer/container.py	run_report	"container_started"		
+developer/container.py	run_report	"container_started"	container	name
+developer/container.py	run_report	"container_started"	kind	"report"
+developer/container.py	run_report	"container_started"	network	"none"
+developer/container.py	run_report	"container_started"	workspace	"private copy"
+developer/microvm_call.py	_cleanup_locked	"microvm_cleanup_retained"		
+developer/microvm_call.py	_cleanup_locked	"microvm_cleanup_retained"	reason	str(error)[:300]
+developer/microvm_call.py	_cleanup_locked	"microvm_cleanup_retained"	session	session
+developer/microvm_call.py	_cleanup_steps	"microvm_cleaned"		
+developer/microvm_call.py	_cleanup_steps	"microvm_cleaned"	name	name
+developer/microvm_call.py	_cleanup_steps	"microvm_cleaned"	session	session
+developer/microvm_call.py	_cleanup_steps	"microvm_cleaned"	was	state
+developer/microvm_call.py	_close_window	"microvm_window_closed"		
+developer/microvm_call.py	_close_window	"microvm_window_closed"	name	name
+developer/microvm_call.py	_close_window	"microvm_window_closed"	proved	False
+developer/microvm_call.py	_close_window	"microvm_window_closed"	proved	True
+developer/microvm_call.py	_close_window	"microvm_window_closed"	reason	"its rules weren't proved, so the sandbox is removed instead"
+developer/microvm_call.py	_close_window	"microvm_window_closed"	reason	str(error)[:300]
+developer/microvm_call.py	_close_window	"microvm_window_closed"	session	session
+developer/microvm_call.py	_record	event		
+developer/microvm_call.py	_record	event	**	fields
+developer/microvm_call.py	_record_network	"microvm_network"		
+developer/microvm_call.py	_record_network	"microvm_network"	**	microvm.policy_log_difference(baseline, after)
+developer/microvm_call.py	_record_network	"microvm_network"	name	name
+developer/microvm_call.py	_record_network	"microvm_network"	session	journal["session"]
+developer/microvm_call.py	_record_network	"microvm_network"	unreadable	True
+developer/microvm_call.py	_remove	"microvm_removal_unconfirmed"		
+developer/microvm_call.py	_remove	"microvm_removal_unconfirmed"	name	name
+developer/microvm_call.py	_remove	"microvm_removal_unconfirmed"	report	report
+developer/microvm_call.py	_remove	"microvm_removal_unconfirmed"	session	journal["session"]
+developer/microvm_call.py	_remove	"microvm_removed"		
+developer/microvm_call.py	_remove	"microvm_removed"	id	sandbox_id
+developer/microvm_call.py	_remove	"microvm_removed"	name	name
+developer/microvm_call.py	_remove	"microvm_removed"	session	journal["session"]
+developer/microvm_call.py	_resolve_create	"microvm_daemon_restart"		
+developer/microvm_call.py	_resolve_create	"microvm_daemon_restart"	ok	restarted
+developer/microvm_call.py	_resolve_create	"microvm_daemon_restart"	session	journal["session"]
+developer/microvm_call.py	_steps	"microvm_created"		
+developer/microvm_call.py	_steps	"microvm_created"	id	row["id"]
+developer/microvm_call.py	_steps	"microvm_created"	name	name
+developer/microvm_call.py	_steps	"microvm_created"	session	journal["session"]
+developer/microvm_call.py	_steps	"microvm_run"		
+developer/microvm_call.py	_steps	"microvm_run"	exit	result.exit_code
+developer/microvm_call.py	_steps	"microvm_run"	kind	result.kind
+developer/microvm_call.py	_steps	"microvm_run"	name	name
+developer/microvm_call.py	_steps	"microvm_run"	session	journal["session"]
+developer/microvm_call.py	_steps	"microvm_run_void"		
+developer/microvm_call.py	_steps	"microvm_run_void"	name	name
+developer/microvm_call.py	_steps	"microvm_run_void"	reason	str(error)[:300]
+developer/microvm_call.py	_steps	"microvm_run_void"	session	journal["session"]
+developer/microvm_call.py	_uncertain	"microvm_cleanup_retained"		
+developer/microvm_call.py	_uncertain	"microvm_cleanup_retained"	name	journal["name"]
+developer/microvm_call.py	_uncertain	"microvm_cleanup_retained"	reason	reason
+developer/microvm_call.py	_uncertain	"microvm_cleanup_retained"	session	journal["session"]
+developer/microvm_call.py	_window	"microvm_image_tagged"		
+developer/microvm_call.py	_window	"microvm_image_tagged"	image	pull.pinned
+developer/microvm_call.py	_window	"microvm_image_tagged"	name	pull.ref.tagged
+developer/microvm_call.py	_window	"microvm_image_tagged"	session	session
+developer/microvm_call.py	_window	"microvm_pull"		
+developer/microvm_call.py	_window	"microvm_pull"	image	pull.pinned
+developer/microvm_call.py	_window	"microvm_pull"	name	name
+developer/microvm_call.py	_window	"microvm_pull"	outcome	"pulled" if pulled.code == 0 else "timed out" if pulled.timed_out else "stopped" if pulled.cancelled else f"exit {pulled.code}"
+developer/microvm_call.py	_window	"microvm_pull"	session	session
+developer/microvm_call.py	_window	"microvm_window_opened"		
+developer/microvm_call.py	_window	"microvm_window_opened"	name	name
+developer/microvm_call.py	_window	"microvm_window_opened"	rules	list(ids.values())
+developer/microvm_call.py	_window	"microvm_window_opened"	session	session
+developer/microvm_call.py	call	"microvm_call_failed"		
+developer/microvm_call.py	call	"microvm_call_failed"	reason	str(error)[:300]
+developer/microvm_call.py	call	"microvm_call_failed"	session	session
+developer/microvm_call.py	call	"microvm_call_refused"		
+developer/microvm_call.py	call	"microvm_call_refused"	held_by	first["session"]
+developer/microvm_call.py	call	"microvm_call_refused"	reason	"namespace busy"
+developer/microvm_call.py	call	"microvm_call_refused"	reason	reason
+developer/microvm_call.py	call	"microvm_call_refused"	reason	str(error)[:300]
+developer/microvm_call.py	call	"microvm_call_refused"	session	session
+developer/microvm_call.py	preflight	"microvm_preset_initialised"		
+developer/microvm_call.py	preflight	"microvm_preset_initialised"	preset	"deny-all"
+developer/vault_tasks.py	apply	"vault_change_applied"		
+developer/vault_tasks.py	apply	"vault_change_applied"	kind	change.kind
+developer/vault_tasks.py	apply	"vault_change_applied"	path	change.path
+developer/vault_tasks.py	apply	"vault_change_denied"		
+developer/vault_tasks.py	apply	"vault_change_denied"	kind	change.kind
+developer/vault_tasks.py	apply	"vault_change_denied"	path	change.path
+developer/web_reader.py	_ensure	"web_reader_image_built"		
+developer/web_reader.py	_ensure	"web_reader_image_built"	commit	FIRECRAWL_COMMIT
+developer/web_reader.py	_ensure	"web_reader_image_built"	image	IMAGE
+developer/web_reader.py	_read	"container_started"		
+developer/web_reader.py	_read	"container_started"	**	named_network(container_limits(argv))
+developer/web_reader.py	_read	"container_started"	allowed_hosts	list(hosts)
+developer/web_reader.py	_read	"container_started"	container	name
+developer/web_reader.py	_read	"container_started"	kind	"web_reader"
+developer/web_reader.py	_read	"container_started"	read	kind
+developer/web_reader.py	_read	"web_read"		
+developer/web_reader.py	_read	"web_read"	allowed	outcome.allowed
+developer/web_reader.py	_read	"web_read"	denied	outcome.denied[:20]
+developer/web_reader.py	_read	"web_read"	error	bool(outcome.error)
+developer/web_reader.py	_read	"web_read"	links	len(outcome.links)
+developer/web_reader.py	_read	"web_read"	pages	len(outcome.pages)
+developer/web_reader.py	_read	"web_read"	read	kind
+developer/web_reader.py	_read	"web_read"	seconds	round(time.monotonic() - started, 2)
+developer/web_reader.py	_read	"web_read"	stopped	outcome.stopped
+developer/web_reader.py	_read	"web_read"	url	url
+developer/workflow.py	_noted	event		
+developer/workflow.py	_noted	event	build	build
+developer/workflow.py	_noted	event	error	type(error).__name__
+developer/workflow.py	_record	"build_finished"		
+developer/workflow.py	_record	"build_finished"	build	build.id
+developer/workflow.py	_record	"build_finished"	cost_usd	round(build.cost_usd, 4)
+developer/workflow.py	_record	"build_finished"	engine	build.engine
+developer/workflow.py	_record	"build_finished"	rounds	build.round
+developer/workflow.py	_record	"build_finished"	skill	build.skill
+developer/workflow.py	_record	"build_finished"	stage	build.stage
+developer/workflow.py	_recover	"vault_task_interrupted"		
+developer/workflow.py	_recover	"vault_task_interrupted"	task	data["id"]
+developer/workflow.py	_recover	"vault_task_interrupted"	was	state
+developer/workflow.py	check_connection	"developer_connection_check"		
+developer/workflow.py	check_connection	"developer_connection_check"	engine	engine.name
+developer/workflow.py	check_connection	"developer_connection_check"	result	"failed"
+developer/workflow.py	check_connection	"developer_connection_check"	result	"unavailable"
+developer/workflow.py	check_connection	"developer_connection_check"	result	state
+developer/workflow.py	finish_task	"vault_task_finished"		
+developer/workflow.py	finish_task	"vault_task_finished"	allowed	sum(allowed or [])
+developer/workflow.py	finish_task	"vault_task_finished"	changes	len(t.changes)
+developer/workflow.py	finish_task	"vault_task_finished"	task	t.id
+developer/workflow.py	run_task	"vault_task_ran"		
+developer/workflow.py	run_task	"vault_task_ran"	changes	len(t.changes)
+developer/workflow.py	run_task	"vault_task_ran"	engine	engine
+developer/workflow.py	run_task	"vault_task_ran"	error	bool(t.error)
+developer/workflow.py	run_task	"vault_task_ran"	stopped	t.stopped
+developer/workflow.py	run_task	"vault_task_ran"	task	t.id
+developer/workflow.py	run_task	"vault_task_ran"	timed_out	t.timed_out
+developer/workflow.py	run_task	"vault_task_started"		
+developer/workflow.py	run_task	"vault_task_started"	bytes	t.copy.bytes
+developer/workflow.py	run_task	"vault_task_started"	engine	engine
+developer/workflow.py	run_task	"vault_task_started"	files	len(t.copy.files)
+developer/workflow.py	run_task	"vault_task_started"	folder	t.copy.folder
+developer/workflow.py	run_task	"vault_task_started"	task	t.id
+developer/workflow.py	run_task	"vault_task_started"	task_chars	len(t.task)
+developer/workflow.py	start	"build_started"		
+developer/workflow.py	start	"build_started"	build	build.id
+developer/workflow.py	start	"build_started"	engine	engine
+developer/workflow.py	start	"build_started"	improve	improve
+developer/workflow.py	start	"build_started"	skill	skill
+developer/workflow.py	start	"build_started"	specification_chars	len(build.specification)
+dropped_files.py	copy_into_vault	"dropped_file_copied"		
+dropped_files.py	copy_into_vault	"dropped_file_copied"	path	f"{folder}/{name}"
+dropped_files.py	copy_into_vault	"dropped_file_copied"	source	str(resolved)
+dropped_files.py	copy_into_vault	"dropped_file_refused"		
+dropped_files.py	copy_into_vault	"dropped_file_refused"	mode	"copy"
+dropped_files.py	copy_into_vault	"dropped_file_refused"	path	str(resolved or path)
+dropped_files.py	copy_into_vault	"dropped_file_refused"	reason	why
+dropped_files.py	grant	"dropped_file_granted"		
+dropped_files.py	grant	"dropped_file_granted"	path	str(resolved)
+dropped_files.py	grant	"dropped_file_granted"	thread	self.thread()
+dropped_files.py	grant	"dropped_file_refused"		
+dropped_files.py	grant	"dropped_file_refused"	path	str(resolved or path)
+dropped_files.py	grant	"dropped_file_refused"	reason	why
+dropped_files.py	read	"dropped_file_read"		
+dropped_files.py	read	"dropped_file_read"	end	end
+dropped_files.py	read	"dropped_file_read"	offset	offset
+dropped_files.py	read	"dropped_file_read"	path	str(target)
+dropped_files.py	read	"dropped_file_refused"		
+dropped_files.py	read	"dropped_file_refused"	path	str(target)
+dropped_files.py	read	"dropped_file_refused"	reason	NOT_TEXT
+dropped_files.py	read	"dropped_file_refused"	reason	str(e)
+dropped_files.py	read	"dropped_file_refused"	reason	why
+governor/continuous.py	_check_own	"continuous_audit_own"		
+governor/continuous.py	_check_own	"continuous_audit_own"	kind	kind
+governor/continuous.py	_check_own	"continuous_audit_own"	names	[f"{p['name']} {p['version']}" for p in found][:40]
+governor/continuous.py	_check_own	"continuous_audit_own"	new	new
+governor/continuous.py	_check_own	"continuous_audit_own"	packages	len(packages)
+governor/continuous.py	_check_own	"continuous_audit_own"	vulnerable	len(found)
+governor/continuous.py	_check_own	"continuous_audit_own_failed"		
+governor/continuous.py	_check_own	"continuous_audit_own_failed"	error	error
+governor/continuous.py	_check_own	"continuous_audit_own_failed"	kind	kind
+governor/continuous.py	_check_own	"continuous_audit_own_flagged"		
+governor/continuous.py	_check_own	"continuous_audit_own_flagged"	kind	kind
+governor/continuous.py	_check_own	"continuous_audit_own_flagged"	packages	new[:40]
+governor/continuous.py	_flag	"skill_flag_cleared"		
+governor/continuous.py	_flag	"skill_flag_cleared"	kind	kind
+governor/continuous.py	_flag	"skill_flag_cleared"	skill	skill.name
+governor/continuous.py	_flag	"skill_flagged"		
+governor/continuous.py	_flag	"skill_flagged"	findings	[f["message"] for f in red]
+governor/continuous.py	_flag	"skill_flagged"	kind	kind
+governor/continuous.py	_flag	"skill_flagged"	skill	skill.name
+governor/continuous.py	_read_agents	"agent_flagged"		
+governor/continuous.py	_read_agents	"agent_flagged"	agent	entry["name"]
+governor/continuous.py	_read_agents	"agent_flagged"	findings	[f"{f['detail']}: {f['message']}" for f in red]
+governor/continuous.py	_skills	"continuous_audit"		
+governor/continuous.py	_skills	"continuous_audit"	kind	kind
+governor/continuous.py	_skills	"continuous_audit"	packages	sum(len(p) for p in packages.values())
+governor/continuous.py	_skills	"continuous_audit"	skills	len(installed)
+governor/continuous.py	_skills	"continuous_audit_failed"		
+governor/continuous.py	_skills	"continuous_audit_failed"	error	error
+governor/continuous.py	_skills	"continuous_audit_failed"	kind	kind
+governor/continuous.py	_unread	"continuous_audit_failed"		
+governor/continuous.py	_unread	"continuous_audit_failed"	error	type(error).__name__
+governor/continuous.py	_unread	"continuous_audit_failed"	kind	kind
+governor/continuous.py	_unread	"continuous_audit_failed"	skill	name
+governor/workshop.py	_audit_skill	"skill_audit_image_shared"		
+governor/workshop.py	_audit_skill	"skill_audit_image_shared"	by	sharing
+governor/workshop.py	_audit_skill	"skill_audit_image_shared"	image	image
+governor/workshop.py	_audit_skill	"skill_audit_image_shared"	skill	task.skill
+governor/workshop.py	_audit_skill	"skill_audit_image_shared"	task	task.id
+governor/workshop.py	_clear_inbox_source	"agent_inbox_cleared" if task.kind == "agent" else "skill_inbox_cleared"		
+governor/workshop.py	_clear_inbox_source	"agent_inbox_cleared" if task.kind == "agent" else "skill_inbox_cleared"	**	{"agent": task.skill} if task.kind == "agent" else {"skill": task.skill}
+governor/workshop.py	_clear_inbox_source	"agent_inbox_cleared" if task.kind == "agent" else "skill_inbox_cleared"	task	task.id
+governor/workshop.py	_decide_field_note_locked	"skill_note_refused"		
+governor/workshop.py	_decide_field_note_locked	"skill_note_refused"	file	item.port
+governor/workshop.py	_decide_field_note_locked	"skill_note_refused"	proposal	task.proposal
+governor/workshop.py	_decide_field_note_locked	"skill_note_refused"	reason	"the port changed after the audit"
+governor/workshop.py	_decide_field_note_locked	field_notes.APPROVED		
+governor/workshop.py	_decide_field_note_locked	field_notes.APPROVED	add	item.add
+governor/workshop.py	_decide_field_note_locked	field_notes.APPROVED	dated	item.dated
+governor/workshop.py	_decide_field_note_locked	field_notes.APPROVED	digest	item.digest
+governor/workshop.py	_decide_field_note_locked	field_notes.APPROVED	port	item.port
+governor/workshop.py	_decide_field_note_locked	field_notes.APPROVED	proposal	task.proposal
+governor/workshop.py	_decide_field_note_locked	field_notes.APPROVED	remove	list(item.remove)
+governor/workshop.py	_decide_field_note_locked	field_notes.APPROVED	section	field_notes.section_hash(item.after)
+governor/workshop.py	_decide_field_note_locked	field_notes.APPROVED	section_before	field_notes.section_hash(item.before)
+governor/workshop.py	_decide_field_note_locked	field_notes.APPROVED	task	task.id
+governor/workshop.py	_decide_field_note_locked	field_notes.DENIED		
+governor/workshop.py	_decide_field_note_locked	field_notes.DENIED	digest	item.digest
+governor/workshop.py	_decide_field_note_locked	field_notes.DENIED	port	item.port
+governor/workshop.py	_decide_field_note_locked	field_notes.DENIED	proposal	task.proposal
+governor/workshop.py	_decide_field_note_locked	field_notes.DENIED	task	task.id
+governor/workshop.py	_decide_module	"module_approved"		
+governor/workshop.py	_decide_module	"module_approved"	**	facts
+governor/workshop.py	_decide_module	"module_approved"	imports	found.imports
+governor/workshop.py	_decide_module	"module_approved"	licence	found.licence
+governor/workshop.py	_decide_module	"module_denied"		
+governor/workshop.py	_decide_module	"module_denied"	**	facts
+governor/workshop.py	_decide_module	"module_not_added"		
+governor/workshop.py	_decide_module	"module_not_added"	**	facts
+governor/workshop.py	_decide_module	"module_not_added"	reason	str(error)[:200]
+governor/workshop.py	_deploy	"skill_deployed"		
+governor/workshop.py	_deploy	"skill_deployed"	existing	True
+governor/workshop.py	_deploy	"skill_deployed"	image_bound	bool(image_id)
+governor/workshop.py	_deploy	"skill_deployed"	skill	name
+governor/workshop.py	_deploy	"skill_deployed"	task	task.id
+governor/workshop.py	_deploy	"skill_deployed"	verified	ok
+governor/workshop.py	_deploy_agent	"agent_deployed"		
+governor/workshop.py	_deploy_agent	"agent_deployed"	agent	name
+governor/workshop.py	_deploy_agent	"agent_deployed"	task	task.id
+governor/workshop.py	_deploy_agent	"agent_deployed"	verified	True
+governor/workshop.py	_notice_edits	"skill_changed_waiting"		
+governor/workshop.py	_notice_edits	"skill_changed_waiting"	digest	skill.digest[:12]
+governor/workshop.py	_notice_edits	"skill_changed_waiting"	skill	skill.name
+governor/workshop.py	_record_end	f"{task.kind}_audit_{how}"		
+governor/workshop.py	_record_end	f"{task.kind}_audit_{how}"	**	fields
+governor/workshop.py	_record_end	f"{task.kind}_audit_{how}"	**	{task.kind: task.skill}
+governor/workshop.py	_record_end	f"{task.kind}_audit_{how}"	task	task.id
+governor/workshop.py	_recover_aside	"skill_folder_recovered"		
+governor/workshop.py	_recover_aside	"skill_folder_recovered"	folder	root.name
+governor/workshop.py	_recover_aside	"skill_folder_recovered"	name	aside.name
+governor/workshop.py	_recover_aside	"skill_folder_recovered"	where	where
+governor/workshop.py	_remove_image_if_unused	"skill_test_image_kept"		
+governor/workshop.py	_remove_image_if_unused	"skill_test_image_kept"	image	image
+governor/workshop.py	_remove_image_if_unused	"skill_test_image_kept"	reason	"no_lock"
+governor/workshop.py	_run	event		
+governor/workshop.py	_run	event	**	self._evidence(task)
+governor/workshop.py	_run	event	**	{"agent": task.skill} if task.kind == "agent" else {"skill": task.skill}
+governor/workshop.py	_run	event	blocked	task.report.blocked
+governor/workshop.py	_run	event	risk	task.report.risk
+governor/workshop.py	_run	event	task	task.id
+governor/workshop.py	_run_connection	"connection_audited"		
+governor/workshop.py	_run_connection	"connection_audited"	blocked	report.blocked
+governor/workshop.py	_run_connection	"connection_audited"	connection	server_id
+governor/workshop.py	_run_connection	"connection_audited"	risk	report.risk
+governor/workshop.py	_run_connection	"connection_audited"	task	task.id
+governor/workshop.py	_run_connection	"connection_audited"	tools	len(verdicts)
+governor/workshop.py	_run_module	"module_audited"		
+governor/workshop.py	_run_module	"module_audited"	blocked	report.blocked
+governor/workshop.py	_run_module	"module_audited"	licence	result.licence
+governor/workshop.py	_run_module	"module_audited"	module	name
+governor/workshop.py	_run_module	"module_audited"	risk	report.risk
+governor/workshop.py	_run_module	"module_audited"	sha256	result.sha256
+governor/workshop.py	_run_module	"module_audited"	task	task.id
+governor/workshop.py	_run_module	"module_audited"	version	version
+governor/workshop.py	_stage_developer_source	"skill_candidate_staged"		
+governor/workshop.py	_stage_developer_source	"skill_candidate_staged"	improved	True
+governor/workshop.py	_stage_developer_source	"skill_candidate_staged"	skill	name
+governor/workshop.py	_stage_developer_source	"skill_candidate_staged"	version	version
+governor/workshop.py	_start_connection	"connection_requested"		
+governor/workshop.py	_start_connection	"connection_requested"	connection	server_id
+governor/workshop.py	_start_connection	"connection_requested"	task	task.id
+governor/workshop.py	audit_again	"skill_audit_again"		
+governor/workshop.py	audit_again	"skill_audit_again"	digest	skill.digest[:12]
+governor/workshop.py	audit_again	"skill_audit_again"	skill	name
+governor/workshop.py	cancel	"skill_audit_cancel_requested"		
+governor/workshop.py	cancel	"skill_audit_cancel_requested"	skill	task.skill
+governor/workshop.py	cancel	"skill_audit_cancel_requested"	task	task.id
+governor/workshop.py	clean_copy	"agent_cleaned" if agent else "skill_cleaned"		
+governor/workshop.py	clean_copy	"agent_cleaned" if agent else "skill_cleaned"	**	{"agent": task.skill} if agent else {"skill": task.skill}
+governor/workshop.py	clean_copy	"agent_cleaned" if agent else "skill_cleaned"	installed	installed
+governor/workshop.py	clean_copy	"agent_cleaned" if agent else "skill_cleaned"	remaining	len(left)
+governor/workshop.py	clean_copy	"agent_cleaned" if agent else "skill_cleaned"	removed	removed[:50]
+governor/workshop.py	clean_copy	"agent_cleaned" if agent else "skill_cleaned"	task	task.id
+governor/workshop.py	collect_field_notes	"skill_note_refused"		
+governor/workshop.py	collect_field_notes	"skill_note_refused"	file	path.name[:80]
+governor/workshop.py	collect_field_notes	"skill_note_refused"	proposal	path.stem
+governor/workshop.py	collect_field_notes	"skill_note_refused"	reason	str(error)[:300]
+governor/workshop.py	decide	"skill_rejected"		
+governor/workshop.py	decide	"skill_rejected"	skill	task.skill
+governor/workshop.py	decide	"skill_rejected"	task	task.id
+governor/workshop.py	decide_connection	"connection_denied"		
+governor/workshop.py	decide_connection	"connection_denied"	connection	server_id
+governor/workshop.py	decide_connection	"connection_denied"	task	task.id
+governor/workshop.py	discard	"skill_discarded"		
+governor/workshop.py	discard	"skill_discarded"	skill	task.skill
+governor/workshop.py	discard	"skill_discarded"	task	task.id
+governor/workshop.py	offer_repo_skills	"skill_offer_refused"		
+governor/workshop.py	offer_repo_skills	"skill_offer_refused"	reason	f"Aura's own skills can't be listed: {error.strerror}"
+governor/workshop.py	offer_repo_skills	"skill_offer_refused"	reason	f"{error.strerror if isinstance(error, OSError) else error}"[:300]
+governor/workshop.py	offer_repo_skills	"skill_offer_refused"	reason	str(error)
+governor/workshop.py	offer_repo_skills	"skill_offer_refused"	skill	name
+governor/workshop.py	offer_repo_skills	"skill_offered_from_repo"		
+governor/workshop.py	offer_repo_skills	"skill_offered_from_repo"	skill	name
+governor/workshop.py	propose	"skill_proposed"		
+governor/workshop.py	propose	"skill_proposed"	skill	name
+governor/workshop.py	propose	"skill_proposed"	task	task.id
+governor/workshop.py	propose_agent	"agent_proposed"		
+governor/workshop.py	propose_agent	"agent_proposed"	agent	name
+governor/workshop.py	propose_agent	"agent_proposed"	task	task.id
+governor/workshop.py	propose_field_note	field_notes.AUDITED		
+governor/workshop.py	propose_field_note	field_notes.AUDITED	blocked	report.blocked
+governor/workshop.py	propose_field_note	field_notes.AUDITED	digest	item.digest
+governor/workshop.py	propose_field_note	field_notes.AUDITED	port	port
+governor/workshop.py	propose_field_note	field_notes.AUDITED	proposal	task.proposal
+governor/workshop.py	propose_field_note	field_notes.AUDITED	task	task.id
+governor/workshop.py	request_module	"module_requested"		
+governor/workshop.py	request_module	"module_requested"	module	name
+governor/workshop.py	request_module	"module_requested"	task	task.id
+governor/workshop.py	request_module	"module_requested"	version	version
+governor/workshop.py	start_audit	"skill_changed_candidate_failed"		
+governor/workshop.py	start_audit	"skill_changed_candidate_failed"	error	str(error)[:300]
+governor/workshop.py	start_audit	"skill_changed_candidate_failed"	skill	name
+governor/workshop.py	start_audit	"skill_changed_candidate_staged"		
+governor/workshop.py	start_audit	"skill_changed_candidate_staged"	digest	self._changed_audited[name][:12]
+governor/workshop.py	start_audit	"skill_changed_candidate_staged"	skill	name
+governor/workshop.py	start_audit	"skill_changed_candidate_staged"	task	task.id
+governor/workshop.py	uninstall	"skill_uninstalled"		
+governor/workshop.py	uninstall	"skill_uninstalled"	skill	name
+hol.py	_create_savepoint	"hol_savepoint_created"		
+hol.py	_create_savepoint	"hol_savepoint_created"	id	record.id
+hol.py	_create_savepoint	"hol_savepoint_created"	label	record.label
+hol.py	_create_savepoint	"hol_savepoint_created"	vault_project	str(source)
+hol.py	ensure_builtin_candidate	"hol_session_offer_refused"		
+hol.py	ensure_builtin_candidate	"hol_session_offer_refused"	reason	str(error)
+hol.py	ensure_builtin_candidate	"hol_session_offered"		
+hol.py	ensure_builtin_candidate	"hol_session_offered"	path	str(inbox)
+hol.py	ensure_builtin_candidate	"hol_session_offered"	skill	BUILTIN_NAME
+hol.py	prepare_session_candidate	"hol_session_candidate_staged"		
+hol.py	prepare_session_candidate	"hol_session_candidate_staged"	path	str(inbox)
+hol.py	prepare_session_candidate	"hol_session_candidate_staged"	skill	name
+hol.py	prepare_session_candidate	"hol_session_candidate_staged"	version	validated["version"]
+hol.py	restore_original	"hol_original_restored"		
+hol.py	restore_original	"hol_original_restored"	git_ref	"HEAD"
+hol.py	restore_original	"hol_original_restored"	vault_project	str(project)
+hol.py	restore_savepoint	"hol_savepoint_restored"		
+hol.py	restore_savepoint	"hol_savepoint_restored"	id	point.id
+hol.py	restore_savepoint	"hol_savepoint_restored"	vault_project	str(self._project())
+hol.py	start	"hol_session_started"		
+hol.py	start	"hol_session_started"	effort	effort
+hol.py	start	"hol_session_started"	model	model
+hol.py	start	"hol_session_started"	skill	name
+hol.py	start	"hol_session_started"	vault_project	str(self._project())
+hol_agent.py	_abandon_goal	"hol_agent_workspace_incomplete"		
+hol_agent.py	_abandon_goal	"hol_agent_workspace_incomplete"	error_type	problem
+hol_agent.py	_abandon_goal	"hol_agent_workspace_incomplete"	terminal	session.terminal_id
+hol_agent.py	_abandon_goal	"hol_goal_abandoned"		
+hol_agent.py	_abandon_goal	"hol_goal_abandoned"	by	"user"
+hol_agent.py	_abandon_goal	"hol_goal_abandoned"	cancelled	cancelled
+hol_agent.py	_abandon_goal	"hol_goal_abandoned"	digest	plan
+hol_agent.py	_abandon_goal	"hol_goal_abandoned"	files	len(paths)
+hol_agent.py	_abandon_goal	"hol_goal_abandoned"	session	session.root.name
+hol_agent.py	_abandon_goal	"hol_goal_abandoned"	terminal	session.terminal_id
+hol_agent.py	_check_goal	"hol_goal_check_failed"		
+hol_agent.py	_check_goal	"hol_goal_check_failed"	status	outcome.status
+hol_agent.py	_check_goal	"hol_goal_check_failed"	workflow	ledger.id
+hol_agent.py	_check_needs	"hol_plan_needs_checked"		
+hol_agent.py	_check_needs	"hol_plan_needs_checked"	**	facts
+hol_agent.py	_check_needs	"hol_plan_needs_checked"	packages	[f"{p['name']}=={p['version']} sha256:{p['sha256']}" for p in packages]
+hol_agent.py	_check_needs	"hol_plan_needs_checked"	present	found["present"]
+hol_agent.py	_check_needs	"hol_plan_needs_checked"	risk	"yellow" if any(p["risk"] != "green" for p in packages) else "green"
+hol_agent.py	_check_needs	"hol_plan_needs_refused"		
+hol_agent.py	_check_needs	"hol_plan_needs_refused"	**	facts
+hol_agent.py	_check_needs	"hol_plan_needs_refused"	needs	plan.needs
+hol_agent.py	_check_needs	"hol_plan_needs_refused"	problem	problem[:300]
+hol_agent.py	_computer_action	"hol_computer_action"		
+hol_agent.py	_computer_action	"hol_computer_action"	**	row
+hol_agent.py	_computer_action	"hol_computer_action"	terminal	session.terminal_id
+hol_agent.py	_consult_refused	"hol_consult"		
+hol_agent.py	_consult_refused	"hol_consult"	actor	"neo"
+hol_agent.py	_consult_refused	"hol_consult"	answered	False
+hol_agent.py	_consult_refused	"hol_consult"	refused	why[:200]
+hol_agent.py	_consult_refused	"hol_consult"	session	session.root.name
+hol_agent.py	_consult_refused	"hol_consult"	terminal	session.terminal_id
+hol_agent.py	_cycle_shipped	"hol_cycle_shipped"		
+hol_agent.py	_cycle_shipped	"hol_cycle_shipped"	commit	commit
+hol_agent.py	_cycle_shipped	"hol_cycle_shipped"	cycle	len(session.goal.cycles)
+hol_agent.py	_cycle_shipped	"hol_cycle_shipped"	digest	session.plan_digest
+hol_agent.py	_cycle_shipped	"hol_cycle_shipped"	session	session_id
+hol_agent.py	_cycle_shipped	"hol_cycle_shipped"	terminal	session.terminal_id
+hol_agent.py	_decide	"hol_agent_changes_decided"		
+hol_agent.py	_decide	"hol_agent_changes_decided"	allowed	sum(allowed)
+hol_agent.py	_decide	"hol_agent_changes_decided"	by	by
+hol_agent.py	_decide	"hol_agent_changes_decided"	denied	len(allowed) - sum(allowed)
+hol_agent.py	_decide	"hol_agent_changes_decided"	terminal	terminal_id
+hol_agent.py	_end_plan	"hol_plan_ended"		
+hol_agent.py	_end_plan	"hol_plan_ended"	digest	session.plan_digest
+hol_agent.py	_end_plan	"hol_plan_ended"	reason	reason
+hol_agent.py	_end_plan	"hol_plan_ended"	session	session.root.name
+hol_agent.py	_end_plan	"hol_plan_ended"	spent	{k: round(v, 2) for k, v in session.spent.items()}
+hol_agent.py	_end_plan	"hol_plan_ended"	terminal	session.terminal_id
+hol_agent.py	_final_integrity_check	"hol_final_integrity_check_failed"		
+hol_agent.py	_final_integrity_check	"hol_final_integrity_check_failed"	tickets	ids
+hol_agent.py	_final_integrity_check	"hol_final_integrity_check_failed"	unrun	len(unrun)
+hol_agent.py	_final_integrity_check	"hol_final_integrity_reopen_failed"		
+hol_agent.py	_final_integrity_check	"hol_final_integrity_reopen_failed"	error_type	type(error).__name__
+hol_agent.py	_final_integrity_check	"hol_final_integrity_reopen_failed"	tickets	ids
+hol_agent.py	_findings_for_review	"resolution_left_out"		
+hol_agent.py	_findings_for_review	"resolution_left_out"	error	type(error).__name__
+hol_agent.py	_findings_for_review	"resolution_left_out"	ticket	ticket.id
+hol_agent.py	_findings_for_review	"resolution_left_out"	where	"review"
+hol_agent.py	_goals_review	"hol_goals_pass_not_recorded"		
+hol_agent.py	_goals_review	"hol_goals_pass_not_recorded"	error_type	type(error).__name__
+hol_agent.py	_goals_review	"hol_goals_pass_not_recorded"	terminal	session.terminal_id
+hol_agent.py	_goals_review	"hol_goals_review"		
+hol_agent.py	_goals_review	"hol_goals_review"	reason	why
+hol_agent.py	_goals_review	"hol_goals_review"	terminal	session.terminal_id
+hol_agent.py	_goals_review	"hol_goals_review"	verdict	verdict
+hol_agent.py	_hold	"hol_agent_changes_held"		
+hol_agent.py	_hold	"hol_agent_changes_held"	action	"hold" if by == USER else HOLD_ACTIONS.get(by, "neo")
+hol_agent.py	_hold	"hol_agent_changes_held"	by	by
+hol_agent.py	_hold	"hol_agent_changes_held"	files	len(paths)
+hol_agent.py	_hold	"hol_agent_changes_held"	terminal	terminal_id
+hol_agent.py	_hold_and_continue	"hol_agent_continue_failed"		
+hol_agent.py	_hold_and_continue	"hol_agent_continue_failed"	error	type(error).__name__
+hol_agent.py	_hold_and_continue	"hol_agent_continue_failed"	reason	"user_hold"
+hol_agent.py	_hold_and_continue	"hol_agent_continue_failed"	terminal	terminal_id
+hol_agent.py	_hold_and_continue	"hol_agent_continue_failed"	ticket	head.id
+hol_agent.py	_hold_and_continue	"hol_agent_continued"		
+hol_agent.py	_hold_and_continue	"hol_agent_continued"	reason	"user_hold"
+hol_agent.py	_hold_and_continue	"hol_agent_continued"	terminal	terminal_id
+hol_agent.py	_hold_and_continue	"hol_agent_continued"	ticket	head.id
+hol_agent.py	_hold_and_continue	"hol_agent_continued"	turn	1
+hol_agent.py	_ledger	ANCHOR		
+hol_agent.py	_ledger	ANCHOR	actor	"aura"
+hol_agent.py	_ledger	ANCHOR	session	root.name
+hol_agent.py	_ledger	ANCHOR	sha256	digest
+hol_agent.py	_ledger	ANCHOR	workflow	workflow_id
+hol_agent.py	_neo_decides	"hol_belief_decision"		
+hol_agent.py	_neo_decides	"hol_belief_decision"	applied	ok
+hol_agent.py	_neo_decides	"hol_belief_decision"	by	"neo"
+hol_agent.py	_neo_decides	"hol_belief_decision"	decision	decision
+hol_agent.py	_neo_decides	"hol_belief_decision"	files	len(changes)
+hol_agent.py	_neo_decides	"hol_belief_decision"	level	level
+hol_agent.py	_neo_decides	"hol_belief_decision"	lines	changed_lines(changes)
+hol_agent.py	_neo_decides	"hol_belief_decision"	rule	rule[:GOALS_REASON + 100]
+hol_agent.py	_neo_decides	"hol_belief_decision"	terminal	session.terminal_id
+hol_agent.py	_observe	"hol_sandbox_miss"		
+hol_agent.py	_observe	"hol_sandbox_miss"	actor	"aura"
+hol_agent.py	_observe	"hol_sandbox_miss"	name	self.masker.mask(name)
+hol_agent.py	_observe	"hol_sandbox_miss"	runtime	place
+hol_agent.py	_observe	"hol_sandbox_miss"	session	root.name
+hol_agent.py	_offer_plan	"hol_plan_proposed"		
+hol_agent.py	_offer_plan	"hol_plan_proposed"	digest	session.proposed_digest
+hol_agent.py	_offer_plan	"hol_plan_proposed"	needs	plan.needs
+hol_agent.py	_offer_plan	"hol_plan_proposed"	session	session.root.name
+hol_agent.py	_offer_plan	"hol_plan_proposed"	terminal	session.terminal_id
+hol_agent.py	_offer_plan	"hol_plan_proposed"	tickets	len(plan.tickets)
+hol_agent.py	_offer_plan	"hol_plan_proposed"	valid	True
+hol_agent.py	_open_approved_plan	"hol_intent_bound"		
+hol_agent.py	_open_approved_plan	"hol_intent_bound"	binding	fingerprint(ledger.intent)
+hol_agent.py	_open_approved_plan	"hol_intent_bound"	by	"user"
+hol_agent.py	_open_approved_plan	"hol_intent_bound"	plan	digest
+hol_agent.py	_open_approved_plan	"hol_intent_bound"	session	session.root.name
+hol_agent.py	_open_approved_plan	"hol_intent_bound"	workflow	ledger.id
+hol_agent.py	_open_approved_plan	"hol_plan_approved"		
+hol_agent.py	_open_approved_plan	"hol_plan_approved"	**	limits
+hol_agent.py	_open_approved_plan	"hol_plan_approved"	belief	session.belief
+hol_agent.py	_open_approved_plan	"hol_plan_approved"	budget	budget
+hol_agent.py	_open_approved_plan	"hol_plan_approved"	by	"user"
+hol_agent.py	_open_approved_plan	"hol_plan_approved"	digest	digest
+hol_agent.py	_open_approved_plan	"hol_plan_approved"	needs	session.needs.get("ack", "")
+hol_agent.py	_open_approved_plan	"hol_plan_approved"	session	session.root.name
+hol_agent.py	_open_approved_plan	"hol_plan_approved"	terminal	terminal_id
+hol_agent.py	_open_approved_plan	"hol_plan_approved"	tickets	len(stored.tickets)
+hol_agent.py	_open_approved_plan	"hol_plan_ticket_opened"		
+hol_agent.py	_open_approved_plan	"hol_plan_ticket_opened"	digest	digest
+hol_agent.py	_open_approved_plan	"hol_plan_ticket_opened"	number	number
+hol_agent.py	_open_approved_plan	"hol_plan_ticket_opened"	session	session.root.name
+hol_agent.py	_open_approved_plan	"hol_plan_ticket_opened"	terminal	terminal_id
+hol_agent.py	_open_approved_plan	"hol_plan_ticket_opened"	ticket	ticket.id
+hol_agent.py	_propose_plan	"hol_plan_proposed"		
+hol_agent.py	_propose_plan	"hol_plan_proposed"	problem	str(error)[:200]
+hol_agent.py	_propose_plan	"hol_plan_proposed"	session	session.root.name
+hol_agent.py	_propose_plan	"hol_plan_proposed"	terminal	session.terminal_id
+hol_agent.py	_propose_plan	"hol_plan_proposed"	valid	False
+hol_agent.py	_read_blocker	"hol_agent_blocked"		
+hol_agent.py	_read_blocker	"hol_agent_blocked"	actor	"neo"
+hol_agent.py	_read_blocker	"hol_agent_blocked"	characters	len(text)
+hol_agent.py	_read_blocker	"hol_agent_blocked"	terminal	session.terminal_id
+hol_agent.py	_read_blocker	"hol_agent_blocked"	ticket	ticket.id if ticket is not None else ""
+hol_agent.py	_record_answers	"resolution_left_out"		
+hol_agent.py	_record_answers	"resolution_left_out"	error	type(error).__name__
+hol_agent.py	_record_answers	"resolution_left_out"	ticket	ticket_id
+hol_agent.py	_record_answers	"resolution_left_out"	where	"answers"
+hol_agent.py	_record_grant	"hol_computer_grant"		
+hol_agent.py	_record_grant	"hol_computer_grant"	**	extra
+hol_agent.py	_record_grant	"hol_computer_grant"	apps	[app.bundle_id for app in session.computer.apps]
+hol_agent.py	_record_grant	"hol_computer_grant"	state	state
+hol_agent.py	_record_grant	"hol_computer_grant"	terminal	session.terminal_id
+hol_agent.py	_remove	"hol_workflow_record_not_kept"		
+hol_agent.py	_remove	"hol_workflow_record_not_kept"	error_type	type(error).__name__
+hol_agent.py	_remove	"hol_workflow_record_not_kept"	session	root.name
+hol_agent.py	_return_on_goals_block	"hol_goals_block_not_returned"		
+hol_agent.py	_return_on_goals_block	"hol_goals_block_not_returned"	error_type	type(error).__name__
+hol_agent.py	_return_on_goals_block	"hol_goals_block_not_returned"	terminal	session.terminal_id
+hol_agent.py	_return_on_goals_block	"hol_goals_block_not_returned"	ticket	ticket.id
+hol_agent.py	_return_on_goals_block	"hol_goals_block_returned"		
+hol_agent.py	_return_on_goals_block	"hol_goals_block_returned"	terminal	session.terminal_id
+hol_agent.py	_return_on_goals_block	"hol_goals_block_returned"	ticket	ticket.id
+hol_agent.py	_root_cause_advice	"hol_root_cause"		
+hol_agent.py	_root_cause_advice	"hol_root_cause"	actor	"Aura"
+hol_agent.py	_root_cause_advice	"hol_root_cause"	status	status
+hol_agent.py	_root_cause_advice	"hol_root_cause"	terminal	session.terminal_id
+hol_agent.py	_root_cause_advice	"hol_root_cause"	ticket	ticket.id if ticket else ""
+hol_agent.py	_sandbox_audit	event		
+hol_agent.py	_sandbox_audit	event	report	self.masker.mask(report)[:300]
+hol_agent.py	_sandbox_audit	event	session	session_id
+hol_agent.py	_sandbox_finished	"hol_sandbox_run"		
+hol_agent.py	_sandbox_finished	"hol_sandbox_run"	actor	crew_slug(actor)
+hol_agent.py	_sandbox_finished	"hol_sandbox_run"	answered	current
+hol_agent.py	_sandbox_finished	"hol_sandbox_run"	cleanup	mask(result.cleanup)[:300]
+hol_agent.py	_sandbox_finished	"hol_sandbox_run"	command	mask(command)[:sandbox_tool.COMMAND_AUDITED]
+hol_agent.py	_sandbox_finished	"hol_sandbox_run"	exit	outcome.exit_code if outcome is not None else None
+hol_agent.py	_sandbox_finished	"hol_sandbox_run"	outcome	outcome.kind if outcome is not None else "none"
+hol_agent.py	_sandbox_finished	"hol_sandbox_run"	seconds	round(seconds, 1)
+hol_agent.py	_sandbox_finished	"hol_sandbox_run"	session	session.root.name
+hol_agent.py	_sandbox_finished	"hol_sandbox_run"	terminal	session.terminal_id
+hol_agent.py	_sandbox_pull	"hol_sandbox_lookup"		
+hol_agent.py	_sandbox_pull	"hol_sandbox_lookup"	**	base
+hol_agent.py	_sandbox_pull	"hol_sandbox_lookup"	digest	digest
+hol_agent.py	_sandbox_pull	"hol_sandbox_lookup"	image	ref.shown
+hol_agent.py	_sandbox_pull	"hol_sandbox_lookup"	refused	str(error)[:200]
+hol_agent.py	_sandbox_pull	"hol_sandbox_pull_refused"		
+hol_agent.py	_sandbox_pull	"hol_sandbox_pull_refused"	**	base
+hol_agent.py	_sandbox_pull	"hol_sandbox_pull_refused"	why	"private text in the image's name"
+hol_agent.py	_sandbox_pull	"hol_sandbox_pull_requested"		
+hol_agent.py	_sandbox_pull	"hol_sandbox_pull_requested"	**	base
+hol_agent.py	_sandbox_pull	"hol_sandbox_pull_requested"	image	ref.shown
+hol_agent.py	_sandbox_refused	"hol_sandbox_refused"		
+hol_agent.py	_sandbox_refused	"hol_sandbox_refused"	actor	crew_slug(actor)
+hol_agent.py	_sandbox_refused	"hol_sandbox_refused"	reason	why[:200]
+hol_agent.py	_sandbox_refused	"hol_sandbox_refused"	session	session.root.name
+hol_agent.py	_sandbox_refused	"hol_sandbox_refused"	terminal	session.terminal_id
+hol_agent.py	_send_back	"hol_agent_changes_sent_back"		
+hol_agent.py	_send_back	"hol_agent_changes_sent_back"	by	USER
+hol_agent.py	_send_back	"hol_agent_changes_sent_back"	files	count
+hol_agent.py	_send_back	"hol_agent_changes_sent_back"	flags	sorted({flag for _, flags in flagged for flag in flags})
+hol_agent.py	_send_back	"hol_agent_changes_sent_back"	terminal	terminal_id
+hol_agent.py	_ship	"hol_ship"		
+hol_agent.py	_ship	"hol_ship"	by	by
+hol_agent.py	_ship	"hol_ship"	commit	commit or ""
+hol_agent.py	_ship	"hol_ship"	files	len(files)
+hol_agent.py	_ship	"hol_ship"	override	bool(gate.override)
+hol_agent.py	_ship	"hol_ship"	reviewed	reviewed
+hol_agent.py	_ship	"hol_ship"	session	session_id
+hol_agent.py	_skill_finished	"hol_skill_call"		
+hol_agent.py	_skill_finished	"hol_skill_call"	actor	crew_slug(principal)
+hol_agent.py	_skill_finished	"hol_skill_call"	answered	call.answered
+hol_agent.py	_skill_finished	"hol_skill_call"	claimed	crew_slug(claimed) if claimed else ""
+hol_agent.py	_skill_finished	"hol_skill_call"	digest	call.digest
+hol_agent.py	_skill_finished	"hol_skill_call"	exit	call.exit_code
+hol_agent.py	_skill_finished	"hol_skill_call"	outcome	call.outcome
+hol_agent.py	_skill_finished	"hol_skill_call"	reason	call.reason
+hol_agent.py	_skill_finished	"hol_skill_call"	seconds	call.seconds
+hol_agent.py	_skill_finished	"hol_skill_call"	session	session.root.name
+hol_agent.py	_skill_finished	"hol_skill_call"	skill	call.skill
+hol_agent.py	_skill_finished	"hol_skill_call"	terminal	session.terminal_id
+hol_agent.py	_test_changed	"hol_acceptance_changed"		
+hol_agent.py	_test_changed	"hol_acceptance_changed"	files	broken[:20]
+hol_agent.py	_test_changed	"hol_acceptance_changed"	session	session.root.name
+hol_agent.py	_test_changed	"hol_acceptance_changed"	terminal	session.terminal_id
+hol_agent.py	_test_changed	"hol_acceptance_changed"	ticket	ticket.id
+hol_agent.py	_the_one_savepoint	"hol_the_one_savepoint"		
+hol_agent.py	_the_one_savepoint	"hol_the_one_savepoint"	label	label
+hol_agent.py	_the_one_savepoint	"hol_the_one_savepoint"	terminal	session.terminal_id
+hol_agent.py	_the_one_savepoint	"hol_the_one_savepoint_failed"		
+hol_agent.py	_the_one_savepoint	"hol_the_one_savepoint_failed"	error	str(error)[:300]
+hol_agent.py	_the_one_savepoint	"hol_the_one_savepoint_failed"	terminal	session.terminal_id
+hol_agent.py	_turn	"hol_agent_intake_staged"		
+hol_agent.py	_turn	"hol_agent_intake_staged"	source	session.staged_source.relative_to(self.vault.root).as_posix()
+hol_agent.py	_turn	"hol_agent_intake_staged"	terminal	terminal_id
+hol_agent.py	_turn	"hol_agent_message"		
+hol_agent.py	_turn	"hol_agent_message"	actor	"neo"
+hol_agent.py	_turn	"hol_agent_message"	changes	len(session.pending)
+hol_agent.py	_turn	"hol_agent_message"	characters	len(message)
+hol_agent.py	_turn	"hol_agent_message"	engine	engine.name
+hol_agent.py	_turn	"hol_agent_message"	level	session.belief
+hol_agent.py	_turn	"hol_agent_message"	terminal	terminal_id
+hol_agent.py	_turn	"hol_agent_vault_drift"		
+hol_agent.py	_turn	"hol_agent_vault_drift"	changes	len(drift)
+hol_agent.py	_turn	"hol_agent_vault_drift"	terminal	terminal_id
+hol_agent.py	_turn	"hol_agent_vault_drift_held"		
+hol_agent.py	_turn	"hol_agent_vault_drift_held"	changes	len(drift)
+hol_agent.py	_turn	"hol_agent_vault_drift_held"	terminal	terminal_id
+hol_agent.py	_web_action	"hol_web_read"		
+hol_agent.py	_web_action	"hol_web_read"	**	row
+hol_agent.py	_web_action	"hol_web_read"	terminal	session.terminal_id
+hol_agent.py	_web_action	"hol_web_read"	who	who
+hol_agent.py	add_skill	"hol_skill_added"		
+hol_agent.py	add_skill	"hol_skill_added"	by	USER.lower()
+hol_agent.py	add_skill	"hol_skill_added"	skill	name
+hol_agent.py	add_skill	"hol_skill_added"	terminal	terminal_id
+hol_agent.py	add_skill	"hol_skill_added"	version	version
+hol_agent.py	answer_goal	"hol_goal_answered"		
+hol_agent.py	answer_goal	"hol_goal_answered"	answer	answer
+hol_agent.py	answer_goal	"hol_goal_answered"	by	"user"
+hol_agent.py	answer_goal	"hol_goal_answered"	cycles	len(goal.cycles)
+hol_agent.py	answer_goal	"hol_goal_answered"	session	session.root.name
+hol_agent.py	answer_goal	"hol_goal_answered"	terminal	terminal_id
+hol_agent.py	card	"hol_sandbox_pull_allowed" if allowed else "hol_sandbox_pull_denied"		
+hol_agent.py	card	"hol_sandbox_pull_allowed" if allowed else "hol_sandbox_pull_denied"	**	base
+hol_agent.py	card	"hol_sandbox_pull_allowed" if allowed else "hol_sandbox_pull_denied"	card	stage
+hol_agent.py	card	"hol_sandbox_pull_allowed" if allowed else "hol_sandbox_pull_denied"	digest	digest
+hol_agent.py	card	"hol_sandbox_pull_allowed" if allowed else "hol_sandbox_pull_denied"	image	ref.shown
+hol_agent.py	card	"hol_sandbox_pull_allowed" if allowed else "hol_sandbox_pull_denied"	outcome	outcome
+hol_agent.py	check	"hol_sandbox_check_again"		
+hol_agent.py	check	"hol_sandbox_check_again"	#1	session_id
+hol_agent.py	check	"hol_sandbox_check_again"	#2	report
+hol_agent.py	choose_findings	"hol_findings_chosen"		
+hol_agent.py	choose_findings	"hol_findings_chosen"	default	entries is None
+hol_agent.py	choose_findings	"hol_findings_chosen"	entries	entries
+hol_agent.py	choose_findings	"hol_findings_chosen"	terminal	terminal_id
+hol_agent.py	choose_findings	"hol_findings_chosen"	ticket	ticket.id
+hol_agent.py	clarify_plan	"hol_intent_clarified"		
+hol_agent.py	clarify_plan	"hol_intent_clarified"	by	"user"
+hol_agent.py	clarify_plan	"hol_intent_clarified"	reference	s.intent_ref
+hol_agent.py	clarify_plan	"hol_intent_clarified"	session	session_id
+hol_agent.py	decide_acceptance	"hol_acceptance_approved" if approve else "hol_acceptance_denied"		
+hol_agent.py	decide_acceptance	"hol_acceptance_approved" if approve else "hol_acceptance_denied"	by	"user"
+hol_agent.py	decide_acceptance	"hol_acceptance_approved" if approve else "hol_acceptance_denied"	changed	changed
+hol_agent.py	decide_acceptance	"hol_acceptance_approved" if approve else "hol_acceptance_denied"	digest	digest
+hol_agent.py	decide_acceptance	"hol_acceptance_approved" if approve else "hol_acceptance_denied"	files	list(now)[:20]
+hol_agent.py	decide_acceptance	"hol_acceptance_approved" if approve else "hol_acceptance_denied"	session	session.root.name
+hol_agent.py	decide_acceptance	"hol_acceptance_approved" if approve else "hol_acceptance_denied"	terminal	terminal_id
+hol_agent.py	decide_acceptance	"hol_acceptance_approved" if approve else "hol_acceptance_denied"	ticket	record["ticket"]
+hol_agent.py	decide_kept	"hol_agent_kept_changes_decided"		
+hol_agent.py	decide_kept	"hol_agent_kept_changes_decided"	allowed	sum(allowed)
+hol_agent.py	decide_kept	"hol_agent_kept_changes_decided"	denied	len(allowed) - sum(allowed)
+hol_agent.py	decide_kept	"hol_agent_kept_changes_decided"	session	session_id
+hol_agent.py	decide_plan	"hol_plan_denied"		
+hol_agent.py	decide_plan	"hol_plan_denied"	by	"user"
+hol_agent.py	decide_plan	"hol_plan_denied"	digest	digest
+hol_agent.py	decide_plan	"hol_plan_denied"	session	session.root.name
+hol_agent.py	decide_plan	"hol_plan_denied"	terminal	terminal_id
+hol_agent.py	discard_kept	"hol_agent_kept_changes_discarded"		
+hol_agent.py	discard_kept	"hol_agent_kept_changes_discarded"	session	session_id
+hol_agent.py	override	"hol_agent_review_overridden"		
+hol_agent.py	override	"hol_agent_review_overridden"	terminal	terminal_id
+hol_agent.py	override	"hol_agent_review_overridden"	ticket	ticket.id
+hol_agent.py	propose_plan	"hol_goal_complete_proposed"		
+hol_agent.py	propose_plan	"hol_goal_complete_proposed"	cycles	len(goal.cycles)
+hol_agent.py	propose_plan	"hol_goal_complete_proposed"	session	session.root.name
+hol_agent.py	propose_plan	"hol_goal_complete_proposed"	terminal	session.terminal_id
+hol_agent.py	prune_orphans	"hol_orphan_sessions_cleared"		
+hol_agent.py	prune_orphans	"hol_orphan_sessions_cleared"	removed	removed
+hol_agent.py	record	"hol_consult"		
+hol_agent.py	record	"hol_consult"	actor	"neo"
+hol_agent.py	record	"hol_consult"	answer_chars	len(answer)
+hol_agent.py	record	"hol_consult"	answered	answered
+hol_agent.py	record	"hol_consult"	count	session.consults.get(ticket, 0)
+hol_agent.py	record	"hol_consult"	findings_chars	len(findings)
+hol_agent.py	record	"hol_consult"	input_tokens	int(usage.get("input_tokens") or 0)
+hol_agent.py	record	"hol_consult"	model	getattr(adviser, "model", "")
+hol_agent.py	record	"hol_consult"	output_tokens	int(usage.get("output_tokens") or 0)
+hol_agent.py	record	"hol_consult"	question_chars	len(question)
+hol_agent.py	record	"hol_consult"	refused	refused[:200]
+hol_agent.py	record	"hol_consult"	seconds	round(time.monotonic() - started, 1)
+hol_agent.py	record	"hol_consult"	session	session.root.name
+hol_agent.py	record	"hol_consult"	terminal	session.terminal_id
+hol_agent.py	record	"hol_consult"	ticket	ticket
+hol_agent.py	record	"hol_consult"	vendor	neo_consult.vendor(adviser) if adviser is not None else ""
+hol_agent.py	recover	"hol_sandbox_recovery"		
+hol_agent.py	recover	"hol_sandbox_recovery"	#1	session_id
+hol_agent.py	recover	"hol_sandbox_recovery"	#2	report
+hol_agent.py	refused	"hol_plan_refused"		
+hol_agent.py	refused	"hol_plan_refused"	digest	digest
+hol_agent.py	refused	"hol_plan_refused"	reason	why[:200]
+hol_agent.py	refused	"hol_plan_refused"	session	session.root.name
+hol_agent.py	refused	"hol_plan_refused"	terminal	terminal_id
+hol_agent.py	return_to_neo	"hol_agent_returned_to_neo"		
+hol_agent.py	return_to_neo	"hol_agent_returned_to_neo"	files	len(session.pending)
+hol_agent.py	return_to_neo	"hol_agent_returned_to_neo"	reviewers	names
+hol_agent.py	return_to_neo	"hol_agent_returned_to_neo"	takeover	takeover
+hol_agent.py	return_to_neo	"hol_agent_returned_to_neo"	terminal	terminal_id
+hol_agent.py	return_to_neo	"hol_agent_returned_to_neo"	ticket	ticket.id
+hol_agent.py	send	"hol_agent_continued"		
+hol_agent.py	send	"hol_agent_continued"	reason	key
+hol_agent.py	send	"hol_agent_continued"	terminal	terminal_id
+hol_agent.py	send	"hol_agent_continued"	ticket	getattr(self._active_ticket(session), "id", "")
+hol_agent.py	send	"hol_agent_continued"	turn	turns + 1
+hol_agent.py	set_belief	"hol_belief_set"		
+hol_agent.py	set_belief	"hol_belief_set"	level	level
+hol_agent.py	set_belief	"hol_belief_set"	terminal	terminal_id
+hol_agent.py	skill_ended	"hol_skill_refusals"		
+hol_agent.py	skill_ended	"hol_skill_refusals"	actor	crew_slug(bridge.principal)
+hol_agent.py	skill_ended	"hol_skill_refusals"	refused	refused
+hol_agent.py	skill_ended	"hol_skill_refusals"	session	session.root.name
+hol_agent.py	skill_ended	"hol_skill_refusals"	shown	skill_tool.MAX_REFUSALS_SHOWN
+hol_agent.py	skill_ended	"hol_skill_refusals"	terminal	session.terminal_id
+hol_agent.py	start	"hol_agent_started"		
+hol_agent.py	start	"hol_agent_started"	**	{"adviser": adviser.model, "adviser_vendor": neo_consult.vendor(adviser)} if adviser else {}
+hol_agent.py	start	"hol_agent_started"	**	{"blueprint": blueprint.kind, "skills": list(blueprint.skills)} if blueprint else {}
+hol_agent.py	start	"hol_agent_started"	belief	belief
+hol_agent.py	start	"hol_agent_started"	bytes	copy.bytes
+hol_agent.py	start	"hol_agent_started"	engine	engine_name
+hol_agent.py	start	"hol_agent_started"	files	len(copy.files)
+hol_agent.py	start	"hol_agent_started"	skill	skill
+hol_agent.py	start	"hol_agent_started"	terminal	terminal_id
+hol_agent.py	stop	"hol_agent_stopped"		
+hol_agent.py	stop	"hol_agent_stopped"	engine	session.engine
+hol_agent.py	stop	"hol_agent_stopped"	kept_for_review	kept
+hol_agent.py	stop	"hol_agent_stopped"	terminal	terminal_id
+hol_terminal.py	send	"hol_terminal_command"		
+hol_terminal.py	send	"hol_terminal_command"	characters	len(command)
+hol_terminal.py	send	"hol_terminal_command"	container	terminal.name
+hol_terminal.py	start	"hol_terminal_started"		
+hol_terminal.py	start	"hol_terminal_started"	**	container_limits(self.argv(docker, name))
+hol_terminal.py	start	"hol_terminal_started"	container	name
+hol_terminal.py	start	"hol_terminal_started"	session	session
+hol_terminal.py	start	"hol_terminal_started"	vault	str(self.vault_dir)
+hol_terminal.py	stop	"hol_terminal_stopped"		
+hol_terminal.py	stop	"hol_terminal_stopped"	container	terminal.name
+holds.py	main	"vault_hold_flagged"		
+holds.py	main	"vault_hold_flagged"	by	"user"
+holds.py	main	"vault_hold_flagged"	case	case
+holds.py	main	"vault_hold_records_trusted"		
+holds.py	main	"vault_hold_records_trusted"	by	"user"
+holds.py	main	"vault_hold_records_trusted"	cleared	cleared
+holds.py	main	"vault_hold_released"		
+holds.py	main	"vault_hold_released"	by	"user"
+holds.py	main	"vault_hold_released"	case	args.case
+identity.py	apply	"persona_updated"		
+identity.py	apply	"persona_updated"	by	by
+identity.py	apply	"persona_updated"	change	change
+identity.py	apply	"persona_updated"	field	field
+identity.py	apply	"persona_updated"	reason	reason
+identity.py	apply	"persona_updated"	value	value[:300]
+identity.py	reset	"persona_reset"		
+identity.py	reset	"persona_reset"	by	by
+intent_plans.py	prepare	"plan_intent_routing"		
+intent_plans.py	prepare	"plan_intent_routing"	reference	ref
+intent_plans.py	prepare	"plan_intent_routing"	routing	routing
+librarian.py	_failed	"build_archive_failed"		
+librarian.py	_failed	"build_archive_failed"	build	build
+librarian.py	_failed	"build_archive_failed"	error	type(error).__name__
+librarian.py	_write	"generated_file_kept"		
+librarian.py	_write	"generated_file_kept"	path	f"{BUILD_NOTES}/{path.name}"
+librarian.py	_write	"generated_file_kept"	reason	"not Aura's rendering"
+librarian.py	catch_up	"build_archive_caught_up"		
+librarian.py	catch_up	"build_archive_caught_up"	**	counts
+llama_server.py	_record	event		
+llama_server.py	_record	event	**	fields
+llama_server.py	_stop_locked	"local_model_unloaded"		
+llama_server.py	_stop_locked	"local_model_unloaded"	model	model
+llama_server.py	_stop_locked	"local_model_unloaded"	provider	"llamacpp"
+llama_server.py	_stop_locked	"local_model_unloaded"	reason	reason
+llama_server.py	ensure	"local_model_loaded"		
+llama_server.py	ensure	"local_model_loaded"	model	model
+llama_server.py	ensure	"local_model_loaded"	pid	self._proc.pid
+llama_server.py	ensure	"local_model_loaded"	provider	"llamacpp"
+llama_server.py	ensure	"local_model_loaded"	seconds	round(time.monotonic() - started, 1)
+middleware.py	_record	event		
+middleware.py	_record	event	prompt_tokens	decision.prompt
+middleware.py	_record	event	reply_tokens	decision.reply
+middleware.py	_record	event	results_cut	decision.cut
+middleware.py	_record	event	window	decision.window
+middleware.py	wrap_model_call	"context_request_cut"		
+middleware.py	wrap_model_call	"context_request_cut"	#1	decision
+middleware.py	wrap_model_call	"context_request_refused"		
+middleware.py	wrap_model_call	"context_request_refused"	#1	decision
+middleware.py	wrap_model_call	"model_reply_empty"		
+middleware.py	wrap_model_call	"model_reply_empty"	answered	answered
+middleware.py	wrap_model_call	"model_reply_empty"	model	self._model()
+middleware.py	wrap_model_call	"model_reply_empty"	provider	self._provider()
+middleware.py	wrap_model_call	"model_reply_empty"	times	empty
+middleware.py	wrap_tool_call	"model_limit_halted"		
+middleware.py	wrap_tool_call	"model_limit_halted"	attempts	list(stopped.attempts)
+middleware.py	wrap_tool_call	"model_limit_halted"	context_budget	stopped.context_budget
+middleware.py	wrap_tool_call	"model_limit_halted"	evidence_limit	stopped.evidence_limit
+middleware.py	wrap_tool_call	"model_limit_halted"	evidence_used	stopped.evidence_used
+middleware.py	wrap_tool_call	"model_limit_halted"	limit	stopped.limit
+middleware.py	wrap_tool_call	"model_limit_halted"	model	stopped.model
+middleware.py	wrap_tool_call	"model_limit_halted"	reason	stopped.reason
+middleware.py	wrap_tool_call	"model_limit_halted"	tool	call["name"]
+middleware.py	wrap_tool_call	"recursion_halted"		
+middleware.py	wrap_tool_call	"recursion_halted"	attempts	list(stopped.audit_attempts)
+middleware.py	wrap_tool_call	"recursion_halted"	command	stopped.command
+middleware.py	wrap_tool_call	"recursion_halted"	result	stopped.audit_result
+middleware.py	wrap_tool_call	"recursion_halted"	tool	stopped.tool
+mlx_server.py	ensure	"local_model_loaded"		
+mlx_server.py	ensure	"local_model_loaded"	model	model
+mlx_server.py	ensure	"local_model_loaded"	pid	self._proc.pid
+mlx_server.py	ensure	"local_model_loaded"	provider	"mlx"
+mlx_server.py	ensure	"local_model_loaded"	seconds	round(time.monotonic() - started, 1)
+mlx_server.py	stop	"local_model_unloaded"		
+mlx_server.py	stop	"local_model_unloaded"	model	model
+mlx_server.py	stop	"local_model_unloaded"	provider	"mlx"
+mlx_server.py	stop	"local_model_unloaded"	reason	reason
+moments/__main__.py	main	"vault_moment_review"		
+moments/__main__.py	main	"vault_moment_review"	decision	action
+moments/review.py	decide	"vault_moment_review"		
+moments/review.py	decide	"vault_moment_review"	decision	action
+moments/review.py	retain	"vault_moment_review"		
+moments/review.py	retain	"vault_moment_review"	decision	"retained"
+neo_agents.py	_record_review	"verification_report"		
+neo_agents.py	_record_review	"verification_report"	**	report.as_dict()
+neo_agents.py	accept_review_envelope	"Agent Brown"		
+neo_agents.py	accept_review_envelope	"Agent Brown"	#1	"isolation_pass"
+neo_agents.py	accept_review_envelope	"Agent Jones"		
+neo_agents.py	accept_review_envelope	"Agent Jones"	#1	"approval_blocked"
+neo_agents.py	accept_review_envelope	"Agent Jones"	#1	"approval_pass"
+neo_agents.py	accept_review_envelope	"Agent Jones"	#2	"blocked"
+neo_agents.py	accept_review_envelope	"Agent Smith"		
+neo_agents.py	accept_review_envelope	"Agent Smith"	#1	"security_blocked"
+neo_agents.py	accept_review_envelope	"Agent Smith"	#1	"security_pass"
+neo_agents.py	accept_review_envelope	"Agent Smith"	#2	"blocked"
+neo_agents.py	record_report	task.assigned_agent		
+neo_agents.py	record_report	task.assigned_agent	#1	label
+neo_agents.py	record_report	task.assigned_agent	#2	"blocked" if verdict == "BLOCK" else "completed"
+omlx_server.py	_load_weights	"local_model_loaded"		
+omlx_server.py	_load_weights	"local_model_loaded"	model	model
+omlx_server.py	_load_weights	"local_model_loaded"	provider	"omlx"
+omlx_server.py	_unload_weights	"local_model_unloaded"		
+omlx_server.py	_unload_weights	"local_model_unloaded"	model	model
+omlx_server.py	_unload_weights	"local_model_unloaded"	provider	"omlx"
+omlx_server.py	_unload_weights	"local_model_unloaded"	reason	reason
+omlx_server.py	ensure	"local_provider_started"		
+omlx_server.py	ensure	"local_provider_started"	pid	self._proc.pid
+omlx_server.py	ensure	"local_provider_started"	provider	"omlx"
+omlx_server.py	ensure	"local_provider_started"	seconds	round(time.monotonic() - started, 1)
+omlx_server.py	stop	"local_provider_stopped"		
+omlx_server.py	stop	"local_provider_stopped"	model	model
+omlx_server.py	stop	"local_provider_stopped"	provider	"omlx"
+omlx_server.py	stop	"local_provider_stopped"	reason	reason
+outcomes.py	propose	"hol_outcome_proposal_refused"		
+outcomes.py	propose	"hol_outcome_proposal_refused"	actor	_clean(proposal.actor, 40, self.masker)
+outcomes.py	propose	"hol_outcome_proposal_refused"	symbol	_clean(proposal.symbol, 40, self.masker)
+outcomes.py	propose	"hol_outcome_proposal_refused"	target	_clean(proposal.target, MAX_TARGET, self.masker)
+outcomes.py	record	"hol_outcome_recorded"		
+outcomes.py	record	"hol_outcome_recorded"	actor	_clean(proposed_by, 40, self.masker) or "aura"
+outcomes.py	record	"hol_outcome_recorded"	symbol	symbol
+outcomes.py	record	"hol_outcome_recorded"	target	target
+permissions.py	_apply	"permission_changed"		
+permissions.py	_apply	"permission_changed"	**	item
+permissions.py	_apply	"permission_not_saved"		
+permissions.py	_apply	"permission_not_saved"	capabilities	[item["capability"] for item in done]
+permissions.py	_apply	"permission_not_saved"	error	type(error).__name__
+permissions.py	_load	"permissions_unreadable"		
+permissions.py	_load	"permissions_unreadable"	used	""
+permissions.py	_load	"permissions_unreadable"	used	version.name
+permissions.py	_load	"permissions_unreadable"	why	why
+permissions.py	_valid	"permission_ignored"		
+permissions.py	_valid	"permission_ignored"	capabilities	sorted(ignored)[:20]
+permissions.py	_valid	"permission_ignored"	where	where
+permissions.py	reset	"permissions_reset"		
+permissions.py	reset	"permissions_reset"	family	family or ""
+permissions.py	reset	"permissions_reset"	rows	len(done)
+plans.py	create	"plan_created"		
+plans.py	create	"plan_created"	goal	_clip(plan.goal, 200)
+plans.py	create	"plan_created"	plan	plan.id
+plans.py	create	"plan_created"	steps	len(plan.steps)
+plans.py	save	"plan_ended"		
+plans.py	save	"plan_ended"	**	{"recipe": digest(recipe)} if recipe else {}
+plans.py	save	"plan_ended"	complete	plan.complete
+plans.py	save	"plan_ended"	criteria	len(plan.criteria)
+plans.py	save	"plan_ended"	criteria_passed	plan.criteria_passed
+plans.py	save	"plan_ended"	done	sum(s.status == DONE for s in plan.steps.values())
+plans.py	save	"plan_ended"	plan	plan.id
+plans.py	save	"plan_ended"	state	plan.state
+plans.py	save	"plan_ended"	steps	len(plan.steps)
+plans.py	save	"plan_step"		
+plans.py	save	"plan_step"	outcome	step.outcome
+plans.py	save	"plan_step"	plan	plan.id
+plans.py	save	"plan_step"	status	step.status
+plans.py	save	"plan_step"	step	step.id
+plans.py	save	"plan_step"	tool	step.tool
+read_claims.py	after_model	"read_claim"		
+read_claims.py	after_model	"read_claim"	files	files
+read_claims.py	after_model	"read_claim"	outcome	"answer marked"
+read_claims.py	after_model	"read_claim"	outcome	"opened now"
+resolution.py	_write	"generated_file_kept"		
+resolution.py	_write	"generated_file_kept"	path	f"{FOLDER}/{path.name}"
+resolution.py	_write	"generated_file_kept"	reason	"not Aura's rendering"
+resolution.py	answered	"resolution_answered"		
+resolution.py	answered	"resolution_answered"	answer	how
+resolution.py	answered	"resolution_answered"	entry	entry
+resolution.py	answered	"resolution_answered"	ticket	ticket
+resolution.py	change	EVENTS[action]		
+resolution.py	change	EVENTS[action]	**	{"by": result.id} if result is not entry else {}
+resolution.py	change	EVENTS[action]	entry	entry.id
+resolution.py	matching	"resolution_used"		
+resolution.py	matching	"resolution_used"	entries	found
+resolution.py	matching	"resolution_used"	where	where
+resolution.py	neo_findings	"resolution_left_out"		
+resolution.py	neo_findings	"resolution_left_out"	error	type(error).__name__
+resolution.py	neo_findings	"resolution_left_out"	ticket	ticket
+resolution.py	neo_findings	"resolution_left_out"	where	"neo"
+resolution.py	neo_findings	"resolution_used"		
+resolution.py	neo_findings	"resolution_used"	entries	[e.id for e in found]
+resolution.py	neo_findings	"resolution_used"	ticket	ticket
+resolution.py	neo_findings	"resolution_used"	where	"neo"
+resolution.py	propose_finding	"resolution_not_proposed"		
+resolution.py	propose_finding	"resolution_not_proposed"	error	type(error).__name__
+resolution.py	propose_finding	"resolution_not_proposed"	reviewer	reviewer
+resolution.py	propose_finding	"resolution_not_proposed"	ticket	ticket
+resolution.py	propose_finding	"resolution_proposed"		
+resolution.py	propose_finding	"resolution_proposed"	entry	name
+resolution.py	propose_finding	"resolution_proposed"	reviewer	reviewer
+resolution.py	propose_finding	"resolution_proposed"	ticket	ticket
+sandbox_pulls.py	ask	"sandbox_pull_decided"		
+sandbox_pulls.py	ask	"sandbox_pull_decided"	digest	digest
+sandbox_pulls.py	ask	"sandbox_pull_decided"	id	request_id
+sandbox_pulls.py	ask	"sandbox_pull_decided"	outcome	outcome
+sandbox_pulls.py	ask	"sandbox_pull_decided"	stage	stage
+sandbox_pulls.py	ask	"sandbox_pull_requested"		
+sandbox_pulls.py	ask	"sandbox_pull_requested"	digest	digest
+sandbox_pulls.py	ask	"sandbox_pull_requested"	id	request_id
+sandbox_pulls.py	ask	"sandbox_pull_requested"	image	request["image"]
+sandbox_pulls.py	ask	"sandbox_pull_requested"	session	request["session"]
+sandbox_pulls.py	ask	"sandbox_pull_requested"	stage	stage
+sandbox_pulls.py	ask	"sandbox_pull_requested"	who	request["who"]
+scout.py	_write	"generated_file_kept"		
+scout.py	_write	"generated_file_kept"	path	f"{FOLDER}/{path.name}"
+scout.py	_write	"generated_file_kept"	reason	"not Aura's rendering"
+scout.py	decide	"scout_adopted" if action == "adopt" else "scout_dismissed"		
+scout.py	decide	"scout_adopted" if action == "adopt" else "scout_dismissed"	item	key
+scout.py	decide	"scout_adopted" if action == "adopt" else "scout_dismissed"	source	item["source"]
+scout.py	run	"scout_report"		
+scout.py	run	"scout_report"	**	counts
+scout.py	run	"scout_report"	items	len(items)
+scout.py	run	"scout_report"	left_out	sorted(left_out)
+scout.py	run	"scout_report"	off	data["off"]
+scout.py	switch	"scout_source_switched"		
+scout.py	switch	"scout_source_switched"	on	bool(on)
+scout.py	switch	"scout_source_switched"	source	source
+secrets.py	delete	"secret_deleted"		
+secrets.py	delete	"secret_deleted"	name	name
+secrets.py	set	"secret_set"		
+secrets.py	set	"secret_set"	name	name
+secrets.py	store	"secret_stored"		
+secrets.py	store	"secret_stored"	name	name
+server.py	answer_gap	"path_gap_answered"		
+server.py	answer_gap	"path_gap_answered"	choice	body.choice
+server.py	answer_gap	"path_gap_answered"	gap	body.name
+server.py	answer_gap	"path_gap_answered"	plan	saved.id
+server.py	change_flag	"change_flagged"		
+server.py	change_flag	"change_flagged"	by	"user"
+server.py	change_flag	"change_flagged"	change	record["id"]
+server.py	change_flag	"change_flagged"	note	body.note
+server.py	change_flag	"change_flagged"	path	record["path"]
+server.py	correction_add	"correction_added"		
+server.py	correction_add	"correction_added"	changes	made.changes
+server.py	correction_add	"correction_added"	correction	made.id
+server.py	correction_add	"correction_added"	fence	made.fence
+server.py	correction_add	"correction_added"	scope	made.scope
+server.py	correction_update	"correction_retired" if changed.retired else "correction_updated"		
+server.py	correction_update	"correction_retired" if changed.retired else "correction_updated"	correction	changed.id
+server.py	correction_update	"correction_retired" if changed.retired else "correction_updated"	fence	changed.fence
+server.py	correction_update	"correction_retired" if changed.retired else "correction_updated"	scope	changed.scope
+server.py	create_app	"hol_orphan_sessions_not_cleared"		
+server.py	create_app	"hol_orphan_sessions_not_cleared"	error_type	type(error).__name__
+server.py	create_app	"hol_sandbox_not_started"		
+server.py	create_app	"hol_sandbox_not_started"	error_type	type(error).__name__
+server.py	disk_caches_clear	"disk_cache_clear_failed"		
+server.py	disk_caches_clear	"disk_cache_clear_failed"	cache	disk_caches.DOCKER_ID
+server.py	disk_caches_clear	"disk_cache_clear_failed"	error	str(error)[:300]
+server.py	hol_blueprint	"hol_blueprint_proposed"		
+server.py	hol_blueprint	"hol_blueprint_proposed"	by	proposal.proposed_by
+server.py	hol_blueprint	"hol_blueprint_proposed"	gaps	[g["name"] for g in proposal.gaps]
+server.py	hol_blueprint	"hol_blueprint_proposed"	kind	proposal.kind
+server.py	hol_blueprint	"hol_blueprint_proposed"	needs	[n["name"] for n in proposal.needs]
+server.py	hol_blueprint	"hol_blueprint_proposed"	skills	proposal.skills
+server.py	hol_blueprint	"hol_blueprint_proposed"	source	bool(source)
+server.py	hol_history_push	"hol_prepush_checked"		
+server.py	hol_history_push	"hol_prepush_checked"	**	fields
+server.py	record	"disk_cache_cleared"		
+server.py	record	"disk_cache_cleared"	**	counts
+server.py	record	"disk_cache_cleared"	bytes	size
+server.py	record	"disk_cache_cleared"	cache	cache
+server.py	retry_build	"approval"		
+server.py	retry_build	"approval"	args	{"name": build.skill, "engine": build.engine}
+server.py	retry_build	"approval"	decision	"retried in the Workshop"
+server.py	retry_build	"approval"	retry_of	build_id
+server.py	retry_build	"approval"	tool	"develop_skill"
+server.py	set_developer_model	"developer_model_chosen"		
+server.py	set_developer_model	"developer_model_chosen"	effort	effort
+server.py	set_developer_model	"developer_model_chosen"	engine	engine
+server.py	set_developer_model	"developer_model_chosen"	model	model
+server.py	set_developer_model	"developer_model_chosen"	scope	body.scope
+server.py	start_build	"approval"		
+server.py	start_build	"approval"	args	{"name": body.skill, "engine": body.engine}
+server.py	start_build	"approval"	decision	"approved in the Workshop"
+server.py	start_build	"approval"	tool	"develop_skill"
+server.py	start_hol	"hol_session_start_failed"		
+server.py	start_hol	"hol_session_start_failed"	error_type	type(error).__name__
+server.py	start_hol	"hol_session_start_failed"	stage	"container-start"
+server.py	start_hol	"hol_session_start_failed"	stage	"developer-start"
+server.py	switch	"slack_chat_switched"		
+server.py	switch	"slack_chat_switched"	channel	remote.settings()["channel"]
+server.py	switch	"slack_chat_switched"	enabled	body.enabled
+server.py	unload_models	"local_model_unloaded"		
+server.py	unload_models	"local_model_unloaded"	model	name
+server.py	unload_models	"local_model_unloaded"	provider	"ollama"
+server.py	unload_models	"local_model_unloaded"	provider	getattr(local, "provider", None) or "local"
+server.py	unload_models	"local_model_unloaded"	reason	"the user freed memory"
+server.py	unload_ollama_models	"local_model_unloaded"		
+server.py	unload_ollama_models	"local_model_unloaded"	model	name
+server.py	unload_ollama_models	"local_model_unloaded"	provider	"ollama"
+server.py	unload_ollama_models	"local_model_unloaded"	reason	reason
+server.py	use_advice	"model_advice_used"		
+server.py	use_advice	"model_advice_used"	model	f"{choice.provider}:{choice.model}"
+server.py	use_advice	"model_advice_used"	role	"chat"
+server.py	use_advice	"model_advice_used"	scope	"role"
+server.py	use_advice	"model_advice_used"	settings	settings
+skills.py	_run_checked	"personal_data_refused"		
+skills.py	_run_checked	"personal_data_refused"	actor	actor
+skills.py	_run_checked	"personal_data_refused"	path	f"{len(left_out)} file(s) in /vault"
+skills.py	_run_checked	"personal_data_refused"	reason	"left out of the skill's copy"
+skills.py	_run_checked	"skill_run"		
+skills.py	_run_checked	"skill_run"	actor	actor
+skills.py	_run_checked	"skill_run"	claimed	claimed
+skills.py	_run_checked	"skill_run"	container	container
+skills.py	_run_checked	"skill_run"	digest	digest[:12]
+skills.py	_run_checked	"skill_run"	duration_s	round(time.monotonic() - started, 2)
+skills.py	_run_checked	"skill_run"	exit_code	result.exit_code
+skills.py	_run_checked	"skill_run"	skill	name
+skills.py	_run_checked	"skill_run"	ticket	ticket
+skills.py	_run_in_sandbox	"skill_run"		
+skills.py	_run_in_sandbox	"skill_run"	exit_code	result.exit_code
+skills.py	_run_in_sandbox	"skill_run"	skill	skill.name
+skills.py	approve	"skill_approved"		
+skills.py	approve	"skill_approved"	digest	digest[:12]
+skills.py	approve	"skill_approved"	skill	name
+skills.py	approve	"skill_approved"	version	version
+skills.py	run_checked	"skill_run_refused"		
+skills.py	run_checked	"skill_run_refused"	actor	actor
+skills.py	run_checked	"skill_run_refused"	claimed	claimed
+skills.py	run_checked	"skill_run_refused"	container	container
+skills.py	run_checked	"skill_run_refused"	reason	refused.reason
+skills.py	run_checked	"skill_run_refused"	skill	name[:80]
+skills.py	run_checked	"skill_run_refused"	ticket	ticket
+skills.py	set_enabled	"skill_enabled" if enabled else "skill_disabled"		
+skills.py	set_enabled	"skill_enabled" if enabled else "skill_disabled"	skill	name
+skills.py	vouch	"skill_approvals_exact"		
+skills.py	vouch	"skill_approvals_exact"	skills	done
+synthesis_check.py	after_model	"synthesis_checked"		
+synthesis_check.py	after_model	"synthesis_checked"	cited	len(sources)
+synthesis_check.py	after_model	"synthesis_checked"	missing	missing
+synthesis_check.py	after_model	"synthesis_checked"	outcome	"flagged" if problems else "ok"
+synthesis_check.py	after_model	"synthesis_checked"	unoffered	len(unoffered)
+synthesis_check.py	after_model	"synthesis_checked"	unsourced	bare
+synthesis_store.py	append	"plan_synthesis_anchor"		
+synthesis_store.py	append	"plan_synthesis_anchor"	digest	ref["digest"]
+synthesis_store.py	append	"plan_synthesis_anchor"	package	key
+synthesis_store.py	append	"plan_synthesis_anchor"	project	self.store.project
+synthesis_store.py	append	"plan_synthesis_anchor"	terms	index_terms(metadata) if version == 1 else []
+synthesis_store.py	append	"plan_synthesis_anchor"	version	version
+tools/__init__.py	_arrived	"runtime_source_failed"		
+tools/__init__.py	_arrived	"runtime_source_failed"	error	type(error).__name__
+tools/__init__.py	_arrived	"runtime_tool_refused"		
+tools/__init__.py	_arrived	"runtime_tool_refused"	tool	str(getattr(tool, "name", ""))[:80]
+tools/__init__.py	_arrived	"runtime_tool_refused"	why	why
+tools/__init__.py	from_settings	"project_sandbox_failed"		
+tools/__init__.py	from_settings	"project_sandbox_failed"	error	str(error)[:200]
+tools/egress.py	approve	"site_approved"		
+tools/egress.py	approve	"site_approved"	by	by
+tools/egress.py	approve	"site_approved"	host	host
+tools/egress.py	ask	"site_denied"		
+tools/egress.py	ask	"site_denied"	host	host
+tools/egress.py	ask	"site_denied"	who	who[:40]
+tools/egress.py	ask	"site_requested"		
+tools/egress.py	ask	"site_requested"	host	host
+tools/egress.py	ask	"site_requested"	who	who[:40]
+tools/egress.py	consume	"egress_used"		
+tools/egress.py	consume	"egress_used"	approval	held.approval_id
+tools/egress.py	consume	"egress_used"	query	held.query
+tools/egress.py	consume	"egress_used"	tool	"web_search"
+tools/egress.py	grant	"egress_granted"		
+tools/egress.py	grant	"egress_granted"	approval	approval_id
+tools/egress.py	grant	"egress_granted"	query	query
+tools/egress.py	grant	"egress_granted"	tool	"web_search"
+tools/egress.py	remove	"site_removed"		
+tools/egress.py	remove	"site_removed"	host	host.strip().lower()
+tools/plans.py	_note_self_correction	"path_self_corrected"		
+tools/plans.py	_note_self_correction	"path_self_corrected"	attempts	step.attempts
+tools/plans.py	_note_self_correction	"path_self_corrected"	criteria_passed	plan.criteria_passed
+tools/plans.py	_note_self_correction	"path_self_corrected"	kind	kind
+tools/plans.py	_note_self_correction	"path_self_corrected"	plan	plan.id
+tools/plans.py	_note_self_correction	"path_self_corrected"	step	step_id
+tools/plans.py	_note_self_correction	"path_self_corrected"	why	_clip(why or recorded_summary(step), 300)
+tools/plans.py	advance	"path_criteria_checked"		
+tools/plans.py	advance	"path_criteria_checked"	failed	[_clip(u, 160) for u in saved.goal_unmet]
+tools/plans.py	advance	"path_criteria_checked"	passed	saved.criteria_passed
+tools/plans.py	advance	"path_criteria_checked"	plan	plan.id
+tools/plans.py	advance	"path_criteria_checked"	step	step.id
+tools/plans.py	advance	"path_criteria_checked"	total	len(saved.criteria)
+tools/plans.py	advance	"path_step_checked"		
+tools/plans.py	advance	"path_step_checked"	by	"code"
+tools/plans.py	advance	"path_step_checked"	kind	step.check.get("kind")
+tools/plans.py	advance	"path_step_checked"	plan	plan.id
+tools/plans.py	advance	"path_step_checked"	status	checked.status
+tools/plans.py	advance	"path_step_checked"	step	step.id
+tools/plans.py	advance	"path_step_checked"	why	_clip(recorded_reason(tool_name, checked, str(result)), 300)
+tools/plans.py	finish_step	"path_criteria_checked"		
+tools/plans.py	finish_step	"path_criteria_checked"	failed	[_clip(u, 160) for u in saved.goal_unmet]
+tools/plans.py	finish_step	"path_criteria_checked"	passed	saved.criteria_passed
+tools/plans.py	finish_step	"path_criteria_checked"	plan	plan.id
+tools/plans.py	finish_step	"path_criteria_checked"	step	step
+tools/plans.py	finish_step	"path_criteria_checked"	total	len(saved.criteria)
+tools/plans.py	finish_step	"path_step_checked"		
+tools/plans.py	finish_step	"path_step_checked"	kind	target.check.get("kind")
+tools/plans.py	finish_step	"path_step_checked"	plan	plan.id
+tools/plans.py	finish_step	"path_step_checked"	status	result.status
+tools/plans.py	finish_step	"path_step_checked"	step	step
+tools/plans.py	finish_step	"path_step_checked"	why	_clip(recorded_reason(target.tool, result, returned), 300)
+tools/plans.py	replan	"path_self_corrected"		
+tools/plans.py	replan	"path_self_corrected"	criteria_passed	saved.criteria_passed
+tools/plans.py	replan	"path_self_corrected"	kind	REPLAN
+tools/plans.py	replan	"path_self_corrected"	number	saved.replans
+tools/plans.py	replan	"path_self_corrected"	plan	plan.id
+tools/plans.py	replan	"path_self_corrected"	steps	len(checked_steps.steps)
+tools/sandbox.py	cleanup_aura_docker	"docker_cleanup"		
+tools/sandbox.py	cleanup_aura_docker	"docker_cleanup"	containers	len(owned)
+tools/sandbox.py	cleanup_aura_docker	"docker_cleanup"	network	AURA_NETWORK
+tools/sandbox.py	ensure_image	"sandbox_image_built"		
+tools/sandbox.py	ensure_image	"sandbox_image_built"	image	self.image
+tools/sandbox.py	retire_old_images	"docker_images_retired"		
+tools/sandbox.py	retire_old_images	"docker_images_retired"	kept	keep
+tools/sandbox.py	retire_old_images	"docker_images_retired"	removed	removed
+tools/sandbox.py	run	"code_run"		
+tools/sandbox.py	run	"code_run"	code	(code if logged is None else logged)[:2000]
+tools/sandbox.py	run	"code_run"	container	name
+tools/sandbox.py	run	"code_run"	exit_code	result.exit_code
+tools/sandbox.py	run	"code_run"	seconds	round(result.seconds, 2)
+tools/sandbox.py	run	"code_run"	timed_out	result.timed_out
+tools/sandbox.py	run	"container_finished"		
+tools/sandbox.py	run	"container_finished"	container	name
+tools/sandbox.py	run	"container_finished"	exit_code	result.exit_code if result else None
+tools/sandbox.py	run	"container_finished"	interrupted	result is None
+tools/sandbox.py	run	"container_finished"	kind	"sandbox"
+tools/sandbox.py	run	"container_finished"	never_started	never_started
+tools/sandbox.py	run	"container_finished"	seconds	round(result.seconds if result else time.monotonic() - start, 2)
+tools/sandbox.py	run	"container_finished"	timed_out	bool(result and result.timed_out)
+tools/sandbox.py	run	"container_started"		
+tools/sandbox.py	run	"container_started"	**	container_limits(command)
+tools/sandbox.py	run	"container_started"	container	name
+tools/sandbox.py	run	"container_started"	image	image or self.image
+tools/sandbox.py	run	"container_started"	kind	"sandbox"
+tools/sandbox.py	run	"container_started"	vault	"read-only" if any(t == "/vault" or t.startswith("/vault/") for _, t in self._targets(mounts)) else "none"
+tools/sandbox.py	run	"sandbox_cleanup_failed"		
+tools/sandbox.py	run	"sandbox_cleanup_failed"	container	name
+tools/sandbox.py	run	"sandbox_cleanup_failed"	error	str(e)
+tools/sandbox.py	vault_mount	"personal_data_refused"		
+tools/sandbox.py	vault_mount	"personal_data_refused"	actor	"neo"
+tools/sandbox.py	vault_mount	"personal_data_refused"	path	"a file named for /vault"
+tools/sandbox.py	vault_mount	"personal_data_refused"	path	f"{staged.left_out} item(s) in /vault"
+tools/sandbox.py	vault_mount	"personal_data_refused"	reason	"left out of the sandbox copy"
+tools/sandbox.py	vault_mount	"personal_data_refused"	reason	"refused to the sandbox"
+tools/sandbox.py	vault_mount	"vault_copy_refused"		
+tools/sandbox.py	vault_mount	"vault_copy_refused"	actor	"neo" if neo else "aura"
+tools/sandbox.py	vault_mount	"vault_copy_refused"	reason	reason
+tools/vault.py	_guard	"path_blocked"		
+tools/vault.py	_guard	"path_blocked"	path	path
+tools/vault.py	_guard	"path_blocked"	reason	str(e)
+tools/vault.py	_guard	"path_blocked"	tool	tool_name
+tools/vault.py	_refuse_personal	"personal_data_refused"		
+tools/vault.py	_refuse_personal	"personal_data_refused"	actor	"neo"
+tools/vault.py	_refuse_personal	"personal_data_refused"	path	rel
+tools/vault.py	_refuse_personal	"personal_data_refused"	reason	why
+tools/vault.py	delete	"deleted"		
+tools/vault.py	delete	"deleted"	kind	"symlink"
+tools/vault.py	delete	"deleted"	kind	kind
+tools/vault.py	delete	"deleted"	path	link.relative_to(self.root).as_posix()
+tools/vault.py	delete	"deleted"	path	rel
+tools/vault.py	fence_problem	"correction_held"		
+tools/vault.py	fence_problem	"correction_held"	actor	actor
+tools/vault.py	fence_problem	"correction_held"	correction	held.id
+tools/vault.py	fence_problem	"correction_held"	how	"fence"
+tools/vault.py	fence_problem	"correction_held"	path	rel
+tools/vault.py	make_folder	"folder_created"		
+tools/vault.py	make_folder	"folder_created"	path	self.rel(d)
+tools/vault.py	migrate_skill_registry	"skill_registry_migrated"		
+tools/vault.py	migrate_skill_registry	"skill_registry_migrated"	path	(target.relative_to(self.root)).as_posix()
+tools/vault.py	migrate_skill_registry	"skill_registry_migrated"	skills	migrated
+tools/vault.py	migrate_skill_registry	"skill_registry_migrated"	source	str(legacy)
+tools/vault.py	migrate_skill_registry	"skill_registry_mismatch"		
+tools/vault.py	migrate_skill_registry	"skill_registry_mismatch"	skills	differ
+tools/vault.py	migrate_skill_registry	"skill_registry_refused"		
+tools/vault.py	migrate_skill_registry	"skill_registry_refused"	reason	f"the older skills folder can't be listed: {error.strerror}"
+tools/vault.py	migrate_skill_registry	"skill_registry_refused"	reason	str(error)
+tools/vault.py	seed_project_copy	"project_sandbox_seeded"		
+tools/vault.py	seed_project_copy	"project_sandbox_seeded"	files	files
+tools/vault.py	seed_project_copy	"project_sandbox_seeded"	folders	folders
+tools/vault.py	seed_project_copy	"project_sandbox_seeded"	path	target.relative_to(self.root).as_posix()
+tools/vault.py	seed_project_copy	"project_sandbox_seeded"	skipped	sorted(PROJECT_COPY_SKIP)
+tools/vault.py	seed_project_copy	"project_sandbox_seeded"	source	str(source)
+tools/vault.py	seed_project_copy	"project_sandbox_seeded"	workflow	workflow
+tools/vault.py	seed_project_copy	"project_sandbox_workflow_seeded"		
+tools/vault.py	seed_project_copy	"project_sandbox_workflow_seeded"	created	created
+tools/vault.py	seed_project_copy	"project_sandbox_workflow_seeded"	path	target.relative_to(self.root).as_posix()
+tools/vault.py	sweep_scratch	"scratch_sweep_left"		
+tools/vault.py	sweep_scratch	"scratch_sweep_left"	detail	said.partition("Left as they were: ")[2][:500]
+tools/vault.py	sweep_scratch	"scratch_swept"		
+tools/vault.py	sweep_scratch	"scratch_swept"	items	len(stale)
+tools/vault.py	sweep_scratch	"scratch_swept"	paths	stale[:50]
+tools/vault.py	trash	"trashed"		
+tools/vault.py	trash	"trashed"	path	rel
+tools/vault.py	writable	"personal_data_refused"		
+tools/vault.py	writable	"personal_data_refused"	actor	"neo"
+tools/vault.py	writable	"personal_data_refused"	path	self.rel(target)
+tools/vault.py	writable	"personal_data_refused"	reason	why
+tools/vault.py	write_atomic	"file_written"		
+tools/vault.py	write_atomic	"file_written"	bytes	size
+tools/vault.py	write_atomic	"file_written"	overwrote	existed
+tools/vault.py	write_atomic	"file_written"	path	self.rel(f)
+tools/vault.py	write_generated	"generated_file_kept"		
+tools/vault.py	write_generated	"generated_file_kept"	path	name
+tools/vault.py	write_generated	"generated_file_kept"	reason	"not Aura's rendering"
+tools/vault_map.py	_refresh_locked	"vault_map_refreshed"		
+tools/vault_map.py	_refresh_locked	"vault_map_refreshed"	path	MAP
+tools/vault_map.py	seed	"vault_libraries_seeded"		
+tools/vault_map.py	seed	"vault_libraries_seeded"	created	created
+tools/vault_map.py	seed	"vault_map_laid_out"		
+tools/vault_map.py	seed	"vault_map_laid_out"	created	created
+tools/web.py	_for_goal	"web_read_ranked"		
+tools/web.py	_for_goal	"web_read_ranked"	chosen	len(chosen)
+tools/web.py	_for_goal	"web_read_ranked"	mapped	len(mapped.links)
+tools/web.py	_for_goal	"web_read_ranked"	matched	matched
+tools/web.py	_for_goal	"web_read_ranked"	read	len(result.pages)
+tools/web.py	_for_goal	"web_read_ranked"	url	url
+tools/web.py	outcome	"egress_refused"		
+tools/web.py	outcome	"egress_refused"	reason	f"{host} isn't approved"
+tools/web.py	outcome	"egress_refused"	tool	tool
+tools/web.py	read	"web_read_part"		
+tools/web.py	read	"web_read_part"	**	{"find": find, "found": found} if find else {}
+tools/web.py	read	"web_read_part"	end	end
+tools/web.py	read	"web_read_part"	of	len(whole)
+tools/web.py	read	"web_read_part"	start	start
+tools/web.py	read	"web_read_part"	url	url
+tools/web.py	search	"search_fallback"		
+tools/web.py	search	"search_fallback"	query	query
+tools/web.py	search	"search_fallback"	reason	reason
+tools/web.py	stage_site	"web_read_staged"		
+tools/web.py	stage_site	"web_read_staged"	folder	folder.name
+tools/web.py	stage_site	"web_read_staged"	pages	len(pages)
+tools/web.py	stage_site	"web_read_staged"	ranked	bool(result.ranked)
+tools/web.py	stage_site	"web_read_staged"	url	url
+tools/web.py	web_search	"egress_refused"		
+tools/web.py	web_search	"egress_refused"	reason	str(e)
+tools/web.py	web_search	"egress_refused"	tool	"web_search"
+trinity_agent.py	_current_files	"hol_trinity_vault_current"		
+trinity_agent.py	_current_files	"hol_trinity_vault_current"	both	len(both)
+trinity_agent.py	_current_files	"hol_trinity_vault_current"	copied	len(copied)
+trinity_agent.py	_current_files	"hol_trinity_vault_current"	error	type(error).__name__
+trinity_agent.py	_current_files	"hol_trinity_vault_current"	gone	len(gone)
+trinity_agent.py	_current_files	"hol_trinity_vault_current"	session	session.root.name
+trinity_agent.py	_current_files	"hol_trinity_vault_current"	skipped	len(skipped)
+trinity_agent.py	_read_in_slices	"hol_architect_review_reader"		
+trinity_agent.py	_read_in_slices	"hol_architect_review_reader"	lines	one.get("lines", 0)
+trinity_agent.py	_read_in_slices	"hol_architect_review_reader"	of	count
+trinity_agent.py	_read_in_slices	"hol_architect_review_reader"	reader	number
+trinity_agent.py	_read_in_slices	"hol_architect_review_reader"	reported	number in reports
+trinity_agent.py	_read_in_slices	"hol_architect_review_reader"	session	session.root.name
+trinity_agent.py	_read_in_slices	"hol_architect_review_started"		
+trinity_agent.py	_read_in_slices	"hol_architect_review_started"	files	len(plan.sources)
+trinity_agent.py	_read_in_slices	"hol_architect_review_started"	lines	total
+trinity_agent.py	_read_in_slices	"hol_architect_review_started"	readers	count
+trinity_agent.py	_read_in_slices	"hol_architect_review_started"	session	session.root.name
+trinity_agent.py	_read_in_slices	"hol_architect_review_started"	skipped	len(plan.skipped)
+trinity_agent.py	_read_in_slices	"hol_architect_review_started"	unread	len(plan.unread)
+trinity_agent.py	_run	"hol_trinity_turn"		
+trinity_agent.py	_run	"hol_trinity_turn"	characters	len(text)
+trinity_agent.py	_run	"hol_trinity_turn"	engine	engine.name
+trinity_agent.py	_run	"hol_trinity_turn"	session	session.root.name
+trinity_agent.py	finished	"hol_architect_review_finished"		
+trinity_agent.py	finished	"hol_architect_review_finished"	combined	combined
+trinity_agent.py	finished	"hol_architect_review_finished"	cost_usd	round(spent, 4)
+trinity_agent.py	finished	"hol_architect_review_finished"	readers	count
+trinity_agent.py	finished	"hol_architect_review_finished"	reported	len(reports)
+trinity_agent.py	finished	"hol_architect_review_finished"	runs	runs
+trinity_agent.py	finished	"hol_architect_review_finished"	session	session.root.name
+trinity_agent.py	finished	"hol_architect_review_finished"	stopped	stopped
+trinity_agent.py	turn	"hol_learn_requested" if learn else "hol_plan_requested"		
+trinity_agent.py	turn	"hol_learn_requested" if learn else "hol_plan_requested"	by	AUTO
+trinity_agent.py	turn	"hol_learn_requested" if learn else "hol_plan_requested"	characters	len(text)
+trinity_agent.py	turn	"hol_learn_requested" if learn else "hol_plan_requested"	cycle	len(session.goal.cycles) + (not learn)
+trinity_agent.py	turn	"hol_learn_requested" if learn else "hol_plan_requested"	engine	engine.name
+trinity_agent.py	turn	"hol_learn_requested" if learn else "hol_plan_requested"	session	session.root.name
+vault_git.py	commit	"hol_git_committed"		
+vault_git.py	commit	"hol_git_committed"	commit	sha[:7]
+vault_git.py	commit	"hol_git_committed"	files	len(paths or [])
+vault_git.py	commit	"hol_git_failed"		
+vault_git.py	commit	"hol_git_failed"	error	type(error).__name__
+vault_git.py	commit	"hol_git_failed"	step	"commit"
+vault_git.py	ensure	"hol_git_failed"		
+vault_git.py	ensure	"hol_git_failed"	error	type(error).__name__
+vault_git.py	ensure	"hol_git_failed"	step	"init"
+vault_git.py	ensure	"hol_git_initialized"		
+vault_git.py	ensure	"hol_git_initialized"	root	str(self.root)
+voice.py	update	"voice_changed"		
+voice.py	update	"voice_changed"	**	{k: getattr(new, k) for k in changes}
+voice.py	update	"voice_changed"	by	by
+wisdom.py	retrieve	"wisdom_retrieved"		
+wisdom.py	retrieve	"wisdom_retrieved"	method	method
+wisdom.py	retrieve	"wisdom_retrieved"	passages	[f"{p.path}#{p.heading}" for _, p in chosen]
+wisdom.py	retrieve	"wisdom_retrieved"	scores	[round(s, 3) for s, _ in chosen]
+wisdom.py	section	"wisdom_failed"		
+wisdom.py	section	"wisdom_failed"	error	type(error).__name__

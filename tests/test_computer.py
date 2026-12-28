@@ -509,3 +509,55 @@ def test_one_lock_covers_the_stored_approval_and_every_sessions_grant(tmp_path):
     agent._session = lambda terminal_id: sessions[terminal_id]
     agent.move_computer("one", "revoked")
     assert held == [True, True] and sessions["three"].computer.state == "revoked"
+
+
+def test_a_refused_action_records_nothing_the_agent_chose_as_a_name(tmp_path):
+    """Packet 22. Typed text is never logged, only its length; but a refused request's tool and app were
+    recorded as sent, before either was checked, and the reason quoted them. An agent holding private text
+    could put it in the row by sending it as a tool's name."""
+    secret = "account 12-3456, code plum"
+    bridge, rows, _clock, seen = bridge_for(tmp_path, approved(), {"ok": True})
+    for request in ({"tool": secret, "args": {"app": "com.apple.dt.Xcode"}},
+                    {"tool": "click", "args": {"app": secret, "x": 1, "y": 1}},
+                    {"tool": "key", "args": {"app": "com.apple.dt.Xcode", "combo": secret}}):
+        assert bridge.handle(request)["ok"] is False
+        row = rows[-1]
+        assert row["allowed"] is False and "12-3456" not in str(row) and "plum" not in str(row), row
+        assert "characters, not recorded)" in str(row)  # a key is counted as it is read, with its spaces gone
+    assert seen == []
+    # What is a name is still recorded as one: a known tool, and an app identifier the user didn't name.
+    bridge.handle({"tool": "click", "args": {"app": "com.apple.Notes", "x": 1, "y": 1}})
+    assert rows[-1]["tool"] == "click" and rows[-1]["app"] == "com.apple.Notes" and "com.apple.Notes" in rows[-1]["reason"]
+
+
+def test_an_app_identifier_with_a_final_newline_is_not_one():
+    """Aura on packet 22: BUNDLE ended in `$`, which lets one final newline through (as skill_tool.NAME did)."""
+    from aura.developer.computer import BUNDLE
+
+    assert BUNDLE.match("com.apple.dt.Xcode") and not BUNDLE.match("com.apple.dt.Xcode\n")
+
+
+def test_a_refusals_record_is_built_from_its_parts_never_by_finding_text(tmp_path):
+    """Code review, packet 22. The first build put lengths into the reason by replacing text, which let a key
+    of plain words through (`isalnum`), damaged the sentence when what was sent was " " or ".apple.", and
+    could be undone by one replacement inside another."""
+    from aura.developer.computer import KEY, REQUEST_ID
+
+    bridge, rows, _clock, _seen = bridge_for(tmp_path, approved(), {"ok": True})
+    bridge.handle({"tool": "key", "args": {"app": "com.apple.dt.Xcode", "combo": "my password is Hunter2"}})
+    assert "hunter2" not in str(rows[-1]).lower() and "characters, not recorded)" in rows[-1]["reason"]
+    bridge.handle({"tool": "key", "args": {"app": "com.apple.dt.Xcode", "combo": "cmd+space"}})  # a real key: named
+    assert "'cmd+space' is a system shortcut" in rows[-1]["reason"]
+    bridge.handle({"tool": "click", "args": {"app": ".apple.", "x": 1, "y": 1}})
+    assert rows[-1]["reason"].endswith("for computer use (com.apple.dt.Xcode).") and rows[-1]["app"] == "(7 characters, not recorded)"
+    bridge.handle({"tool": " ", "args": {"app": "com.apple.dt.Xcode"}})
+    assert rows[-1]["reason"] == "Unknown computer tool (1 characters, not recorded)." and rows[-1]["tool"] == "(1 characters, not recorded)"
+    # An error that quotes nothing is recorded as it is, whatever was sent.
+    unapproved, more, _c, _s = bridge_for(tmp_path / "b", ComputerGrant(), {"ok": True})
+    unapproved.handle({"tool": " ", "args": {"app": "e"}})
+    assert more[-1]["reason"] == "Computer use isn't approved for this session, so Neo has none."
+    # list_windows names no app: whatever was sent as one is not recorded, allowed or not.
+    bridge.handle({"tool": "list_windows", "args": {"app": "account 12-3456, code plum"}})
+    assert rows[-1]["allowed"] is True and rows[-1]["app"] == "" and "12-3456" not in str(rows[-1])
+    # The other two patterns ended in `$` too.
+    assert KEY.match("cmd+s") and not KEY.match("cmd+space\n") and not REQUEST_ID.match("abcdef0123\n")
