@@ -6,8 +6,9 @@ shared page cache, no parsing of the page's links. The rules are Aura's rulings 
 - Only a `read_page` tool message counts, matched by its id to a call the model made to `read_page`.
   A summary, the user's words or the model's own reply can look like a result and is never one.
 - A result that read nothing doesn't count: an error, "Not read: …", "Nothing was read: …".
-- The address is the one the page was finally read from (the line `read_page` writes under its label),
-  checked as the Web Reader checks one. After a redirect a page's links resolve against it.
+- The address is the one the page was finally read from, and with where its next part starts it is
+  what `read_page` attached to its result (the tool message's artifact), never a line of the text: a page
+  can write text. It must be on the site that was asked for. A result with nothing attached fills nothing.
 - What a running plan appends after a result is Aura's own note, not page text, and is taken off.
 - One part of a page at most.
 """
@@ -39,29 +40,25 @@ class Fill:
     addresses: tuple[str, ...]  # every page read that is still in the messages, oldest first
 
 
-def _address(text: str, asked: object) -> str | None:
-    """The page's final address: the line under an optional title, if it is on the site that was asked for,
-    or else the address asked for. None if the address asked for isn't one the Web Reader would read. A
-    read reaches one approved site, so a line naming another site is the page's own text, not an address:
-    that also holds for a result saved before read_page wrote this line."""
+def _attached_address(facts: object, asked: object) -> str | None:
+    """The address read_page attached to its result, if it is one line on the site that was asked for; None
+    otherwise. A read reaches one approved site, so an address anywhere else isn't one. Nothing is read from the
+    result's text: a page could write a line there, and even one on its own site would change where its links
+    lead. So a result saved before read_page attached anything fills nothing (Aura on packet 15's build)."""
     from aura.developer.web_reader import WebReaderError, host_of
 
+    address = facts.get("address") if isinstance(facts, dict) else None
+    if not isinstance(address, str) or any(c in address for c in "\r\n"):
+        return None
     try:
-        site = host_of(asked)
+        return address.strip() if host_of(address) == host_of(asked) else None
     except WebReaderError:
         return None
-    lines = text.split("\n", 2)
-    candidate = lines[1] if lines[0].startswith("# ") and len(lines) > 1 else lines[0]
-    try:
-        return candidate.strip() if host_of(candidate) == site else asked.strip()
-    except WebReaderError:
-        return asked.strip()
 
 
 def _read(message: ToolMessage, asked: object) -> tuple[str, str, str] | None:
     """(text, address, next start) of a result that read a page, or None. The address and the next start are
-    what read_page attached to its result, where the page's own text can't write; the address is still checked.
-    A result from before read_page attached them has its address from the text, and no next start."""
+    what read_page attached to its result, where the page's own text can't write."""
     if message.status == "error":
         return None
     text = NOTE.sub("", message.text)
@@ -70,12 +67,10 @@ def _read(message: ToolMessage, asked: object) -> tuple[str, str, str] | None:
     text = LABEL.sub("", text, count=1).removesuffix(CLOSING)
     if text.startswith(NOTHING):
         return None
-    facts = message.artifact if isinstance(message.artifact, dict) else {}
-    attached = facts.get("address")
-    address = _address(f"{attached}\n" if isinstance(attached, str) and "\n" not in attached else text, asked)
+    address = _attached_address(message.artifact, asked)
     if not address:
         return None
-    step = facts.get("next_start")
+    step = message.artifact.get("next_start")
     return text[:PAGE_CHARS], address, str(step) if type(step) is int and step >= 0 else ""
 
 
