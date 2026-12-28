@@ -6,7 +6,7 @@ import json
 import logging
 import math
 import threading
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -420,7 +420,16 @@ class ProviderThinkingSanitizer(AgentMiddleware):
 
 class DenialMiddleware(AgentMiddleware):
     """When the user declines every action the model just requested, end the turn with the
-    fixed denial line instead of letting the model improvise (no apologies, no retries)."""
+    fixed denial line instead of letting the model improvise (no apologies, no retries).
+
+    `replies`: for a declined call whose recorded result is one of these, the sentence the turn ends on in
+    its place. The model is never asked after a denial, so what the person must be told about their own
+    answer is said here, as the turn's reply: every client shows a reply, Slack's included, and the
+    conversation keeps it (packet 29: a Stop on a review card that couldn't be saved)."""
+
+    def __init__(self, replies: Mapping[str, str] | None = None):
+        super().__init__()
+        self.replies = dict(replies or {})
 
     @hook_config(can_jump_to=["end"])
     def before_model(self, state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
@@ -430,8 +439,11 @@ class DenialMiddleware(AgentMiddleware):
             i -= 1
         results = msgs[i:]  # the tool results answering the latest tool calls
         if results and all(_is_rejection(m) for m in results):
-            emit({"reply": DENIAL})
-            return {"messages": [AIMessage(DENIAL, additional_kwargs=stamp())], "jump_to": "end"}
+            # A declined call's result is the library's own lead-in, then the reason the answer gave.
+            said = next((reply for m in results for reason, reply in self.replies.items() if str(m.content).endswith(reason)),
+                        DENIAL)
+            emit({"reply": said})
+            return {"messages": [AIMessage(said, additional_kwargs=stamp())], "jump_to": "end"}
         return None
 
 

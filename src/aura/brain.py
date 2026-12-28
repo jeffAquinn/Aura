@@ -183,6 +183,8 @@ from aura.synthesis_check import SynthesisCheck, SynthesisFormat
 from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
 from aura.tools.egress import GATED, SITE_READS, describe_search, describe_site, visible
 from aura.tools.plans import (
+    STOP_NOT_SAVED,
+    STOP_NOT_SAVED_NOTE,
     PlanSteps,
     from_recipe,
     guard_reminders,
@@ -1370,7 +1372,7 @@ class Aura:
                     # request that produced them. Sanitize before compaction or another model
                     # pass so restart recovery and durable history remain provider-neutral.
                     ProviderThinkingSanitizer(),
-                    DenialMiddleware(),
+                    DenialMiddleware({STOP_NOT_SAVED_NOTE: STOP_NOT_SAVED}),
                     # Short-term memory compaction: when the history nears the server's context
                     # window, older turns are folded into a summary instead of silently falling off.
                     *memory_middleware,
@@ -3232,7 +3234,9 @@ class Aura:
             if not ok and action["name"] == "run_python":  # T3: a denied card leaves no approval behind
                 getattr(self.toolbox.sandbox, "shown", {}).pop(
                     call_key(str(action["args"].get("code", "")), named_files(action["args"].get("files"))), None)
-            self._plan_steps.answered(action["name"], ok, action["args"])  # Deny fails a plan's step (T6)
+            # Deny fails a plan's step (T6). A Stop the plan couldn't keep is recorded as the call's result, and
+            # the turn ends on Aura's own sentence for it in place of the denial line (packet 29: DenialMiddleware).
+            unsaved = self._plan_steps.answered(action["name"], ok, action["args"])
             self.toolbox.audit.record(
                 "approval",
                 tool=action["name"],
@@ -3242,7 +3246,8 @@ class Aura:
             if ok and edit:
                 decisions.append({"type": "edit", "edited_action": {"name": action["name"], "args": {**action["args"], **edit}}})
             else:
-                decisions.append({"type": "approve"} if ok else {"type": "reject", "message": REJECTION_NOTE})
+                decisions.append({"type": "approve"} if ok else
+                                 {"type": "reject", "message": STOP_NOT_SAVED_NOTE if unsaved else REJECTION_NOTE})
         self._approve_sites(sites)
         return decisions
 

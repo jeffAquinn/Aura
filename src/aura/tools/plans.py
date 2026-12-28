@@ -54,6 +54,18 @@ STEPLESS = frozenset({"make_plan", "plan_status", "finish_step", "replan"})  # c
 INVALID = "Plan not valid"
 STARTED = "Approved by the user and started."
 CONTINUED = "The user pressed Continue on the review card."
+# A Stop on a review card that couldn't be saved (Aura's answer 4 on packet 28). The plan is still open and its
+# review still up, so nothing after it starts; but the person pressed Stop, and silence left them believing it
+# took. The first is the turn's reply, in place of the denial line (the model isn't asked after a denial). The
+# second is the call's recorded result, which a later turn's model reads: a fact with its moment, not an order,
+# since by then the plan may have been stopped. The reply names the app: only the Mac app has that Stop, and a
+# person who answered in Slack reads the reply too. The note doesn't say the person was told: on a card that
+# also held an allowed call the model is asked, and no such reply is sent (Aura's review of packet 29).
+STOP_NOT_SAVED = ("You pressed Stop, and I couldn't save it: the plan is still open and its review is still waiting. "
+                  "Nothing after the review will run. To end it, press Stop on the plan's progress line in the Aura app.")
+STOP_NOT_SAVED_NOTE = ("The user pressed Stop on this review card. Aura could not save the Stop at that moment. "
+                       "The plan may have been stopped since: read plan_status before saying anything about it, and "
+                       "do not go on with it unless the user asks.")
 MAX_INVALID = 2  # invalid plans per turn; the third attempt is refused
 
 
@@ -1024,33 +1036,43 @@ class PlanSteps:
         except Exception:  # bookkeeping never breaks the closing of a card
             log.warning("couldn't fail the plan's step for %s, whose card a hold voided", tool_name, exc_info=True)
 
-    def _stop_for_review(self, args: dict[str, Any] | None) -> None:
+    def _stop_for_review(self, args: dict[str, Any] | None) -> bool:
         """Stop on a review card: the plan that holds the review the card names ends (packet 26).
 
         The newest active plan, on hold or not: a held plan's card says "Stop ends the plan", and a held plan is
         not the running one, so its Stop did nothing (Aura, and the code review). Only if that plan has the
         review step the card names: with no step to tie the card to a plan, a Stop would end whichever plan was
         running. By id, with `stop_plan`: a Stop adds no words to the plan, so it links nobody into it, and it
-        is tried again if a turn saves the plan at the same moment. Never raises: a card is being answered."""
+        is tried again if a turn saves the plan at the same moment. Never raises: a card is being answered.
+        False: the Stop couldn't be saved, or the plans couldn't be read to find the card's, so a plan may still
+        be open that the person stopped. `answered` passes that on, to be said."""
+        plan = None
         try:
             active = self.store.active() if self.store is not None else []
             plan = active[-1] if active else None
             if plan is not None and _review_step(plan, (args or {}).get("step", "")) is not None:
                 stop_plan(self.store, plan.id)
+            return True
         except Exception:
             log.warning("couldn't record the Stop on a review card", exc_info=True)
+        # A save writes the stopped plan first and its audit rows after: where those failed the Stop is in.
+        # So the plans are read again, and "not saved" is said only of a plan still open, or one that can't be read.
+        try:
+            return plan is not None and all(p.id != plan.id for p in self.store.active())
+        except Exception:  # noqa: BLE001
+            return False  # whatever kept the plans from being read: the Stop isn't known to be in
 
-    def answered(self, tool_name: str, allowed: bool, args: dict[str, Any] | None = None) -> None:
+    def answered(self, tool_name: str, allowed: bool, args: dict[str, Any] | None = None) -> str | None:
         """The user answered the card: Allow, the step runs; Deny, the step fails. On a review card,
-        Continue (Allow) ends the review step done, and Stop (Deny) stops the whole plan."""
+        Continue (Allow) ends the review step done, and Stop (Deny) stops the whole plan. Returns what the
+        person has to be told about their answer, or None: today only that a Stop couldn't be saved."""
         review = tool_name == REVIEW_TOOL
         running = self._running() if review and allowed else None
         goal = (goal_results(running, self.vault, {})
                 if running is not None and running.criteria and self.vault is not None else None)
 
         if review and not allowed:  # Stop wins, whatever else the card held or answered first
-            self._stop_for_review(args)
-            return
+            return None if self._stop_for_review(args) else STOP_NOT_SAVED
 
         def change(p: Plan, s: Step) -> None:
             if s.status == FAILED and not allowed:  # Deny on the card a retry raised: an answer too (T4)
