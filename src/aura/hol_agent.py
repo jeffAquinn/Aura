@@ -36,6 +36,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -1137,6 +1138,7 @@ class HolAgent:
                     bridge = ComputerBridge(session.computer, self.computer_actions, self._run_dir(session) / MAILBOX,
                                             lambda row: self._computer_action(session, row, used),
                                             session=session.terminal_id)
+                    bridge.on_refusals = partial(self._bridge_refusals, session, "computer", "Neo", used.append)
                     # T4j: what he does in other apps is on the outbound ledger, as the session's
                     bridge.records, bridge.holder = self._records(self.vault), self._session_holder(session.root.name)
                     bridge.start()
@@ -2816,8 +2818,34 @@ class HolAgent:
         web = WebBridge(self.reading, (run_dir or self._run_dir(session)) / WEB_MAILBOX, who=who,
                         on_action=lambda row: self._web_action(session, who, row, report), stop=stop or session.stop)
         web.holder = self._session_holder(session.root.name)  # T4j: its reads are the session's
+        web.on_refusals = partial(self._bridge_refusals, session, "web", who, report)
         web.start()
         return web
+
+    def _bridge_refusals(self, session: AgentSession, kind: str, who: str, report: Callable[[str], None],
+                         refused: int, shown: int, kinds: dict[str, int]) -> None:
+        """A computer or web bridge stopped with more refusals than it recorded one by one: their whole count
+        goes on record once, so a burst of refused requests still leaves a trace (Aura's ruling on packet 22;
+        as `skill_ended` does for skills). `kinds`: how many of each kind, by the bridge's own fixed words, so a
+        refused app or system shortcut past the fifth is still seen. `report` gets one closing line for the terminal,
+        so the turn's output says that refusals were left out of it (Aura's ruling on packet 23). Never raises: it
+        runs as a turn ends."""
+        tally = ", ".join(f"{name} {count}" for name, count in sorted(kinds.items()))
+        try:
+            event = "hol_computer_refusals" if kind == "computer" else "hol_web_refusals"
+            # As the agent the bridge serves, like the rows it stands in for: the stop runs in the turn's own
+            # `finally`, as Aura, and a late count on a worker's thread (the fix round's code review).
+            self.audit.record(event, terminal=session.terminal_id, session=session.root.name, actor=crew_slug(who),
+                              who=who, refused=refused, shown=shown, kinds=kinds)
+            self.log.record(session.root.name, session.created, f"{kind}_refusals", who=who, refused=refused, shown=shown,
+                            kinds=tally)
+        except Exception:  # a count that can't be written doesn't end the turn badly
+            log.warning("couldn't record a turn's refused %s requests", kind, exc_info=True)
+        try:
+            report(f"Refused: {who} → {refused} {kind} requests this turn; only the first {shown} are listed"
+                   + (f" ({tally})." if tally else "."))
+        except Exception:
+            log.warning("couldn't show a turn's refused %s requests", kind, exc_info=True)
 
     def _web_action(self, session: AgentSession, who: str, row: dict, report) -> None:
         """Every web read Neo or Trinity asks for, allowed or refused: audited, logged and shown."""
@@ -2825,7 +2853,8 @@ class HolAgent:
             part = "".join(f" ({key} {row[key]!r})" for key in ("find", "start") if row.get(key))
             report(f"{who} → {row['tool']} {row['url']}{part}")
         else:
-            report(f"Refused: {who} → {row['tool']} {row['url']}: {row['reason']}")
+            # A refusal's row holds the address's length; its host, where it has one, is what the user can use.
+            report(f"Refused: {who} → {row['tool']} {row.get('host') or row['url']}: {row['reason']}")
         self.audit.record("hol_web_read", terminal=session.terminal_id, who=who, **row)
         self.log.record(session.root.name, session.created, "web_read", who=who, **row)
 

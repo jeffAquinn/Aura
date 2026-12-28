@@ -27,9 +27,10 @@ import stat
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from aura.display_names import names
@@ -38,6 +39,7 @@ STATES = ("unavailable", "requested", "approved", "revoked")
 MOVES = {("unavailable", "requested"), ("requested", "approved"), ("requested", "unavailable"),
          ("approved", "revoked"), ("revoked", "unavailable")}
 TOOLS = ("list_windows", "screenshot", "click", "type_text", "key", "scroll")
+MAX_REFUSALS_SHOWN = 5  # refusals of one turn that are recorded one by one (as skill_tool's): then their count
 PER_SECOND = 2  # rate cap (design Q3): actions in any one second
 PER_SESSION = 600  # and in a whole session
 MAX_TEXT = 2_000
@@ -86,9 +88,10 @@ class ComputerError(Exception):
     and what it should have been ("tool", "app" or "key"). The record is built from these, so it can name what
     was sent only where that is a name (packet 22); the message itself goes back to the agent as it is."""
 
-    def __init__(self, message: str, said: tuple[str, str, str] | None = None):
+    def __init__(self, message: str, said: tuple[str, str, str] | None = None, kind: str = "bad request"):
         super().__init__(message)
         self.said = said
+        self.kind = kind  # a fixed word for what kind of refusal this is: a turn's count is kept by kind
 
 
 def _now() -> str:
@@ -314,6 +317,61 @@ class ComputerBridge:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
+        self._settle()  # a request still in hand is refused a moment after the stop: counted with the rest
+        with self._refusal_guard():
+            owed = self._refusals > MAX_REFUSALS_SHOWN and not self._refusals_said
+            self._refusals_said = True
+        if owed:  # once: what the first few rows left out, as a count
+            self._say_refusals()
+
+    def _settle(self) -> None:
+        """Wait, briefly, for requests in hand to end. Nothing to wait for here: this bridge answers on one thread."""
+
+    def _say_refusals(self) -> None:
+        """Tell `on_refusals` the count, if it is higher than the last one told. One at a time, the reading and
+        the telling together: two threads (the stop, and a refusal that lands late) could otherwise tell the
+        same number twice, or the older one last (the fix round's code review, packet 23)."""
+        with self.__dict__.setdefault("_say_lock", threading.Lock()):
+            with self._refusal_guard():
+                refused, kinds = self._refusals, dict(self._refusal_kinds)
+            if refused <= self._last_said:
+                return
+            self._last_said = refused
+            if self.on_refusals is not None:
+                self.on_refusals(refused, MAX_REFUSALS_SHOWN, kinds)
+
+    # A turn's refusals (a bridge serves one turn or one run). Only the first few are recorded one by one, so a
+    # container that floods its mailbox can't fill the audit log, the agents' log and the terminal, and a run
+    # of refusals can't spell text out in the lengths their rows hold; the rest are counted, and `on_refusals`
+    # is told the whole count when the bridge stops (Aura's ruling on packet 22). Every request is still
+    # answered. The count is also kept by kind, a fixed word for each: with every reason counted alike, five
+    # refusals of no weight would hide an app the user didn't name or a system shortcut that came after (code
+    # review, packet 23). The counts start here, not in __init__: the web, consult and sandbox bridges are built
+    # on this class with constructors of their own.
+    on_refusals: Callable[[int, int, dict[str, int]], None] | None = None
+    _refusals = 0
+    _refusals_said = False  # the bridge has stopped and said its count, if one was owed
+    _late_said = 0  # counts said again for refusals that landed after that: at most MAX_REFUSALS_SHOWN
+    _last_said = 0  # the last count told to `on_refusals`
+    _refusal_kinds: Mapping[str, int] = MappingProxyType({})  # every bridge's start: replaced, never changed
+
+    def _refusal_guard(self) -> threading.Lock:
+        """This bridge's own lock, made when first asked for: one shared by every bridge made them wait on
+        each other (Aura on packet 23), and one made in __init__ is missing from a subclass with its own."""
+        return self.__dict__.setdefault("_refusal_lock", threading.Lock())  # setdefault: one lock, whoever asks first
+
+    def _refused(self, row: dict[str, Any], kind: str = "bad request") -> None:
+        with self._refusal_guard():
+            self._refusals += 1
+            self._refusal_kinds = {**self._refusal_kinds, kind: self._refusal_kinds.get(kind, 0) + 1}
+            shown = self._refusals <= MAX_REFUSALS_SHOWN
+            # After the count was said, one more refusal makes it wrong: it is said again, a few times at most.
+            late = not shown and self._refusals_said and self._late_said < MAX_REFUSALS_SHOWN
+            self._late_said += late
+        if shown:
+            self.on_action(row)
+        elif late:
+            self._say_refusals()
 
     def _serve(self) -> None:
         while not self._stop.is_set():
@@ -327,6 +385,8 @@ class ComputerBridge:
             return False  # never follow a link out of the mailbox
         names = sorted(name for name in os.listdir(folder) if name.endswith(".json"))
         for name in names:
+            if self._stop.is_set():  # stopped part-way through a batch: the rest is not taken up
+                break
             request_id = name[:-5]
             if not REQUEST_ID.match(request_id):
                 continue  # not ours: left alone, never read or deleted
@@ -369,9 +429,9 @@ class ComputerBridge:
             if error.said is not None:  # built from the sentence and what was sent, never by finding text in it
                 sentence, value, kind = error.said
                 reason = sentence.format(f"'{value}'" if self._named(kind, value) else _unnamed(value))
-            self.on_action({"tool": tool if not tool or self._named("tool", tool) else _unnamed(tool),
-                            "app": app if not app or self._named("app", app) else _unnamed(app),
-                            "allowed": False, "reason": reason})
+            self._refused({"tool": tool if not tool or self._named("tool", tool) else _unnamed(tool),
+                           "app": app if not app or self._named("app", app) else _unnamed(app),
+                           "allowed": False, "reason": reason}, error.kind)
             return {"ok": False, "error": str(error)}
         self.grant.actions += 1
         self._recent.append(self.clock())
@@ -405,21 +465,21 @@ class ComputerBridge:
 
     def _check(self, tool: str, args: dict[str, Any], app: str) -> dict[str, Any]:
         if self.grant.state != "approved":
-            raise ComputerError("Computer use isn't approved for this session, so Neo has none.")
+            raise ComputerError("Computer use isn't approved for this session, so Neo has none.", kind="not approved")
         if tool not in TOOLS:
-            raise ComputerError(f"Unknown computer tool '{tool}'.", ("Unknown computer tool {}.", tool, "tool"))
+            raise ComputerError(f"Unknown computer tool '{tool}'.", ("Unknown computer tool {}.", tool, "tool"), "unknown tool")
         now = self.clock()
         self._recent = [t for t in self._recent if now - t < 1.0]
         if len(self._recent) >= PER_SECOND:
-            raise ComputerError(f"Too fast: at most {PER_SECOND} actions a second.")
+            raise ComputerError(f"Too fast: at most {PER_SECOND} actions a second.", kind="too fast")
         if self.grant.actions >= PER_SESSION:
-            raise ComputerError(f"This session has used its {PER_SESSION} actions.")
+            raise ComputerError(f"This session has used its {PER_SESSION} actions.", kind="out of actions")
         apps = [a.bundle_id for a in self.grant.apps]
         if tool == "list_windows":
             return {"tool": tool, "apps": apps}
         if not self.grant.allows(app):
             raise ComputerError(f"'{app}' isn't one of the apps the user named for computer use ({', '.join(apps)}).",
-                                ("{} isn't one of the apps the user named for computer use (" + ", ".join(apps).replace("{", "{{").replace("}", "}}") + ").", app, "app"))
+                                ("{} isn't one of the apps the user named for computer use (" + ", ".join(apps).replace("{", "{{").replace("}", "}}") + ").", app, "app"), "app not named")
         action: dict[str, Any] = {"tool": tool, "app": app, "apps": apps}
         if tool in ("click", "scroll"):
             action["x"], action["y"] = _coordinate(args.get("x")), _coordinate(args.get("y"))
@@ -442,10 +502,10 @@ class ComputerBridge:
             combo = str(args.get("combo") or "").lower().replace(" ", "")
             if not KEY.match(combo):
                 raise ComputerError(f"'{combo}' isn't a key Aura can press (for example cmd+s, return, tab).",
-                                    ("{} isn't a key Aura can press (for example cmd+s, return, tab).", combo, "key"))
+                                    ("{} isn't a key Aura can press (for example cmd+s, return, tab).", combo, "key"), "not a key")
             if combo in SYSTEM_SHORTCUTS or combo.replace("option", "alt") in SYSTEM_SHORTCUTS:
                 raise ComputerError(f"'{combo}' is a system shortcut that acts outside the named apps.",
-                                    ("{} is a system shortcut that acts outside the named apps.", combo, "key"))
+                                    ("{} is a system shortcut that acts outside the named apps.", combo, "key"), "system shortcut")
             action["combo"] = combo
         return action
 

@@ -455,14 +455,14 @@ def stage_site(reading: WebReading, url: str, incoming: Path, goal: str = "") ->
 
     host = host_of(url)
     if reading.reader is None:
-        raise WebReaderError("The web reader isn't available on this Mac.")
+        raise WebReaderError("The web reader isn't available on this Mac.", "no reader")
     from aura.tools.web_rank import near_duplicates, quality
 
     reading.sites.approve(host, by="user, Stage a site (Choice 3)")
     goal = clean_find(goal)
     result = reading._for_goal(url, CRAWL_LIMIT, goal) if goal else reading.reader.crawl(url, limit=CRAWL_LIMIT)
     if not result.pages:
-        raise WebReaderError(result.error or f"No pages could be read from {url}.")
+        raise WebReaderError(result.error or f"No pages could be read from {url}.", "no pages")
     copies = near_duplicates([page.markdown for page in result.pages]) if result.ranked else set()
     pages = [page for place, page in enumerate(result.pages) if place not in copies]
     now = datetime.now(UTC)

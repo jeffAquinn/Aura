@@ -645,6 +645,14 @@ hol_agent.py	_abandon_goal	"hol_goal_abandoned"	digest	plan
 hol_agent.py	_abandon_goal	"hol_goal_abandoned"	files	len(paths)
 hol_agent.py	_abandon_goal	"hol_goal_abandoned"	session	session.root.name
 hol_agent.py	_abandon_goal	"hol_goal_abandoned"	terminal	session.terminal_id
+hol_agent.py	_bridge_refusals	event		
+hol_agent.py	_bridge_refusals	event	actor	crew_slug(who)
+hol_agent.py	_bridge_refusals	event	kinds	kinds
+hol_agent.py	_bridge_refusals	event	refused	refused
+hol_agent.py	_bridge_refusals	event	session	session.root.name
+hol_agent.py	_bridge_refusals	event	shown	shown
+hol_agent.py	_bridge_refusals	event	terminal	session.terminal_id
+hol_agent.py	_bridge_refusals	event	who	who
 hol_agent.py	_check_goal	"hol_goal_check_failed"		
 hol_agent.py	_check_goal	"hol_goal_check_failed"	status	outcome.status
 hol_agent.py	_check_goal	"hol_goal_check_failed"	workflow	ledger.id

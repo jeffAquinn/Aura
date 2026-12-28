@@ -281,11 +281,19 @@ class SiteGrants:
         try:
             with self._decided:
                 while request_id not in self._answers and not stop.is_set():
+                    # The user allowed this site on another request's card while this one waited: several
+                    # reads of one new site each raise a request, and allowing one is the answer to them all
+                    # (code review, packet 24). Not for a read that needs its own answer (`always`).
+                    if not always and self.approved(host):
+                        break
                     left = deadline - time.monotonic()
                     if left <= 0:
                         break
                     self._decided.wait(min(left, 0.25))
-                allowed = self._answers.pop(request_id, False)
+                # The user's own answer to this request stands, a Deny included; with none, the site's approval
+                # on another request's card is the answer (security review, packet 24).
+                answer = self._answers.pop(request_id, None)
+                allowed = answer if answer is not None else (not always and self.approved(host))
         finally:
             with self._lock:
                 self._requests.pop(request_id, None)

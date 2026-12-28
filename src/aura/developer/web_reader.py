@@ -19,6 +19,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -29,7 +30,7 @@ from functools import partial
 from urllib.parse import urlsplit
 
 from aura.audit import AuditLog
-from aura.developer.computer import REQUEST_ID, ComputerBridge
+from aura.developer.computer import MAX_REFUSALS_SHOWN, REQUEST_ID, ComputerBridge
 from aura.developer.container import (
     NETWORK_ID,
     DevContainer,
@@ -83,38 +84,67 @@ LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".arpa")
 
 
 class WebReaderError(ValueError):
-    """A URL the Web Reader won't read, with the reason in plain words."""
+    """A URL the Web Reader won't read, with the reason in plain words. `kind`: a fixed word for which reason, for
+    a turn's count of refusals: a numeric address or one with a password isn't a page asked for over http."""
+
+    def __init__(self, message: str, kind: str = "address"):
+        super().__init__(message)
+        self.kind = kind
+
+
+# A site's name: dotted labels of letters, digits and hyphens, the last one starting with a letter, so a numeric
+# address (10.0.0.1) and a name ending in a number aren't one (Aura on packet 23).
+HOST_NAME = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+
+
+def _host_named(url: str) -> str:
+    """The host in an address the reader refused, where it reads as a site's name (letters, digits and hyphens
+    in dotted labels); "" otherwise. For a refusal's record only: nothing is read from it."""
+    text = url.strip()
+    if any(c.isspace() or c == "\\" or not c.isprintable() for c in text):
+        return ""  # a parser drops or reads past these, so the host it gives isn't the one written
+    try:
+        parts = urlsplit(text)
+        host = (parts.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or any(c in parts.netloc for c in "[]@") or len(host) > 80:
+        return ""  # only from a web address, with no user part or bracketed literal, no longer than an app's name
+    return host if HOST_NAME.match(host) else ""
+
+
+MAX_SITE_ASKS = MAX_REFUSALS_SHOWN  # sites one turn may ask for and not be allowed, before no more are asked
 
 
 def host_of(url: str) -> str:
     """The one host a URL reads from, or WebReaderError: https only, a DNS name (not an address),
     port 443, no credentials, nothing the approval card couldn't show."""
     if not isinstance(url, str) or hidden_characters(url):
-        raise WebReaderError("The address has characters that can't be shown. Write it in plain text.")
+        raise WebReaderError("The address has characters that can't be shown. Write it in plain text.", "hidden characters")
     parts = urlsplit(url.strip())
     if parts.scheme != "https":
-        raise WebReaderError("Only https:// pages can be read.")
+        raise WebReaderError("Only https:// pages can be read.", "not https")
     if parts.username or parts.password:
-        raise WebReaderError("Addresses with a user name or password can't be read.")
+        raise WebReaderError("Addresses with a user name or password can't be read.", "credentials")
     try:
         port = parts.port
     except ValueError as e:
-        raise WebReaderError("The address has an invalid port.") from e
+        raise WebReaderError("The address has an invalid port.", "port") from e
     if port not in (None, 443):
-        raise WebReaderError("Only the standard https port (443) can be read.")
+        raise WebReaderError("Only the standard https port (443) can be read.", "port")
     host = (parts.hostname or "").rstrip(".").lower()
     try:
         ipaddress.ip_address(host)
-        raise WebReaderError("Use the site's name, not a numeric address.")
+        raise WebReaderError("Use the site's name, not a numeric address.", "numeric address")
     except ValueError as e:
         if isinstance(e, WebReaderError):
             raise
     if not host or "." not in host or host == "localhost" or host.endswith(LOCAL_SUFFIXES):
-        raise WebReaderError("Only public websites can be read.")
+        raise WebReaderError("Only public websites can be read.", "not public")
     try:
         host.encode("ascii")
     except UnicodeEncodeError as e:
-        raise WebReaderError("Write an international domain in its xn-- form.") from e
+        raise WebReaderError("Write an international domain in its xn-- form.", "international name") from e
     return host
 
 
@@ -386,6 +416,8 @@ class WebBridge(ComputerBridge):
             return False
         names = sorted(name for name in os.listdir(folder) if name.endswith(".json"))
         for name in names:
+            if self._stop.is_set():  # stopped part-way through a batch: the rest is not taken up
+                break
             request_id = name[:-5]
             if not REQUEST_ID.match(request_id):
                 continue
@@ -403,6 +435,18 @@ class WebBridge(ComputerBridge):
             work = partial(lineage.run_as, holder, self._answer) if holder else lineage.in_background("job:web-bridge", self._answer)
             threading.Thread(target=work, args=(request_id, request), name="aura-web-bridge", daemon=True).start()
         return bool(names)
+
+    _unallowed = 0  # this turn's site requests the user didn't allow (a Deny, a Stop, or no answer)
+    _asking = 0  # and those waiting on the user's answer now
+
+    def _settle(self, wait: float = 2.0) -> None:
+        """Wait for the requests in hand to end, `wait` seconds at most: one waiting on the user's card is
+        refused a moment after the stop, on its own thread (as TurnBudget.settled does for skills)."""
+        deadline, held = time.monotonic() + wait, 0
+        while held < BRIDGE_WORKERS and self._workers.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            held += 1
+        for _ in range(held):
+            self._workers.release()
 
     def stopped(self) -> bool:
         """The run was stopped, or it ended: a waiting request is refused and nothing more is read."""
@@ -427,11 +471,14 @@ class WebBridge(ComputerBridge):
         if tool not in BRIDGE_TOOLS:  # its name is the agent's own words: the record keeps its length (packet 22)
             sent = f"({len(tool):,} characters, not recorded)" if tool else ""
             # Nor what came as its address: no tool is going to read it, so it is only more of the agent's words.
-            return self._refuse(sent, f"({len(url):,} characters, not recorded)" if url else "", "", f"Unknown tool {sent}.")
+            return self._refuse(sent, url, "", f"Unknown tool {sent}.", "unknown tool")
         try:
             host = host_of(url)
         except WebReaderError as e:
-            return self._refuse(tool, url, "", str(e))
+            # An address the reader won't read need not be one at all: the record keeps the host where one can be
+            # read from it, for the user to see which site was asked for, and the length of the rest (Aura's
+            # ruling on packet 22).
+            return self._refuse(tool, url, _host_named(url), str(e), e.kind)
         # Which part of the page to show. Used on this Mac only, so neither needs a card. A position a
         # client wrote as "5500" or 5500.0 is read as one; anything else is refused, never read as 0.
         from aura.tools.web import clean_find  # here: aura.tools imports this module
@@ -440,23 +487,57 @@ class WebBridge(ComputerBridge):
         if (isinstance(start, str) and start.strip().isdigit()) or (type(start) is float and start.is_integer()):
             start = int(start)
         if start is not None and (type(start) is not int or start < 0):
-            return self._refuse(tool, url, host, "start must be a character position: a whole number, 0 or more.")
+            return self._refuse(tool, url, host, "start must be a character position: a whole number, 0 or more.", "start")
         part = {"start": start or 0, "find": clean_find(find)}  # cleaned once: the same text is used, recorded and shown
         # R2 on the bridge: Neo and Trinity always hold private Vault content, so an address with a query
         # or fragment (where data can ride along) needs the user's card each time, even for an approved site.
         parts = urlsplit(url)
         carries = bool(parts.query or parts.fragment)
-        if not self.reading.sites.ask(host, who=self.who, purpose=f"{tool} {url}", timeout=self.wait,
-                                      stop=_Either(self), always=carries):
-            return self._refuse(tool, url, host, f"The user didn't allow reading {host}"
-                                                 + (" at that address." if carries else "."))
+        # Nothing is asked of the user once the run has ended: each request left in a batch was still asked for,
+        # and wrote its request and its refusal to the audit log (code review, packet 23).
         if self.stopped():
-            return self._refuse(tool, url, host, "The run ended before the read.")
+            return self._refuse(tool, url, host, "The run ended before the read.", "run ended")
+        # Nor after a few sites of this turn went unallowed (Aura's ruling on packet 23). Each ask writes
+        # `site_requested` and, unanswered, `site_denied`, with a host the agent chose, and puts a request in
+        # front of the user: a turn that keeps asking is refused here, with no ask and no row but the count's.
+        # A request that will ask takes its place first, under the lock: several run at once, and each read
+        # the count before any had added to it, so eight could ask where five may (Aura on packet 24). A place
+        # is given back when the user allows the site, and kept when they don't.
+        asks = carries or not self.reading.sites.approved(host)
+        if asks:
+            with self._refusal_guard():
+                taken = self._unallowed + self._asking < MAX_SITE_ASKS
+                ended = self._unallowed >= MAX_SITE_ASKS
+                self._asking += taken
+            if not taken and not ended:  # every place is held by a request still waiting: not a refusal by the user
+                return self._refuse(tool, url, host, "Other site requests are waiting for the user's answer. Ask for "
+                                                     "this one again once they are answered.", "sites waiting")
+            if not taken:
+                return self._refuse(tool, url, host, f"{MAX_SITE_ASKS} sites weren't allowed this turn, so no more are "
+                                                     "asked for. Read a site the user has approved, or go on without it.",
+                                    "sites not asked")
+        allowed = False
+        try:
+            allowed = self.reading.sites.ask(host, who=self.who, purpose=f"{tool} {url}", timeout=self.wait,
+                                             stop=_Either(self), always=carries)
+        finally:
+            if asks:
+                with self._refusal_guard():
+                    self._asking -= 1
+                    self._unallowed += not allowed
+        if not allowed:
+            return self._refuse(tool, url, host, f"The user didn't allow reading {host}"
+                                                 + (" at that address." if carries else "."), "not allowed")
+        if self.stopped():
+            return self._refuse(tool, url, host, "The run ended before the read.", "run ended")
         # The record says which part was asked for, as it was understood (a plain read adds nothing).
         asked = {k: v for k, v in part.items() if v} if tool == "read_page" else {}
         self.on_action({"tool": tool, "url": url, "host": host, "allowed": True, **asked})
         return {"ok": True, "text": self.reading.read(tool, url, **(part if tool == "read_page" else {}))}
 
-    def _refuse(self, tool: str, url: str, host: str, reason: str) -> dict:
-        self.on_action({"tool": tool, "url": url, "host": host, "allowed": False, "reason": reason})
+    def _refuse(self, tool: str, url: str, host: str, reason: str, kind: str = "bad request") -> dict:
+        """A refusal's record keeps the host, where there is one, and the address's length: the whole address
+        is recorded only for a read that was allowed (code review, packet 23). `kind`: a fixed word for the count."""
+        self._refused({"tool": tool, "url": f"({len(url):,} characters, not recorded)" if url else "", "host": host,
+                       "allowed": False, "reason": reason}, kind)
         return {"ok": False, "error": reason}
