@@ -118,6 +118,16 @@ def _no_progress(tool: str, content: Any) -> bool:
     )
 
 
+def _recorded_args(tool: str, args: Any) -> str:
+    """A call's arguments as a halt record keeps them. A skill's are its input names and lengths, never their
+    values: the record goes to the audit log, and a skill's inputs can hold text the model copied from a private
+    note (Aura's ruling, packet 16). Any other tool's are its arguments, as before."""
+    if tool.startswith("skill_") and isinstance(args, dict):
+        return ", ".join(f"{name}: {len(value):,} characters" if isinstance(value, str) else f"{name}: {type(value).__name__}"
+                         for name, value in sorted(args.items(), key=lambda item: str(item[0])))
+    return _normalise(args)
+
+
 @dataclass(frozen=True)
 class CircuitBreak:
     """A safe, user-facing record of the repeated operation Aura stopped."""
@@ -171,8 +181,9 @@ class RecursionCircuitBreaker:
 
     def observe(self, tool: str, args: dict[str, Any], result: ToolMessage) -> CircuitBreak | None:
         """Record one completed tool call and return a halt record on the retry limit."""
-        command_args = _normalise(args)
-        command = f"{tool}({command_args})" if command_args else f"{tool}()"
+        command_args = _normalise(args)  # compared in memory: the arguments themselves (their first 800 characters, spaces collapsed)
+        shown = _recorded_args(tool, args)  # written to the audit log and shown in the reply
+        command = f"{tool}({shown})" if shown else f"{tool}()"
         state = _normalise(result.content)
         signature = (tool, command_args, result.status or "success", state)
         attempt = f"{command} → {state or '(empty result)'}"

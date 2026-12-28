@@ -20,7 +20,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -238,13 +238,24 @@ def real_folder(vault_dir: Path, folder: Path) -> Path:
     return folder
 
 
+def recorded_call(inputs: Mapping[str, Any], host: Collection[str] = ()) -> str:
+    """What the audit keeps of a skill's call: the code that ran, with each input's name and length in place of
+    its value. The sandbox records the code of every run, and a skill call's code holds its inputs: text the
+    model copied from a private note, or a page Aura filled in, must not be written to the log that way
+    (Aura's ruling on packet 15; packet 16). The container is handed the real call."""
+    def said(name: str, value: object) -> str:
+        size = f"{len(value):,} characters" if isinstance(value, str) else type(value).__name__
+        return f"[{'filled by Aura, ' if name in host else ''}{size}, not recorded]"
+
+    return CALL.format(args=json.dumps({name: said(name, value) for name, value in inputs.items()}))
+
+
 # The conversation's own values for those sources, for the one skill call running now, or None where no
 # conversation vouched for the call. Set around each skill call by that conversation's middleware
 # (PlanStepMiddleware), as tools.web.GOAL_BARRED is, and read in _run_in_sandbox against the approved
 # manifest. Never the model's arguments: with the filled inputs out of the tool's schema, a value the
 # model sends for one is dropped, and here it is overwritten (packet 15, Aura's ruling).
 HOST_FILL: ContextVar[Mapping[str, str] | None] = ContextVar("aura_host_fill", default=None)
-NOT_RECORDED = "[filled by Aura: not recorded]"  # what the audit shows in place of a filled input's value
 
 # What a manifest's [host_inputs] may ask Aura to fill, from the conversation's own read_page results and
 # nowhere else: the newest page's text (one part), the address it was finally read from, where its next
@@ -707,6 +718,12 @@ class SkillManager:
             description=f"{m['purpose']} (an installed skill; runs in the sandbox)",
         )  # fmt: skip
 
+    def _run_call(self, inputs: Mapping[str, Any], host: Collection[str], **how: Any):
+        """The one way a skill's call is handed to the sandbox: the real call for the container, and with it what
+        the audit keeps of it, each input's name and length (recorded_call). Every path that runs a skill comes
+        through here, so none can record an input's value by leaving that out (packet 16)."""
+        return self.sandbox.run(CALL.format(args=json.dumps(inputs)), logged=recorded_call(inputs, host), **how)
+
     def _run_in_sandbox(self, skill: Skill, image: str, inputs: dict[str, Any]):
         """Every skill run goes through here. A skill flagged since it loaded never runs."""
         if (self.approvals().get(skill.name) or {}).get("flag"):
@@ -728,13 +745,10 @@ class SkillManager:
             raise SkillChanged(f"{skill.name} changed after its approval")
         manifest = manifest_of(skill.name, read.files)  # what it may do is what these files say: they were approved
         host = manifest.get("host_inputs") or {}
-        how: dict[str, Any] = {}
         if host:  # from the approved manifest: whatever was sent for a filled input is replaced, "" if nothing vouched
             given = HOST_FILL.get() or {}
-            sent = {k: v for k, v in inputs.items() if k not in host}
-            inputs = {**sent, **{name: str(given.get(source, "")) for name, source in host.items()}}
-            # The audit keeps each run's code, and this code holds the inputs: a filled value is never recorded.
-            how["logged"] = CALL.format(args=json.dumps({**sent, **dict.fromkeys(host, NOT_RECORDED)}))
+            inputs = {**{k: v for k, v in inputs.items() if k not in host},
+                      **{name: str(given.get(source, "")) for name, source in host.items()}}
         holds = getattr(self.sandbox, "holds", None)
         if holds:
             policy = holds.snapshot()
@@ -745,14 +759,14 @@ class SkillManager:
                 copy = Path(private) / skill.name
                 read.write(copy)
                 if manifest["permissions"]["vault"] != "read":
-                    result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image, mounts=((copy, "/skill"),), **how)
+                    result = self._run_call(inputs, host, image=image, mounts=((copy, "/skill"),))
                 else:  # T3: only its declared inputs, as copies; Neo: no personal files
                     files, shallow = vault_inputs(skill.name, manifest, inputs)
                     named = private_places.named(inputs)  # brain marked the chat
                     with vault_mount(self.sandbox, files, private=named, missing_ok=True, shallow=shallow) as staged:
-                        result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image, staged=True,
-                                                  mounts=((copy, "/skill"), (staged.folder, "/vault")),
-                                                  **({"private": True} if named else {}))
+                        result = self._run_call(inputs, host, image=image, staged=True,
+                                                mounts=((copy, "/skill"), (staged.folder, "/vault")),
+                                                **({"private": True} if named else {}))
                         if staged.left_out:  # never a partial input without a word (stderr: stdout is the answer)
                             result = replace(result, stderr=result.stderr + (
                                 f"\n[{staged.left_out} item(s) in the named folders couldn't be supplied and were left out]"))
@@ -860,8 +874,7 @@ class SkillManager:
                                       reason="left out of the skill's copy", actor=actor)
                 mounts = (*mounts, (snapshot, "/vault"))
             started = time.monotonic()
-            result = self.sandbox.run(CALL.format(args=json.dumps(wanted)), image=image_id, mounts=mounts,
-                                      pull_never=True)
+            result = self._run_call(wanted, host, image=image_id, mounts=mounts, pull_never=True)
         self.audit.record("skill_run", skill=name, digest=digest[:12], container=container, actor=actor,
                           claimed=claimed, ticket=ticket, exit_code=result.exit_code,
                           duration_s=round(time.monotonic() - started, 2))

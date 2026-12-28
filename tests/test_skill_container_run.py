@@ -57,7 +57,7 @@ class FakeSandbox:
         mounted = {target: Path(source) for source, target in mounts}
         skill = mounted.get("/skill")
         vault = any(Path(source) == self.vault_dir for source, _ in mounts)  # T3: never the Vault itself
-        self.runs.append({"code": code, "image": image, "mounts": mounts, "vault": vault, "pull_never": pull_never,
+        self.runs.append({"code": code, "image": image, "mounts": mounts, "vault": vault, "pull_never": pull_never, "how": how,
                           "skill_hash": content_hash(skill) if skill else "",
                           "vault_files": sorted(p.relative_to(mounted["/vault"]).as_posix()
                                                 for p in mounted["/vault"].rglob("*") if p.is_file())
@@ -409,6 +409,16 @@ def test_a_host_filled_input_is_never_taken_from_the_caller(env):
     assert "evil.example" not in code and "open link 1" in code
     sent = json.loads(__import__("ast").literal_eval(code.split("out = run(json.loads(", 1)[1].split("))\n", 1)[0]))
     assert sent == {"command": "open link 1", "page": "", "where": ""}
+
+
+def test_an_agents_skill_call_is_recorded_without_its_input_values(env):
+    """Packet 16: the audit keeps each run's code, and this code holds the inputs. For a call from an agent's
+    container too, it is given each input's name and length to record, never the value."""
+    env.manager.run_checked("diff_tool", {"diff": "a private line of a diff"}, allowed={"diff_tool"})
+    run = env.sandbox.runs[-1]
+    assert "a private line of a diff" in run["code"]  # the skill gets it
+    assert run["how"]["logged"].count("a private line") == 0
+    assert '"diff": "[24 characters, not recorded]"' in run["how"]["logged"]
 
 
 def test_only_declared_inputs_reach_the_skill(env):

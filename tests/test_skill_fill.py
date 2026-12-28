@@ -4,6 +4,8 @@ Pure: it reads a list of messages and nothing else. The rules are Aura's rulings
 
 from __future__ import annotations
 
+import json
+
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from aura.skill_fill import PAGE_CHARS, by_source, last_page, values
@@ -303,12 +305,106 @@ def test_filled_values_never_reach_the_audit_log_through_the_real_sandbox(tmp_pa
         manager._run_in_sandbox(skill, "aura-deps:test", {"command": "open the second link"})
     finally:
         HOST_FILL.reset(token)
-    assert "A sentence only this page holds." in handed[-1]  # the skill itself is handed the page
+    assert "A sentence only this page holds." in handed[-1] and "open the second link" in handed[-1]  # the skill gets both
     log = (tmp_path / "audit.jsonl").read_text()
-    assert "code_run" in log and "open the second link" in log  # the run is on record, with the command
-    for kept_out in ("A sentence only this page holds", "Private Title", "secret-path"):
+    assert "code_run" in log  # the run is on record
+    # Packet 16 (Aura's ruling): each input's name and length, never its value. That holds for what the model
+    # wrote (the command) as much as for what Aura filled.
+    for kept_out in ("A sentence only this page holds", "Private Title", "secret-path", "open the second link"):
         assert kept_out not in log, kept_out
-    assert "filled by Aura: not recorded" in log
+    row = next(json.loads(line) for line in log.splitlines() if '"code_run"' in line)
+    assert '\\"command\\": \\"[20 characters, not recorded]\\"' in json.dumps(row["code"]) or \
+        '"command": "[20 characters, not recorded]"' in row["code"]
+    assert f'"page": "[filled by Aura, {len(secret_page)} characters, not recorded]"' in row["code"]
+    assert '"current_url": "[filled by Aura, 38 characters, not recorded]"' in row["code"]
+
+
+def test_no_skills_input_value_is_recorded_whoever_wrote_it(tmp_path, monkeypatch):
+    """Packet 16: the model can copy private text into any skill's input. Through the real Sandbox.run, with a
+    stand-in for docker only, the audit holds the input's name and length and the skill still gets its value."""
+    import subprocess
+
+    from conftest import content_hash
+
+    from aura.audit import AuditLog
+    from aura.skills import SkillManager, recorded_call
+    from aura.tools import sandbox as sb
+
+    handed = []
+
+    def docker(command, **kwargs):
+        if "input" in kwargs:
+            handed.append(kwargs["input"])
+        return subprocess.CompletedProcess(command, 0, "ok\n", "")
+
+    monkeypatch.setattr(sb.subprocess, "run", docker)
+    monkeypatch.setattr(sb, "find_docker", lambda: "docker")
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    box = sb.Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit)
+    monkeypatch.setattr(box, "_never_started", lambda docker, result: False)
+    folder = tmp_path / "skills" / "tidy"
+    folder.mkdir(parents=True)
+    (folder / "skill.toml").write_text('name = "tidy"\nversion = "1.0.0"\npurpose = "Tidy a piece of text and say what changed."\n'
+                                       '[inputs]\ntext = "the text"\nstyle = "how to tidy it"\n[permissions]\nvault = "none"\n')
+    (folder / "skill.py").write_text("def run(args):\n    return 'ok'\n")
+    (folder / "test_skill.py").write_text("def test_run():\n    pass\n")
+    manager = SkillManager(tmp_path / "skills", tmp_path / "data", box, audit)
+    manager.approve("tidy", content_hash(folder), "1.0.0", "aura-deps:test", exact=True)
+    skill = next(s for s in manager.scan() if s.name == "tidy")
+    private = "My account number is 12-3456 and the code is plum."
+    manager._run_in_sandbox(skill, "aura-deps:test", {"text": private, "style": "plain"})
+    assert private in handed[-1]  # the skill is handed what it was given
+    log = (tmp_path / "audit.jsonl").read_text()
+    assert "12-3456" not in log and "plum" not in log and '"plain"' not in log
+    row = next(json.loads(line) for line in log.splitlines() if '"code_run"' in line)
+    assert f'"text": "[{len(private)} characters, not recorded]"' in row["code"] and '"style": "[5 characters, not recorded]"' in row["code"]
+    assert "from skill import run" in row["code"]  # still the call that ran, to read beside its exit code
+    # Values that aren't text are named by their kind, and a long input by its length with a separator.
+    said = recorded_call({"n": 7, "on": True, "items": ["a"], "none": None, "big": "x" * 12_345}, host={"big"})
+    for part in ('"n": "[int, not recorded]"', '"on": "[bool, not recorded]"', '"items": "[list, not recorded]"',
+                 '"none": "[NoneType, not recorded]"', '"big": "[filled by Aura, 12,345 characters, not recorded]"'):
+        assert part in said, part
+
+
+def test_a_skills_call_reaches_the_sandbox_by_one_way_only():
+    """Code review, packet 16: three call sites each had to remember to say what the audit keeps. One method now
+    builds the real call and the recorded one together, and nothing else in skills.py hands a call to the sandbox."""
+    import inspect
+
+    from aura import skills
+
+    source = inspect.getsource(skills)
+    assert source.count("CALL.format(") == 2  # in recorded_call, and in the one method that runs a call
+    assert "CALL.format(" in inspect.getsource(skills.SkillManager._run_call)
+    assert "logged=recorded_call(" in inspect.getsource(skills.SkillManager._run_call)
+    assert source.count("self._run_call(") == 3  # no Vault, Vault read, an agent's container
+
+
+def test_a_skill_call_stopped_for_repeating_is_recorded_without_its_input_values():
+    """Packet 16 (security review): three identical failing calls trip the circuit breaker, which writes the call
+    to the audit log as `recursion_halted`. For a skill that row gets input names and lengths, never the values,
+    while the breaker still compares the arguments themselves in memory (their first 800 characters, as before)."""
+    from aura.middleware import RETRY_LIMIT, RecursionCircuitBreaker
+
+    private = "My account number is 12-3456 and the code is plum."
+    failed = ToolMessage("Couldn't run the skill: Docker isn't running.", tool_call_id="1", name="skill_tidy", status="error")
+    breaker = RecursionCircuitBreaker()
+    stopped = None
+    for _ in range(RETRY_LIMIT):
+        stopped = breaker.observe("skill_tidy", {"text": private, "style": "plain", "times": 3}, failed)
+    row = f"{stopped.command} {stopped.attempts} {stopped.message}"  # everything the audit row and the reply hold
+    assert "12-3456" not in row and "plum" not in row and "plain" not in row
+    assert stopped.command == f"skill_tidy(style: 5 characters, text: {len(private)} characters, times: int)"
+    assert len(stopped.attempts) == RETRY_LIMIT and all(a.startswith("skill_tidy(style: 5 characters") for a in stopped.attempts)
+    # Different values are still different calls: the comparison is on what was really sent.
+    breaker = RecursionCircuitBreaker()
+    for n in range(RETRY_LIMIT * 2):
+        assert breaker.observe("skill_tidy", {"text": f"{n:051d}", "style": "plain"}, failed) is None, n
+    # Any other tool is recorded as before.
+    breaker = RecursionCircuitBreaker()
+    for _ in range(RETRY_LIMIT):
+        other = breaker.observe("list_vault", {"path": "notes"}, ToolMessage("Error: nothing", tool_call_id="1", name="list_vault", status="error"))
+    assert other.command == 'list_vault({"path": "notes"})'
 
 
 def test_the_fill_is_set_for_each_skill_call_and_put_back():
