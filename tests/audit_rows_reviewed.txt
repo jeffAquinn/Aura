@@ -1149,6 +1149,28 @@ outcomes.py	record	"hol_outcome_recorded"
 outcomes.py	record	"hol_outcome_recorded"	actor	_clean(proposed_by, 40, self.masker) or "aura"
 outcomes.py	record	"hol_outcome_recorded"	symbol	symbol
 outcomes.py	record	"hol_outcome_recorded"	target	target
+owner_check.py	enrol	"owner_key_enrolled"		
+owner_check.py	enrol	"owner_key_enrolled"	by	"user"
+owner_check.py	enrol	"owner_key_enrolled"	key	new.fingerprint
+owner_check.py	enrol	"owner_key_replace_refused"		
+owner_check.py	enrol	"owner_key_replace_refused"	by	"user"
+owner_check.py	enrol	"owner_key_replace_refused"	enrolled	old.fingerprint
+owner_check.py	enrol	"owner_key_replace_refused"	offered	new.fingerprint
+owner_check.py	enrol	"owner_key_replaced"		
+owner_check.py	enrol	"owner_key_replaced"	by	"user"
+owner_check.py	enrol	"owner_key_replaced"	key	new.fingerprint
+owner_check.py	enrol	"owner_key_replaced"	was	old.fingerprint
+owner_check.py	recover	"owner_key_recovered"		
+owner_check.py	recover	"owner_key_recovered"	by	"user"
+owner_check.py	recover	"owner_key_recovered"	key	new.fingerprint
+owner_check.py	recover	"owner_key_recovered"	was	old.fingerprint
+owner_check.py	recover	"owner_key_recovery_refused"		
+owner_check.py	recover	"owner_key_recovery_refused"	by	"user"
+owner_check.py	recover	"owner_key_recovery_refused"	enrolled	old.fingerprint
+owner_check.py	recover	"owner_key_recovery_refused"	offered	new.fingerprint
+owner_check.py	recovery_code	"owner_key_recovery_code_made"		
+owner_check.py	recovery_code	"owner_key_recovery_code_made"	by	"user"
+owner_check.py	recovery_code	"owner_key_recovery_code_made"	key	key.fingerprint
 permissions.py	_apply	"permission_changed"		
 permissions.py	_apply	"permission_changed"	**	item
 permissions.py	_apply	"permission_not_saved"		

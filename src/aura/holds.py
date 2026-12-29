@@ -406,10 +406,6 @@ class OwnerCases(HoldStore):
             raise ValueError("No such active case.")
 
 
-# The owner command's actions about the owner's key itself, off the Mac. Each asks its own questions.
-KEY_ACTIONS = {"enrol": owner_check.enrol, "recovery-code": owner_check.recovery_code, "recover": owner_check.recover}
-
-
 def main() -> int:
     """Run only from the owner's terminal, on the machine. Never accept a remote confirmation.
 
@@ -435,6 +431,7 @@ def main() -> int:
     action.add_parser("recovery-code")
     action.add_parser("recover")
     args = parser.parse_args()
+    key_actions = ("enrol", "recovery-code", "recover")
     if not sys.stdin.isatty() or not sys.stdout.isatty() or asked_by() != "user" or current_actor() != "aura":
         return 1
     helper = Path(__file__).resolve().parents[2] / "scripts/security-holds.swift"
@@ -444,13 +441,14 @@ def main() -> int:
             if problem := settings.places_problem():  # the same disks the server asks for, before anything is read
                 print(f"aura.holds: {problem}", file=sys.stderr)
                 return 1
-            if args.action in KEY_ACTIONS:
+            if args.action in key_actions:  # about the owner's key itself: each asks its own questions
+                about_key = {"enrol": owner_check.enrol, "recovery-code": owner_check.recovery_code, "recover": owner_check.recover}
                 with acting_as("user"):
-                    return 0 if KEY_ACTIONS[args.action](settings.data_dir, record=AuditLog(settings.audit_log).record) else 1
+                    return 0 if about_key[args.action](settings.data_dir, record=AuditLog(settings.audit_log).record) else 1
             if not owner_check.confirm(settings.data_dir, args.action, args.case if args.action == "release" else "-"):
                 return 1
         else:
-            if args.action in KEY_ACTIONS:
+            if args.action in key_actions:
                 print("On the Mac, macOS asks who you are: there is no key to enrol.", file=sys.stderr)
                 return 1
             if subprocess.run(["/usr/bin/swift", str(helper), args.action], timeout=120, check=False).returncode:

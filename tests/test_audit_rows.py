@@ -48,6 +48,7 @@ WRAPPERS = {
     "llama_server.py": {"_record"},
     "middleware.py": {"_record"},
     "neo_agents.py": {"_record_review"},
+    "owner_check.py": {"record"},  # the owner command hands it the log's record (holds.py main, off the Mac)
     "read_claims.py": {"record"},
     "sandbox_pulls.py": {"_record"},
     "secrets.py": {"record"},
@@ -60,6 +61,7 @@ HANDED_ON = {
     ("brain.py", "positional to ReadClaims"),
     ("brain.py", "positional to SynthesisCheck"),
     ("hol_agent.py", "record="),
+    ("holds.py", "record="),
     ("tools/__init__.py", "audit_record="),
     ("tools/__init__.py", "record="),
     ("tools/web.py", "record="),
