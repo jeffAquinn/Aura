@@ -7,39 +7,66 @@ using Aura.Core;
 
 namespace Aura.Desktop;
 
-/// <summary>The conversation: its lines, the card that waits, and the box the person writes in. It
-/// shows what the conversation's store holds and decides nothing itself: whether a card can be
-/// answered, and whether Allow may be offered, are the store's and the core's to say.</summary>
+/// <summary>The conversation, laid out as the Mac app's panel: the welcome or the transcript, the
+/// card that waits, and the chat box. It shows what the conversation's store holds and decides
+/// nothing itself: whether a card can be answered, and whether Allow may be offered, are the
+/// store's and the core's to say.</summary>
 internal sealed class ChatView : Grid
 {
+    /// <summary>The chat's text size, and the most lines the box shows before it scrolls (the Mac's 15).</summary>
+    private const double TextSize = 15;
+    private const int MaxLines = 15;
+
     private readonly ConversationStore store;
     private readonly Server server;
     private readonly Action turnEnded;
-    private readonly StackPanel lines = new() { Margin = new Thickness(20, 12, 20, 12) };
+    private readonly Action openModels;
+    private readonly StackPanel lines = new() { Margin = new Thickness(14, 12, 14, 12) };
     private readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    private readonly FrameworkElement welcome = Welcome();
     private readonly List<(Shown Line, TextBlock Text)> shown = [];
-    private readonly Border cardPlace = new() { Margin = new Thickness(20, 0, 20, 8) };
-    private readonly StackPanel unsure = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(20, 0, 20, 8), Visibility = Visibility.Collapsed };
-    private readonly TextBox input = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 38, MaxHeight = 160, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FontSize = 14 };
+    private readonly Border cardPlace = new() { Margin = new Thickness(12, 0, 12, 0) };
+    private readonly StackPanel unsure = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 16, 8), Visibility = Visibility.Collapsed };
+    private readonly TextBox input = new()
+    {
+        AcceptsReturn = true,
+        TextWrapping = TextWrapping.Wrap,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        FontSize = TextSize,
+        Background = Brushes.Transparent,
+        BorderThickness = new Thickness(0),
+        Padding = new Thickness(0, 6, 0, 6),
+        MaxHeight = TextSize * 1.35 * MaxLines + 12,
+        VerticalAlignment = VerticalAlignment.Center,
+        SpellCheck = { IsEnabled = true },  // Windows' own, on this machine: nothing is sent until Send
+    };
+    private readonly TextBlock placeholder = new() { FontSize = TextSize, Foreground = Ui.Dim, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock count = new() { FontSize = 11, FontFamily = Ui.Mono, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0), Visibility = Visibility.Collapsed };
+    private readonly TextBlock noRoom = Ui.Text("", 12.5);
+    private readonly TextBlock modelName = new() { FontSize = 11, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 0, 0) };
+    private readonly Button modelChip;
+    private readonly Button structure;
     private readonly Button send;
     private readonly Button stop;
-    private readonly TextBlock room = Ui.Text("", 12, dim: true);
     private string? cardShown;
     private bool wasRunning;
     private bool drawing;
     private bool read;
     private ChatCapacity? capacity;
+    private Models? models;
 
-    public ChatView(ConversationStore store, Server server, Action turnEnded)
+    public ChatView(ConversationStore store, Server server, Action turnEnded, Action openModels)
     {
-        (this.store, this.server, this.turnEnded) = (store, server, turnEnded);
+        (this.store, this.server, this.turnEnded, this.openModels) = (store, server, turnEnded, openModels);
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         scroll.Content = lines;
         Children.Add(scroll);
+        Children.Add(welcome);
 
         unsure.Children.Add(Ui.Text("Aura may be waiting for an answer. Asking the server what waits…", 13, dim: true));
         var ask = Ui.Button("Ask again", async () => await store.AskWhatWaits());
@@ -51,39 +78,22 @@ internal sealed class ChatView : Grid
         SetRow(cardPlace, 2);
         Children.Add(cardPlace);
 
-        send = Ui.Button("Send", Say);
-        stop = Ui.Button("Stop", async () => await store.Stop());
-        stop.Visibility = Visibility.Collapsed;
-        input.PreviewKeyDown += (_, key) =>
-        {
-            // Enter sends; Shift+Enter is a new line.
-            if (key.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
-            {
-                key.Handled = true;
-                Say();
-            }
-        };
-        input.TextChanged += (_, _) => Buttons();
-        var row = new Grid { Margin = new Thickness(20, 0, 20, 14) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        row.Children.Add(input);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(10, 0, 0, 0) };
-        buttons.Children.Add(send);
-        buttons.Children.Add(stop);
-        SetColumn(buttons, 1);
-        row.Children.Add(buttons);
-        room.Margin = new Thickness(2, 4, 0, 0);
-        SetRow(room, 1);
-        row.Children.Add(room);
-        SetRow(row, 3);
-        Children.Add(row);
+        noRoom.Foreground = Ui.Trouble;
+        noRoom.Margin = new Thickness(16, 6, 16, 0);
+        noRoom.Visibility = Visibility.Collapsed;
+        SetRow(noRoom, 3);
+        Children.Add(noRoom);
 
-        // The view listens for as long as its store lives, shown or not. A tab's content is unloaded
-        // each time another tab is shown and loaded again on the way back, so a view that stopped
-        // listening when it was unloaded would never show the next line, or the card that waits.
+        modelChip = ModelChip();
+        structure = StructureMenu();
+        send = Ui.Round(Ui.IconSend, "Send", Say);
+        stop = Ui.Round(Ui.IconStop, "Stop", async () => await store.Stop());
+        stop.Visibility = Visibility.Collapsed;
+        var composer = Composer();
+        SetRow(composer, 4);
+        Children.Add(composer);
+
+        // The view listens for as long as its store lives, shown or not.
         store.Changed += Changed;
         Loaded += async (_, _) =>
         {
@@ -93,9 +103,235 @@ internal sealed class ChatView : Grid
                 read = true;
                 await store.Load();
             }
-            await Room();
+            await Task.WhenAll(Room(), LoadModels());
             input.Focus();
         };
+    }
+
+    /// <summary>The chat box, as the Mac app's: one rounded box in the colour of the person's own
+    /// bubble, holding the model's chip, the text, the lists menu, the count near the limit, and the
+    /// round button that sends or stops.</summary>
+    private Border Composer()
+    {
+        // The text box draws nothing of its own: the rounded box around it is the field.
+        var host = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ContentHost");
+        input.Template = new ControlTemplate(typeof(TextBox)) { VisualTree = host };
+        input.Foreground = Ui.Primary;
+        input.CaretBrush = Ui.Primary;
+        System.Windows.Automation.AutomationProperties.SetName(input, "Ask Aura");
+        input.PreviewKeyDown += (_, key) =>
+        {
+            if (key.Key != Key.Enter || (Keyboard.Modifiers & ~ModifierKeys.Shift) != 0)
+            {
+                return;
+            }
+            // Enter sends. Shift+Enter starts a new line, and the next item in a list. Held down it
+            // repeats, and never sends.
+            key.Handled = true;
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+            {
+                Change(ComposerText.NewLine);
+            }
+            else if (!key.IsRepeat)
+            {
+                Say();
+            }
+        };
+        input.TextChanged += (_, _) => Buttons();
+
+        var row = new Grid();
+        foreach (var width in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto })
+        {
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+        }
+        row.Children.Add(modelChip);
+        var divider = new Border { Width = 1, Height = 26, Background = Ui.Primary, Opacity = 0.5, Margin = new Thickness(5, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        SetColumn(divider, 1);
+        row.Children.Add(divider);
+        var field = new Grid();
+        field.Children.Add(placeholder);
+        field.Children.Add(input);
+        SetColumn(field, 2);
+        row.Children.Add(field);
+        SetColumn(structure, 3);
+        row.Children.Add(structure);
+        SetColumn(count, 4);
+        row.Children.Add(count);
+        var buttons = new Grid { VerticalAlignment = VerticalAlignment.Bottom };
+        buttons.Children.Add(send);
+        buttons.Children.Add(stop);
+        SetColumn(buttons, 5);
+        row.Children.Add(buttons);
+
+        var box = new Border
+        {
+            Child = row,
+            Margin = new Thickness(12),
+            Padding = new Thickness(8, 6, 6, 6),
+            CornerRadius = new CornerRadius(18),
+            Background = Ui.UserBubble,
+            BorderBrush = Ui.Line,
+            BorderThickness = new Thickness(1),
+        };
+        // In a narrower panel the text needs the room; Shift+Enter still works.
+        box.SizeChanged += (_, _) => structure.Visibility = box.ActualWidth >= 400 ? Visibility.Visible : Visibility.Collapsed;
+        box.MouseLeftButtonDown += (_, _) => input.Focus();
+        return box;
+    }
+
+    /// <summary>Which model answers, in the box's left lane: its name, and a menu of the models the
+    /// server lists. Choosing one makes it the Chat role's model, which is what the server keeps;
+    /// the Mac's choice for one conversation alone isn't in the Windows client's routes yet.</summary>
+    private Button ModelChip()
+    {
+        var content = new DockPanel { Margin = new Thickness(7, 0, 7, 0) };
+        var glyph = Ui.Glyph(Ui.IconModel, 11);
+        DockPanel.SetDock(glyph, Dock.Left);
+        content.Children.Add(glyph);
+        content.Children.Add(modelName);
+        modelName.Text = "Model";
+        Button? chip = null;
+        chip = Ui.Plain(content, "Choose the model for your Aura messages", () =>
+        {
+            var menu = ModelMenu();
+            menu.PlacementTarget = chip;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+            menu.IsOpen = true;
+        }, radius: 13);
+        (chip.Width, chip.Height) = (104, 26);
+        chip.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        chip.VerticalAlignment = VerticalAlignment.Bottom;
+        chip.Margin = new Thickness(0, 0, 0, 1);
+        return chip;
+    }
+
+    private static readonly (string Title, Func<Models, IReadOnlyList<string>> Listed, string Provider)[] Sections =
+    [
+        ("Local Ollama", models => models.OllamaModels, "ollama"), ("Local llama.cpp", models => models.LlamacppModels, "llamacpp"),
+        ("Local MLX", models => models.MlxModels, "mlx"), ("Local oMLX", models => models.OmlxModels, "omlx"),
+        ("Anthropic cloud", models => models.AnthropicKeySet ? models.AnthropicModels : [], "anthropic"),
+    ];
+
+    private ContextMenu ModelMenu()
+    {
+        var menu = new ContextMenu();
+        var now = models?.Roles.GetValueOrDefault("chat");
+        if (models is not null)
+        {
+            foreach (var (title, listed, provider) in Sections)
+            {
+                var names = listed(models);
+                if (names.Count == 0)
+                {
+                    continue;
+                }
+                menu.Items.Add(new MenuItem { Header = title, IsEnabled = false });
+                foreach (var name in names)
+                {
+                    var item = new MenuItem { Header = name, IsCheckable = true, IsChecked = now is not null && now.Provider == provider && now.Model == name };
+                    item.Click += async (_, _) => await Choose(new ModelChoice { Provider = provider, Model = name });
+                    menu.Items.Add(item);
+                }
+            }
+            menu.Items.Add(new Separator());
+        }
+        var settings = new MenuItem { Header = "Model settings" };
+        settings.Click += (_, _) => openModels();
+        menu.Items.Add(settings);
+        return menu;
+    }
+
+    private async Task LoadModels()
+    {
+        var (listed, _) = await server.Read<Models>(() => server.Asks.Get("/v1/models"));
+        if (listed is not null)
+        {
+            ShowModels(listed);
+        }
+    }
+
+    private void ShowModels(Models listed)
+    {
+        models = listed;
+        var chat = listed.Roles.GetValueOrDefault("chat");
+        modelName.Text = chat is null ? "Model" : Short(chat.Model);
+        modelChip.ToolTip = chat is null ? "Choose the model for your Aura messages" : $"{chat.Model}: choose the model for your Aura messages";
+    }
+
+    /// <summary>A long model name, shortened in the middle so its family and size stay readable.</summary>
+    private static string Short(string name, int length = 12)
+    {
+        if (name.Length <= length)
+        {
+            return name;
+        }
+        var head = (length - 1) / 2;
+        return $"{name[..head]}…{name[^(length - 1 - head)..]}";
+    }
+
+    private async Task Choose(ModelChoice choice)
+    {
+        if (models is null || store.Running)
+        {
+            return;
+        }
+        var roles = models.Roles.ToDictionary(role => role.Key, role => role.Key == "chat" ? choice : role.Value);
+        var (saved, trouble) = await server.Read<Models>(() => server.Asks.ChooseModels(roles));
+        if (saved is null)
+        {
+            MessageBox.Show(Window.GetWindow(this), trouble ?? "The model wasn't changed.", "Aura", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        ShowModels(saved);
+        await Room();
+    }
+
+    /// <summary>New lines and lists by mouse, for the text at the caret or selected.</summary>
+    private Button StructureMenu()
+    {
+        var menu = new ContextMenu();
+        void Add(string name, Func<string, int, int, ComposerText.Edit> make)
+        {
+            var item = new MenuItem { Header = name };
+            item.Click += (_, _) => Change(make);
+            menu.Items.Add(item);
+        }
+        Add("New line (Shift+Enter)", ComposerText.NewLine);
+        Add("New paragraph", ComposerText.NewParagraph);
+        menu.Items.Add(new Separator());
+        Add("Bulleted list", (text, start, length) => ComposerText.List(ComposerText.ListKind.Bullets, text, start, length));
+        Add("Numbered list", (text, start, length) => ComposerText.List(ComposerText.ListKind.Numbers, text, start, length));
+        Button? button = null;
+        button = Ui.Plain(Ui.Glyph(Ui.IconList, 13), "New lines and lists", () =>
+        {
+            menu.PlacementTarget = button;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+            menu.IsOpen = true;
+        });
+        (button.Width, button.Height) = (26, 26);
+        button.VerticalAlignment = VerticalAlignment.Bottom;
+        button.Margin = new Thickness(2, 0, 0, 1);
+        return button;
+    }
+
+    /// <summary>Through the box's own editor, so the caret and undo follow. The box ends its lines
+    /// with a return and a line feed; the edit is worked out on the text with line feeds alone.</summary>
+    private void Change(Func<string, int, int, ComposerText.Edit> make)
+    {
+        if (!input.IsEnabled)
+        {
+            return;
+        }
+        var raw = input.Text;
+        var (start, plain) = ComposerText.Plain(raw, input.SelectionStart);
+        var (end, _) = ComposerText.Plain(raw, input.SelectionStart + input.SelectionLength);
+        var edit = make(plain, start, end - start);
+        var (from, to) = (ComposerText.Raw(raw, edit.Start), ComposerText.Raw(raw, edit.Start + edit.Length));
+        var written = edit.Text.Replace("\n", "\r\n", StringComparison.Ordinal);
+        input.Focus();
+        input.Select(from, to - from);
+        input.SelectedText = written;
+        input.Select(from + written.Length, 0);
     }
 
     /// <summary>The store changed, on whatever thread: draw once, on the window's own.</summary>
@@ -119,13 +355,20 @@ internal sealed class ChatView : Grid
         });
     }
 
+    private string Draft => input.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
+
+    /// <summary>The most the server takes in one message with this model, or null where it keeps no limit.</summary>
+    private int? Limit => capacity?.MaxCharacters;
+
+    private bool CanSend => !store.Running && store.Waiting is null && !store.Unsure && Draft.Length > 0 && (Limit is not { } limit || input.Text.Length <= limit);
+
     private async void Say()
     {
-        var text = input.Text.Trim();
-        if (text.Length == 0 || store.Running || store.Waiting is not null || store.Unsure)
+        if (!CanSend)
         {
             return;
         }
+        var text = Draft;
         input.Clear();
         try
         {
@@ -182,10 +425,16 @@ internal sealed class ChatView : Grid
             }
         }
         var running = store.Running;
+        // The welcome stands in for an empty conversation, as on the Mac.
+        var empty = now.Count == 0 && !running && card is null;
+        welcome.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        scroll.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         unsure.Visibility = store.Unsure && !running ? Visibility.Visible : Visibility.Collapsed;
         stop.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         send.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
         input.IsEnabled = card is null;
+        structure.IsEnabled = card is null;
+        modelChip.IsEnabled = !running && card is null;
         Buttons();
         RoomText();
         if (wasRunning && !running)
@@ -196,7 +445,25 @@ internal sealed class ChatView : Grid
         wasRunning = running;
     }
 
-    private void Buttons() => send.IsEnabled = !store.Running && store.Waiting is null && !store.Unsure && input.Text.Trim().Length > 0;
+    private void Buttons()
+    {
+        send.IsEnabled = CanSend;
+        placeholder.Text = store.Waiting is not null ? "Answer the approval request first" : "Ask Aura…";
+        placeholder.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        // Shown near the limit only, as on the Mac.
+        var written = input.Text.Length;
+        if (Limit is { } limit && limit > 0 && written > 0 && written >= limit * 4 / 5)
+        {
+            count.Text = $"{written:N0} / {limit:N0}";
+            count.Foreground = written > limit ? Ui.Trouble : Ui.Dim;
+            count.ToolTip = "Available input adapts to the loaded model's context window and reply headroom.";
+            count.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            count.Visibility = Visibility.Collapsed;
+        }
+    }
 
     /// <summary>How much the person can write in the next message, as the server counts it.</summary>
     private async Task Room()
@@ -209,52 +476,111 @@ internal sealed class ChatView : Grid
         }
     }
 
-    /// <summary>The line under the box: the room last counted, and whether a card waits now.</summary>
+    /// <summary>The room last counted: the box takes no more than the transport does, and a model with
+    /// no room for a message at all is said above the box.</summary>
     private void RoomText()
     {
         if (capacity is null)
         {
             return;
         }
-        var most = Math.Min(capacity.MaxCharacters ?? capacity.TransportMaxCharacters, capacity.TransportMaxCharacters);
-        input.MaxLength = Math.Max(0, most);  // none where the server counts no room: the person can still write, and the server says why it won't take it
-        room.Text = most > 0
-            ? $"{capacity.Model} · up to {most:N0} characters in a message" + (store.Waiting is null ? "" : " · answer the request above before writing")
-            : $"{capacity.Model} · the server counts no room for a message with this model: its context is too small for Aura. Choose another under Models.";
+        input.MaxLength = Math.Max(0, capacity.TransportMaxCharacters);
+        var none = Math.Min(capacity.MaxCharacters ?? capacity.TransportMaxCharacters, capacity.TransportMaxCharacters) <= 0;
+        noRoom.Text = none ? $"The server counts no room for a message with {capacity.Model}: its context is too small for Aura. Choose another model." : "";
+        noRoom.Visibility = none ? Visibility.Visible : Visibility.Collapsed;
+        Buttons();
     }
 
+    /// <summary>Whenever the conversation is empty: Aura's portrait and a short greeting, in the
+    /// Mac app's own words.</summary>
+    private static FrameworkElement Welcome()
+    {
+        var all = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(24, 12, 24, 12) };
+        var portrait = Ui.Portrait(80, aura: true);
+        portrait.HorizontalAlignment = HorizontalAlignment.Center;
+        all.Children.Add(portrait);
+        var hello = Ui.Text("Hi, I'm Aura.", 22, bold: true);
+        hello.HorizontalAlignment = HorizontalAlignment.Center;
+        hello.Margin = new Thickness(0, 18, 0, 18);
+        all.Children.Add(hello);
+        var points = new StackPanel();
+        foreach (var point in new[]
+        {
+            "A Framework for turning complex ideas into reality.",
+            "A self-governing ecosystem where multi-agent teams navigate complex logic and sustained execution.",
+            "Designed to reduce the friction of building software.",
+        })
+        {
+            var line = Ui.Text($"•  {point}", 13.5, dim: true);
+            line.TextAlignment = TextAlignment.Center;
+            line.Margin = new Thickness(0, 5, 0, 5);
+            points.Children.Add(line);
+        }
+        all.Children.Add(new Border
+        {
+            Child = points,
+            Padding = new Thickness(20, 15, 20, 15),
+            MaxWidth = 520,
+            CornerRadius = new CornerRadius(18),
+            Background = Ui.Surface,
+            BorderBrush = Ui.Line,
+            BorderThickness = new Thickness(1),
+        });
+        return new ScrollViewer { Content = all, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    /// <summary>One line of the conversation. The person's is at the right and Aura's at the left,
+    /// each beside its portrait, in the Mac app's bubbles; what Aura is doing, and trouble, are
+    /// plain lines.</summary>
     private static (FrameworkElement Box, TextBlock Text) Bubble(Shown line)
     {
-        var text = new TextBlock { Text = line.Text.TrimEnd(), TextWrapping = TextWrapping.Wrap, FontSize = 14 };  // a model often ends on blank lines
-        var box = new Border { Child = text, Padding = new Thickness(12, 8, 12, 8), CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 4, 0, 4), MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left };
-        switch (line.Kind)
-        {
-            case "user":
-                box.HorizontalAlignment = HorizontalAlignment.Right;
-                box.Background = Ui.Paint("AccentFillColorDefaultBrush", SystemColors.HighlightBrush);
-                text.Foreground = Ui.Paint("TextOnAccentFillColorPrimaryBrush", SystemColors.HighlightTextBrush);
-                break;
-            case "aura":
-                box.Background = Ui.Paint("CardBackgroundFillColorDefaultBrush", Brushes.Transparent);
-                box.BorderBrush = Ui.Line;
-                box.BorderThickness = new Thickness(1);
-                break;
-            case "trouble":
-                text.Foreground = Ui.Trouble;
-                box.BorderBrush = Ui.Trouble;
-                box.BorderThickness = new Thickness(1);
-                break;
-            default:  // status: what Aura is doing
-                text.Foreground = Ui.Dim;
-                text.FontSize = 12.5;
-                box.Padding = new Thickness(12, 2, 12, 2);
-                box.Margin = new Thickness(0, 1, 0, 1);
-                break;
-        }
-        var copy = new MenuItem { Header = "Copy" };
+        var text = new TextBlock { Text = line.Text.TrimEnd(), TextWrapping = TextWrapping.Wrap, FontSize = TextSize };  // a model often ends on blank lines
+        var copy = new MenuItem { Header = "Copy Message" };
         copy.Click += (_, _) => Clipboard.SetText(text.Text);
-        box.ContextMenu = new ContextMenu { Items = { copy } };
-        return (box, text);
+        var menu = new ContextMenu { Items = { copy } };
+        if (line.Kind is not ("user" or "aura"))
+        {
+            text.FontSize = line.Kind == "trouble" ? TextSize * 0.92 : 12.5;
+            text.Foreground = line.Kind == "trouble" ? Ui.Wait : Ui.Dim;
+            text.Margin = new Thickness(38, line.Kind == "trouble" ? 6 : 1, 8, line.Kind == "trouble" ? 6 : 1);
+            text.ContextMenu = menu;
+            return (text, text);
+        }
+        var mine = line.Kind == "user";
+        var bubble = new Border
+        {
+            Child = text,
+            Padding = new Thickness(14, 9, 14, 9),
+            CornerRadius = new CornerRadius(16),
+            Background = mine ? Ui.UserBubble : Ui.AuraBubble,
+            BorderBrush = Ui.Line,
+            BorderThickness = new Thickness(1),
+            ContextMenu = menu,
+        };
+        var row = new DockPanel { Margin = new Thickness(0, 5, 0, 5), HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left, LastChildFill = true };
+        var portrait = Ui.Portrait(28, aura: !mine);
+        portrait.Margin = new Thickness(0, 0, 8, 0);
+        DockPanel.SetDock(portrait, Dock.Left);
+        row.Children.Add(portrait);
+        if (mine)
+        {
+            row.Margin = new Thickness(40, 5, 0, 5);  // the person's own never reach the left edge
+            row.Children.Add(bubble);
+            return (row, text);
+        }
+        // Aura's reply can be copied with one press, shown while the pointer is over it.
+        var copied = Ui.Plain(Ui.Glyph(Ui.IconCopy, 12), "Copy this reply", () => Clipboard.SetText(text.Text));
+        (copied.Width, copied.Height) = (24, 24);
+        copied.VerticalAlignment = VerticalAlignment.Bottom;
+        copied.Margin = new Thickness(4, 0, 0, 0);
+        copied.Opacity = 0;
+        DockPanel.SetDock(copied, Dock.Right);
+        row.Children.Add(copied);
+        row.Children.Add(bubble);
+        row.Background = Brushes.Transparent;
+        row.MouseEnter += (_, _) => copied.Opacity = 1;
+        row.MouseLeave += (_, _) => copied.Opacity = 0;
+        return (row, text);
     }
 
     /// <summary>The card that waits, as the person is asked: each action in the server's own words, a
@@ -307,7 +633,7 @@ internal sealed class ChatView : Grid
         {
             all.Children.Add(Ui.Text("This asks to start a plan whose steps couldn't be shown here, so it can only be denied.", 13, dim: true));
         }
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
+        var buttons = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
         var deny = Ui.Button(card.Actions.Count > 1 ? "Deny all" : "Deny", () => Answer(() => store.Deny(card)));
         var allow = Ui.Button(card.Actions.Count > 1 ? "Allow all" : "Allow", () => Answer(() => store.Allow(card)));
         allow.IsEnabled = may;
@@ -322,12 +648,12 @@ internal sealed class ChatView : Grid
         all.Children.Add(buttons);
         var panel = new Border
         {
-            Child = new ScrollViewer { Content = all, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 420 },
+            Child = new ScrollViewer { Content = all, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 360 },
             Padding = new Thickness(16, 12, 16, 14),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(16),
             BorderThickness = new Thickness(2),
             BorderBrush = Ui.Paint("SystemFillColorCautionBrush", Brushes.DarkOrange),
-            Background = Ui.Paint("CardBackgroundFillColorDefaultBrush", Brushes.Transparent),
+            Background = Ui.Surface,
         };
         panel.Loaded += (_, _) => deny.Focus();  // Enter and Space, with nothing else pressed, deny
         return panel;

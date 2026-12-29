@@ -42,6 +42,139 @@ internal static class Ui
         return button;
     }
 
+    /// <summary>Windows' own icons (Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets before it).</summary>
+    public static readonly FontFamily Icons = new("Segoe Fluent Icons, Segoe MDL2 Assets");
+
+    public const string IconSend = "\uE74A", IconStop = "\uE71A", IconCompose = "\uE70F", IconMore = "\uE712", IconList = "\uE8FD",
+        IconModel = "\uE950", IconChat = "\uE8BD", IconOpen = "\uE73E", IconArchive = "\uE7B8", IconRestore = "\uE7A7", IconDelete = "\uE74D",
+        IconPerson = "\uE77B", IconCopy = "\uE8C8", IconOffline = "\uE945";
+
+    public static Brush Accent => Paint("AccentFillColorDefaultBrush", SystemColors.HighlightBrush);
+
+    public static Brush Primary => Paint("TextFillColorPrimaryBrush", SystemColors.ControlTextBrush);
+
+    public static Brush Surface => Paint("CardBackgroundFillColorDefaultBrush", Brushes.Transparent);
+
+    /// <summary>The colours of the Mac app's bubbles, as it ships them: the person's in indigo and
+    /// Aura's in violet, each a quarter solid, so the text keeps the theme's own colour.</summary>
+    public static readonly Brush UserBubble = Frozen(Color.FromArgb(0x40, 0x4F, 0x46, 0xE5));
+    public static readonly Brush AuraBubble = Frozen(Color.FromArgb(0x40, 0x7C, 0x4D, 0xFF));
+    public static readonly Brush Go = Frozen(Color.FromRgb(0x2E, 0xA0, 0x43));
+    public static readonly Brush Wait = Frozen(Color.FromRgb(0xE0, 0x8A, 0x00));
+    public static readonly Brush Faint = Frozen(Color.FromArgb(0x59, 0x80, 0x80, 0x80));
+
+    private static SolidColorBrush Frozen(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    public static TextBlock Glyph(string icon, double size = 15) => new()
+    {
+        Text = icon,
+        FontFamily = Icons,
+        FontSize = size,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    /// <summary>A button drawn as its content alone, on a background of its own with rounded corners.</summary>
+    private static ControlTemplate Bare(double radius)
+    {
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius));
+        border.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        border.SetBinding(Border.PaddingProperty, new System.Windows.Data.Binding("Padding") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        var content = new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetBinding(FrameworkElement.HorizontalAlignmentProperty, new System.Windows.Data.Binding("HorizontalContentAlignment") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        content.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        border.AppendChild(content);
+        return new ControlTemplate(typeof(Button)) { VisualTree = border };
+    }
+
+    /// <summary>A button with no frame: its content, a faint background under the pointer, and
+    /// fainter content while it can't be pressed.</summary>
+    public static Button Plain(object content, string tip, Action pressed, double radius = 6)
+    {
+        var button = new Button
+        {
+            Content = content,
+            ToolTip = tip,
+            Template = Bare(radius),
+            Background = Brushes.Transparent,
+            Foreground = Primary,
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            FocusVisualStyle = null,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(button, tip);
+        button.Click += (_, _) => pressed();
+        button.MouseEnter += (_, _) => button.Background = Faint;
+        button.MouseLeave += (_, _) => button.Background = Brushes.Transparent;
+        button.IsEnabledChanged += (_, _) => button.Opacity = button.IsEnabled ? 1 : 0.4;
+        return button;
+    }
+
+    /// <summary>One of the header's controls: every icon the same size and weight, as on the Mac.</summary>
+    public static Button HeaderIcon(string icon, string tip, Action pressed)
+    {
+        var glyph = Glyph(icon);
+        glyph.Opacity = 0.72;
+        var button = Plain(glyph, tip, pressed);
+        (button.Width, button.Height) = (28, 28);
+        return button;
+    }
+
+    /// <summary>The chat box's round buttons: a white icon on the accent colour, grey while it can't be pressed.</summary>
+    public static Button Round(string icon, string tip, Action pressed)
+    {
+        var glyph = Glyph(icon, 12);
+        glyph.Foreground = Brushes.White;
+        glyph.FontWeight = FontWeights.Bold;
+        var button = new Button
+        {
+            Content = glyph,
+            ToolTip = tip,
+            Template = Bare(14),
+            Background = Accent,
+            Width = 28,
+            Height = 28,
+            Margin = new Thickness(3, 0, 3, 0),
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Cursor = System.Windows.Input.Cursors.Hand,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(button, tip);
+        button.Click += (_, _) => pressed();
+        button.IsEnabledChanged += (_, _) => button.Background = button.IsEnabled ? Accent : Faint;
+        return button;
+    }
+
+    /// <summary>A portrait's place: a circle with a mark in it. Aura's is her sparkle, as on the Mac
+    /// where no picture is set.</summary>
+    public static Border Portrait(double size, bool aura)
+    {
+        var mark = aura
+            ? new TextBlock { Text = "✦", FontSize = size * 0.56, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Brushes.White }
+            : Glyph(IconPerson, size * 0.5);
+        if (!aura)
+        {
+            mark.Foreground = Brushes.White;
+        }
+        return new Border
+        {
+            Width = size,
+            Height = size,
+            CornerRadius = new CornerRadius(size / 2),
+            Background = aura ? Frozen(Color.FromRgb(0x7C, 0x4D, 0xFF)) : Frozen(Color.FromRgb(0x4F, 0x46, 0xE5)),
+            Child = mark,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
     /// <summary>Text the person can select and copy, and can't change.</summary>
     public static TextBox Shown(string text = "") => new()
     {

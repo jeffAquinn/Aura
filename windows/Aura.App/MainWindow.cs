@@ -7,16 +7,17 @@ using Aura.Core;
 namespace Aura.Desktop;
 
 /// <summary>The app's one window. It starts the server inside WSL, as the PC's proofs did, holds
-/// the server's pipe for as long as the window is open, and shows the conversation, the saved
-/// chats and the other views over the client's stores.
+/// the server's pipe for as long as the window is open, and shows the panel the Mac app shows: the
+/// header, the conversation and the chat box, over the client's stores. The other views open from
+/// the header's ⋯ menu, each in a window of its own.
 ///
-/// Today the server is started for a scratch run: scratch folders in the distro and keys kept in
-/// memory (docs/windows-pc-setup.md). Keeping real keys, and placing a hold, are not built.</summary>
+/// Today the server is started with scratch folders in the distro (docs/windows-pc-setup.md).</summary>
 internal sealed class MainWindow : Window
 {
     private readonly Grid root = new();
     private readonly DispatcherTimer watch = new() { Interval = TimeSpan.FromSeconds(5) };
-    private readonly TextBlock state = Ui.Text("", 12.5, dim: true);
+    private readonly Dictionary<string, Window> panels = [];
+    private HeaderView? header;
     private ServerHost? host;
     private ServerLink? link;
     private ConversationStore? conversation;
@@ -28,10 +29,16 @@ internal sealed class MainWindow : Window
     public MainWindow()
     {
         Title = "Aura";
-        Width = 1180;
-        Height = 780;
-        MinWidth = 760;
-        MinHeight = 520;
+        // The Mac panel's size and its smallest, and its place: against the edge of the screen where
+        // the system's own icons are (there the menu bar, here the taskbar's corner).
+        Width = 420;
+        Height = 620;
+        MinWidth = 360;
+        MinHeight = 440;
+        var screen = SystemParameters.WorkArea;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = screen.Right - Width - 12;
+        Top = screen.Bottom - Height - 12;
         Content = root;
         Loaded += async (_, _) => await Start();
         Closing += Leaving;
@@ -82,9 +89,11 @@ internal sealed class MainWindow : Window
             Stopped(fault.Message, "");
             return;
         }
+        var mine = host;
         void Gone()
         {
-            if (!leaving && host is { } stopped)
+            // Only while it is still this window's server: after a restart the one that stopped is the old one.
+            if (!leaving && host is { } stopped && ReferenceEquals(stopped, mine))
             {
                 var said = stopped.Said;
                 LetGo();
@@ -107,37 +116,75 @@ internal sealed class MainWindow : Window
         await Watch();
     }
 
+    /// <summary>The panel, as the Mac app lays it out: the header, the conversation, and the chat box.
+    /// Aura's other views are windows of their own, opened from the header's ⋯ menu.</summary>
     private void Shell(ConversationStore conversation, ChatsStore chats, Server server)
     {
         var all = new DockPanel();
-        var top = new StackPanel { Margin = new Thickness(16, 8, 16, 8) };
-        state.TextWrapping = TextWrapping.NoWrap;
-        state.TextTrimming = TextTrimming.CharacterEllipsis;
-        var notice = Ui.Text(Notice(), 12.5, dim: true);
+        // Items here have no "…" at the end, including ones added later (the user, 2026-12-21).
+        header = new HeaderView(conversation, chats,
+        [
+            new("Models", () => Open("Models", () => new ModelsView(server), 760, 520)),
+            new("Keys", () => Open("Keys", () => new KeysView(keys), 720, 520)),
+            null,
+            new("Changes", () => Open("Changes", () => new ChangesView(server), 1040, 680)),
+            new("Sites", () => Open("Sites", () => new SitesView(server), 640, 520)),
+            new("Owner check", () => Open("Owner check", () => new OwnerCheckView(new HelloKey()), 760, 620)),
+            new("Status and settings", () => Open("Status and settings", () => new MoreView(server), 820, 620)),
+            null,
+            new("Restart Aura Server", Restart),
+        ]);
+        DockPanel.SetDock(header, Dock.Top);
+        all.Children.Add(header);
+
+        // What this run keeps and where. The Mac has no such line: it is here while the PC runs on scratch folders.
+        var notice = Ui.Text(Notice(), 11.5, dim: true);
         notice.TextWrapping = TextWrapping.NoWrap;
         notice.TextTrimming = TextTrimming.CharacterEllipsis;
-        (state.Parent as Panel)?.Children.Remove(state);  // a second start: it is still in the first shell
-        top.Children.Add(state);
-        top.Children.Add(notice);
-        DockPanel.SetDock(top, Dock.Top);
-        all.Children.Add(top);
+        notice.ToolTip = Notice();
+        notice.Margin = new Thickness(16, 4, 16, 0);
+        DockPanel.SetDock(notice, Dock.Top);
+        all.Children.Add(notice);
 
-        var side = new Border { Width = 290, BorderBrush = Ui.Line, BorderThickness = new Thickness(0, 1, 1, 0), Child = new ChatsPane(chats) };
-        DockPanel.SetDock(side, Dock.Left);
-        all.Children.Add(side);
-
-        var tabs = new TabControl { BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = Ui.Line };
-        tabs.Items.Add(new TabItem { Header = "Chat", Content = new ChatView(conversation, server, () => _ = chats.Load()) });
-        tabs.Items.Add(new TabItem { Header = "Changes", Content = new ChangesView(server) });
-        tabs.Items.Add(new TabItem { Header = "Sites", Content = new SitesView(server) });
-        tabs.Items.Add(new TabItem { Header = "Models", Content = new ModelsView(server) });
-        tabs.Items.Add(new TabItem { Header = "Keys", Content = new KeysView(keys) });
-        tabs.Items.Add(new TabItem { Header = "Owner check", Content = new OwnerCheckView(new HelloKey()) });
-        tabs.Items.Add(new TabItem { Header = "More", Content = new MoreView(server) });
-        all.Children.Add(tabs);
-
+        all.Children.Add(new ChatView(conversation, server, () => _ = chats.Load(), () => Open("Models", () => new ModelsView(server), 760, 520)));
         root.Children.Clear();
         root.Children.Add(all);
+    }
+
+    /// <summary>One of Aura's other views, in a window of its own: brought forward where it is already open.</summary>
+    private void Open(string name, Func<FrameworkElement> make, double width, double height)
+    {
+        if (panels.TryGetValue(name, out var open))
+        {
+            if (open.WindowState == WindowState.Minimized)
+            {
+                open.WindowState = WindowState.Normal;
+            }
+            open.Activate();
+            return;
+        }
+        var window = new Window { Title = $"Aura · {name}", Owner = this, Width = width, Height = height, MinWidth = 420, MinHeight = 320, WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = make() };
+        window.Closed += (_, _) => panels.Remove(name);
+        panels[name] = window;
+        window.Show();
+    }
+
+    /// <summary>The ⋯ menu's last item, as on the Mac: asked first, and never over a request that waits.</summary>
+    private async void Restart()
+    {
+        if (conversation?.Waiting is not null)
+        {
+            MessageBox.Show(this, "A request waits for your answer. Answer it first, then restart the server.", "Aura", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var asked = MessageBox.Show(this, "Restart Aura Server?\n\nThis temporarily disconnects Aura and interrupts active sessions.", "Aura",
+            MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+        if (asked != MessageBoxResult.OK)
+        {
+            return;
+        }
+        LetGo();
+        await Start();
     }
 
     /// <summary>What the server says of itself, every few seconds. Where it says a request waits and
@@ -153,14 +200,11 @@ internal sealed class MainWindow : Window
         try
         {
             var (health, trouble) = await server.Read<Health>(() => server.Asks.Get("/v1/health"));
+            header?.Show(health, health is null ? trouble ?? "The server isn't answering." : null);
             if (health is null)
             {
-                state.Text = trouble ?? "The server isn't answering.";
                 return;
             }
-            var runtime = health.RuntimeHealth is { } how && how.State != "ok" && how.Detail.Length > 0 ? $" · {how.Detail}" : "";
-            state.Text = $"{health.Model}{(health.ModelLoaded == false ? " (not loaded)" : "")} · {(health.AwaitingApproval ? "waiting for your answer" : health.Busy ? "working" : "ready")}{runtime}";
-            state.ToolTip = $"{state.Text}\nVault: {health.Vault}\nSearch: {health.SearchMode}";
             if (health.AwaitingApproval && !conversation.Running && !conversation.Unsure && conversation.Waiting is null)
             {
                 await conversation.AskWhatWaits();
@@ -174,7 +218,11 @@ internal sealed class MainWindow : Window
 
     private void Waiting(string what, string more)
     {
-        var panel = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 560 };
+        var panel = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 560, Margin = new Thickness(24) };
+        var portrait = Ui.Portrait(80, aura: true);
+        portrait.HorizontalAlignment = HorizontalAlignment.Center;
+        portrait.Margin = new Thickness(0, 0, 0, 18);
+        panel.Children.Add(portrait);
         panel.Children.Add(Ui.Text(what, 18, bold: true));
         var note = Ui.Text(more, 13, dim: true);
         note.Margin = new Thickness(0, 8, 0, 16);
@@ -251,6 +299,11 @@ internal sealed class MainWindow : Window
     private void LetGo()
     {
         watch.Stop();
+        foreach (var panel in panels.Values.ToList())
+        {
+            panel.Close();  // each shows a server that is going
+        }
+        header = null;
         link?.Dispose();
         host?.Dispose();
         (link, host, conversation, server) = (null, null, null, null);
