@@ -34,11 +34,37 @@ STOP = frozenset({"a", "an", "and", "are", "as", "at", "be", "by", "can", "do", 
                   "why", "will", "with", "you", "your"})  # fmt: skip
 NEEDS_SCRIPT = re.compile(r"(?:enable|requires?|need(?:s)? to enable|turn on) (?:javascript|js\b)|javascript is (?:disabled|required)",
                           re.IGNORECASE)  # fmt: skip
-# What a page says when it stands in for the one asked for and wants the reader shown to be a person. Only a
-# page of very little text is judged by it: an article may say any of this.
+# What a page says when it stands in for the one asked for and wants the reader shown to be a person. On a page
+# of very little text one such phrase is enough, wherever it stands, a link's label included (BOT_CHECK). A
+# check's page can run a little longer, with a line about the connection and an id (packet 34): up to
+# SHORT_CHARS of the page's own words, two different ones of the phrases only such a page says are asked for
+# (CHECK_PHRASES). "Security check" and "captcha" are not among those: a page of help for signing in says both.
+SHORT_CHARS = 600
 BOT_CHECK = re.compile(r"just a moment|checking your browser|(?:verify(?:ing)?|confirm) (?:that )?you are (?:a )?human|"
                        r"are you a robot|not a robot|press (?:and|&) hold|attention required|security check|captcha|"
                        r"cookies to continue", re.IGNORECASE)  # fmt: skip
+CHECK_PHRASES = tuple(re.compile(phrase, re.IGNORECASE) for phrase in (
+    r"just a moment", r"checking your browser", r"(?:verify(?:ing)?|confirm) (?:that )?you are (?:a )?human",
+    r"are you a robot|not a robot", r"press (?:and|&) hold", r"attention required", r"cookies to continue",
+    r"review the security of your connection", r"\bray id:? ?[0-9a-f]{8,}"))  # fmt: skip
+# What a short page says when the site has no such page but answers as if it had (a "not found" page sent with
+# 200). Each phrase is about this page: "this page", "that URL", "the requested link"... "Our office has moved",
+# "your file has been deleted", "the export link has been removed", "a page that has been deleted stays in the
+# bin" and "can't find the right page?" say nothing of the kind (Aura's two reviews of packet 34). Or a line of
+# the page is nothing but "404" or "Not found" ("# 404 Squadron" is not one). Judged a line at a time on the
+# page's own words, without the labels of its links: a menu ahead of the message doesn't hide it, and a phrase
+# can't be pieced together from a heading and the sentence after it. Only the lines that begin in the page's
+# opening are judged, and only where its own words are few, since an article about the 404 status is long.
+OPENING_CHARS = 200
+_THING = r"(?:page|url|link|document|resource|content)"
+_THIS = r"\b(?:this|that|the(?: requested)?) "
+_CANT = r"(?:could ?n[o'\u2019]t|can(?:['\u2019]t| ?not)|unable to|did ?n[o'\u2019]t)"
+NOT_FOUND = re.compile(
+    rf"{_THIS}{_THING}\b[^.!?]{{0,60}}?(?:not found|{_CANT} be found|does ?n[o'\u2019]t exist|no longer exists?|"
+    rf"is (?:no longer|not|n[o'\u2019]t) available|(?:has|have|may have) (?:been )?(?:moved|removed|deleted))|"
+    rf"{_CANT}(?: seem to)? find {_THIS}{_THING}\b(?![^.!?]{{0,80}}\?)", re.IGNORECASE)  # fmt: skip
+NOT_FOUND_LINE = re.compile(r"^(?:#+[ \t]+)?(?:(?:error[ \t]*)?404(?:[ \t]*[-:\u2013\u2014]?[ \t]*(?:error|(?:page[ \t]+)?not[ \t]+found))?|"
+                            r"(?:page[ \t]+)?not[ \t]+found)[ \t]*[.!]?[ \t]*$", re.IGNORECASE)  # fmt: skip
 # A bounded, possessive label: a page of "[" with no "]" can't make this look again and again (code review).
 LINK = re.compile(r"\[([^\]\n]{0,300}+)\]\([^)\s]{0,2000}+\)")
 
@@ -142,7 +168,7 @@ def _text(markdown: object) -> str:
 
 def quality(markdown: str) -> list[str]:
     """What is wrong with a read page, in plain words, or [] when nothing is: 'very little text',
-    'mostly links', 'may need JavaScript', 'may be a bot check'."""
+    'mostly links', 'may need JavaScript', 'may be a bot check', "may be a 'not found' page"."""
     text = _text(markdown)
     labels = LINK.findall(text)
     visible = " ".join(LINK.sub(lambda m: m.group(1), text).split())
@@ -153,9 +179,32 @@ def quality(markdown: str) -> list[str]:
         flags.append("mostly links")
     if flags == ["very little text"] and NEEDS_SCRIPT.search(visible):
         flags.append("may need JavaScript")
-    if "very little text" in flags and BOT_CHECK.search(visible):
+    prose = " ".join(LINK.sub(" ", text).split())  # the page's own words, without its links' labels
+    if "very little text" in flags and BOT_CHECK.search(visible):  # as shipped: one phrase, a link's label included
         flags.append("may be a bot check")
+    elif len(prose) < SHORT_CHARS:
+        if sum(bool(phrase.search(prose)) for phrase in CHECK_PHRASES) >= 2:
+            flags.append("may be a bot check")
+        elif _says_not_found(LINK.sub(" ", text)):
+            flags.append("may be a 'not found' page")
     return flags
+
+
+def _says_not_found(words: str) -> bool:
+    """Does a short page say, in its opening, that it is not the page asked for? `words`: the page without the
+    labels of its links, line breaks kept. A line at a time, and only lines that begin within OPENING_CHARS of
+    the page's own words."""
+    seen = 0
+    for line in words.splitlines():
+        line = " ".join(line.split())
+        if not line:
+            continue
+        if seen >= OPENING_CHARS:
+            break
+        if NOT_FOUND_LINE.search(line) or NOT_FOUND.search(line):
+            return True
+        seen += len(line) + 1
+    return False
 
 
 def _runs(markdown: object) -> set[tuple[str, ...]]:

@@ -47,7 +47,8 @@
   "name": "error page",
   "markdown": "# 404\n\nPage not found. [Home](/)",
   "flags": [
-   "very little text"
+   "very little text",
+   "may be a 'not found' page"
   ]
  }
 ]

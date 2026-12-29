@@ -360,19 +360,19 @@ developer/web_reader.py	_read	"container_started"	allowed_hosts	list(hosts)
 developer/web_reader.py	_read	"container_started"	container	name
 developer/web_reader.py	_read	"container_started"	kind	"web_reader"
 developer/web_reader.py	_read	"container_started"	read	kind
-developer/web_reader.py	_read	"web_read"		
-developer/web_reader.py	_read	"web_read"	allowed	outcome.allowed
-developer/web_reader.py	_read	"web_read"	denied	outcome.denied[:20]
-developer/web_reader.py	_read	"web_read"	error	bool(outcome.error)
-developer/web_reader.py	_read	"web_read"	links	len(outcome.links)
-developer/web_reader.py	_read	"web_read"	pages	len(outcome.pages)
-developer/web_reader.py	_read	"web_read"	read	kind
-developer/web_reader.py	_read	"web_read"	seconds	round(time.monotonic() - started, 2)
-developer/web_reader.py	_read	"web_read"	site_errors	sum(site_said(page.status) is not None for page in outcome.pages)
-developer/web_reader.py	_read	"web_read"	site_statuses	sorted({page.status for page in outcome.pages if site_said(page.status)})
-developer/web_reader.py	_read	"web_read"	stopped	outcome.stopped
-developer/web_reader.py	_read	"web_read"	url	url
-developer/web_reader.py	_read	"web_read"	why	outcome.why
+developer/web_reader.py	_recorded	"web_read"		
+developer/web_reader.py	_recorded	"web_read"	allowed	outcome.allowed
+developer/web_reader.py	_recorded	"web_read"	denied	outcome.denied[:20]
+developer/web_reader.py	_recorded	"web_read"	error	bool(outcome.error)
+developer/web_reader.py	_recorded	"web_read"	links	len(outcome.links)
+developer/web_reader.py	_recorded	"web_read"	pages	len(outcome.pages)
+developer/web_reader.py	_recorded	"web_read"	read	kind
+developer/web_reader.py	_recorded	"web_read"	seconds	round(time.monotonic() - started, 2)
+developer/web_reader.py	_recorded	"web_read"	site_errors	sum(site_said(page.status) is not None for page in outcome.pages)
+developer/web_reader.py	_recorded	"web_read"	site_statuses	sorted({page.status for page in outcome.pages if site_said(page.status)})
+developer/web_reader.py	_recorded	"web_read"	stopped	outcome.stopped
+developer/web_reader.py	_recorded	"web_read"	url	url
+developer/web_reader.py	_recorded	"web_read"	why	outcome.why
 developer/web_reader.py	_unstarted	"web_read"		
 developer/web_reader.py	_unstarted	"web_read"	allowed	[]
 developer/web_reader.py	_unstarted	"web_read"	denied	[]

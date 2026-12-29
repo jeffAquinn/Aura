@@ -392,6 +392,7 @@ class WebReader:
         started = time.monotonic()
         egress: list[str] = []
         ran = False  # set as the reader's run is about to be asked for: a failure before that is "not started"
+        unexpected = False
         try:
             proxy = self.dev.start_proxy(docker, hosts, public_only=True)
             argv = self.argv(docker, name, hosts, proxy.ip, command, proxy.network)
@@ -418,12 +419,33 @@ class WebReader:
                 outcome.why = "the reader failed" if run.exit_code not in (0, None) else "nothing came back"
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             outcome.error, outcome.why = str(e), "the run broke" if ran else "not started"
+        except Exception:
+            # An error nobody expected: it is raised on as before. First
+            # the read is recorded, since it left no row and nothing said it had been asked for (packet 34). The
+            # row holds the fixed words alone, never the error's own, and a row that can't be written doesn't
+            # replace the error that is on its way.
+            outcome.pages, outcome.links = [], []
+            outcome.error, outcome.why = "The read broke.", "the run broke" if ran else "not started"
+            unexpected = True
+            raise
         finally:
             try:
                 subprocess.run([docker, "rm", "-f", name], capture_output=True, check=False)
             finally:
-                if proxy is not None:
-                    egress = self.dev.stop_proxy(docker, proxy)
+                try:
+                    if proxy is not None:
+                        egress = self.dev.stop_proxy(docker, proxy)
+                finally:
+                    if unexpected:
+                        try:
+                            self._recorded(kind, url, outcome, egress, started)
+                        except Exception:
+                            log.exception("couldn't record a read that broke")
+        self._recorded(kind, url, outcome, egress, started)
+        return outcome
+
+    def _recorded(self, kind: str, url: str, outcome: ReadOutcome, egress: list[str], started: float) -> None:
+        """The read's row, with the hosts its proxy passed and refused."""
         outcome.allowed = sorted({line.split()[1] for line in egress if line.startswith("ALLOW") and len(line.split()) > 1})
         outcome.denied = sorted({line.split()[1] for line in egress if line.startswith("DENY") and len(line.split()) > 1})
         self.audit.record("web_read", read=kind, url=url, pages=len(outcome.pages), links=len(outcome.links),
@@ -432,7 +454,6 @@ class WebReader:
                           site_statuses=sorted({page.status for page in outcome.pages if site_said(page.status)}),
                           stopped=outcome.stopped, seconds=round(time.monotonic() - started, 2),
                           why=outcome.why)  # fmt: skip
-        return outcome
 
 
 # ── The bridge for Neo, his crew and Trinity (spec T5/T6) ────────────────────────────────────
