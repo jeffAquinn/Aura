@@ -18,11 +18,13 @@ internal sealed class HeaderView : Border
     private readonly TextBlock stage = Ui.Text("", 11.5, dim: true);
     private readonly ProgressBar progress = new() { IsIndeterminate = true, Height = 3, Width = 120, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 3, 0, 0), Visibility = Visibility.Collapsed };
     private Health? health;
+    private bool active;
+    private bool stale;
 
     /// <summary>One entry of the ⋯ menu: its name and what it opens. A null entry is a dividing line.</summary>
     public sealed record Entry(string Name, Action Open);
 
-    public HeaderView(ConversationStore conversation, ChatsStore chats, IReadOnlyList<Entry?> more)
+    public HeaderView(ConversationStore conversation, ChatsStore chats, Action showChats, IReadOnlyList<Entry?> more)
     {
         this.conversation = conversation;
         Padding = new Thickness(16, 10, 16, 10);
@@ -52,14 +54,22 @@ internal sealed class HeaderView : Border
         name.VerticalAlignment = VerticalAlignment.Center;
         name.Margin = new Thickness(7, 0, 0, 0);
         var title = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 10, 0) };
-        title.Children.Add(Ui.Portrait(26, aura: true));
-        title.Children.Add(name);
+        if (Ui.Wordmark is { } wordmark)
+        {
+            // Aura's name written in stars, as at the centre of the Mac's header (56 points high, about 2:1).
+            title.Children.Add(new Image { Source = wordmark, Height = 56, Stretch = Stretch.Uniform });
+        }
+        else
+        {
+            title.Children.Add(Ui.Portrait(26, aura: true));
+            title.Children.Add(name);
+        }
         System.Windows.Automation.AutomationProperties.SetName(title, "Aura");
         Grid.SetColumn(title, 1);
         all.Children.Add(title);
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        var chatsMenu = new ChatsMenu(chats, conversation);
+        var chatsMenu = new ChatsMenu(chats, conversation, showChats);
         Button? chatsButton = null;
         chatsButton = Ui.HeaderIcon(Ui.IconCompose, "New chat, or manage recent chats", () => chatsMenu.Show(chatsButton!));
         controls.Children.Add(chatsButton);
@@ -96,7 +106,7 @@ internal sealed class HeaderView : Border
     /// <summary>What the server last said of itself, or why it didn't answer.</summary>
     public void Show(Health? now, string? trouble)
     {
-        health = now;
+        (health, stale) = (now, false);
         if (now is null)
         {
             connection.Set(trouble is null ? "Starting" : "Offline", trouble is null ? Ui.Wait : Ui.Trouble, trouble is null ? "Aura Server is starting." : $"Aura Server is unavailable: {trouble}");
@@ -134,8 +144,16 @@ internal sealed class HeaderView : Border
     /// <summary>Where the current turn is, under the lights: nothing when nothing is happening.</summary>
     private void Draw()
     {
-        var waits = conversation.Waiting is not null || health?.AwaitingApproval == true;
-        var working = conversation.Running || health?.Busy == true;
+        // What the server last said is a few seconds old. Once this window's own turn has ended or its
+        // card is answered, that is newer: the server's word counts again from its next answer.
+        var mine = conversation.Running || conversation.Waiting is not null;
+        if (active && !mine)
+        {
+            stale = true;
+        }
+        active = mine;
+        var waits = conversation.Waiting is not null || (!stale && health?.AwaitingApproval == true);
+        var working = conversation.Running || (!stale && health?.Busy == true);
         stage.Text = waits ? "Waiting for your answer" : working ? "Working" : "";
         stage.Foreground = waits ? Ui.Wait : Ui.Dim;
         stage.Visibility = stage.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

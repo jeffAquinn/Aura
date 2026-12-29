@@ -32,7 +32,7 @@ internal sealed class OwnerCheckView : ScrollViewer
         answer.MinHeight = 70;
         answer.Visibility = Visibility.Collapsed;
         sign = Ui.Button("Answer with Windows Hello", async () => await Answer());
-        copy = Ui.Button("Copy the answer", () => Clipboard.SetText(answer.Text));
+        copy = Ui.Button("Copy the answer", () => Ui.Copy(answer.Text));
         copy.Visibility = Visibility.Collapsed;
         pasted.TextChanged += (_, _) => Look();
         Draw();
@@ -48,7 +48,7 @@ internal sealed class OwnerCheckView : ScrollViewer
         rows.Children.Add(Ui.Text("Owner check", 18, bold: true));
         var what = Ui.Text("Placing or releasing a hold is done by you, in a terminal in the WSL distro: python -m aura.holds. "
             + "The command prints a challenge. Paste it here, read what it is for, and answer it with Windows Hello. "
-            + "Then paste the answer back into the terminal. The app tells the server nothing.", 12.5, dim: true);
+            + "Then paste the answer back into the terminal. The app tells the server nothing. Lost-key recovery is at the end of this window.", 12.5, dim: true);
         what.Margin = new Thickness(0, 4, 0, 14);
         rows.Children.Add(what);
         try
@@ -59,11 +59,13 @@ internal sealed class OwnerCheckView : ScrollViewer
         {
             modulus = null;
             rows.Children.Add(Problem(fault.Message));
+            rows.Children.Add(Recovery());
             return;
         }
         rows.Children.Add(modulus is null ? NoKey() : Key(modulus));
         if (modulus is null)
         {
+            rows.Children.Add(Recovery());
             return;
         }
         rows.Children.Add(Ui.Text("A challenge from the terminal", 14, bold: true));
@@ -75,7 +77,93 @@ internal sealed class OwnerCheckView : ScrollViewer
         line.Children.Add(copy);
         rows.Children.Add(line);
         rows.Children.Add(answer);
+        rows.Children.Add(Recovery());
         Look();
+    }
+
+    /// <summary>Lost-key recovery. A key in Windows Hello can't be copied or backed up, and the
+    /// distro replaces its enrolled key only with that key's yes. The way through is a recovery
+    /// code, made in the terminal while the key still answers. This says how, and makes this PC a new
+    /// key where the old one is gone or no longer signs. The app enrols nothing: the terminal does.</summary>
+    private Border Recovery()
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(Ui.Text("Lost-key recovery", 16, bold: true));
+        void Step(string head, string body, string? command = null)
+        {
+            var title = Ui.Text(head, 13.5, bold: true);
+            title.Margin = new Thickness(0, 12, 0, 2);
+            panel.Children.Add(title);
+            panel.Children.Add(Ui.Text(body, 12.5, dim: true));
+            if (command is not null)
+            {
+                var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+                var shown = new TextBox { Text = command, IsReadOnly = true, FontFamily = Ui.Mono, FontSize = 13, MinWidth = 320, Margin = new Thickness(0, 0, 8, 0), VerticalContentAlignment = VerticalAlignment.Center };
+                System.Windows.Automation.AutomationProperties.SetName(shown, head);
+                line.Children.Add(shown);
+                line.Children.Add(Ui.Button("Copy", () => Ui.Copy(command)));
+                panel.Children.Add(line);
+            }
+        }
+        var why = Ui.Text("Windows Hello keeps the owner key on this PC only. If Windows Hello is reset, Windows is set up again or the PC is replaced, "
+            + "that key is gone, and the distro takes a new one only with the old key's yes or with a recovery code.", 12.5, dim: true);
+        why.Margin = new Thickness(0, 4, 0, 0);
+        panel.Children.Add(why);
+        Step("Before anything is lost: make a recovery code",
+            "Run this in the distro's terminal, in Aura's folder, while this PC's key is the enrolled one. It prints a challenge to answer above, then shows the code once. "
+            + "Keep the code away from this PC: on paper, or in a password manager on another device. Making a new code ends the one before it.",
+            "uv run python -m aura.holds recovery-code");
+        Step("After the key is lost: enrol a new one with the code",
+            "Set up a key on this PC (the button above, or the one below where the old key is still here and no longer signs). Then run this, paste the new key line, "
+            + "type the code, and answer the challenge above. The holds stay as they are. The code is used up: make another for the new key.",
+            "uv run python -m aura.holds recover");
+        Step("With no code and no key", "Nothing in the app or the command replaces the enrolled key. That is on purpose: whatever could would also work for someone who isn't you.");
+
+        if (modulus is not null)
+        {
+            var said = Problem("");
+            var fresh = Ui.Button("Replace this PC's key with a new one", async () =>
+            {
+                if (busy)
+                {
+                    return;
+                }
+                var asked = MessageBox.Show(Window.GetWindow(this),
+                    $"Remove this PC's owner key ({OwnerLines.Fingerprint(modulus)}) and make a new one?\n\n"
+                    + "The key that is removed can never answer again. If it is the key enrolled in the distro, only a recovery code can enrol the new one: "
+                    + "without a code, placing and releasing holds stops working for good.\n\nDo this only when the key no longer signs.",
+                    "Aura", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+                if (asked != MessageBoxResult.OK)
+                {
+                    return;
+                }
+                busy = true;
+                var window = Handle;
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        key.Delete();
+                        key.Create(window);
+                    });
+                }
+                catch (HelloException fault)
+                {
+                    said.Text = fault.Message;
+                    return;
+                }
+                finally
+                {
+                    busy = false;
+                }
+                Draw();
+            });
+            fresh.HorizontalAlignment = HorizontalAlignment.Left;
+            fresh.Margin = new Thickness(0, 14, 0, 0);
+            panel.Children.Add(fresh);
+            panel.Children.Add(said);
+        }
+        return new Border { Child = panel, BorderBrush = Ui.Line, BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 22, 0, 0), Padding = new Thickness(0, 16, 0, 8) };
     }
 
     private static TextBlock Problem(string text)
@@ -133,7 +221,7 @@ internal sealed class OwnerCheckView : ScrollViewer
         var line = Ui.Shown(OwnerLines.Key(modulus));
         line.MinHeight = 70;
         panel.Children.Add(line);
-        var copyKey = Ui.Button("Copy the key line", () => Clipboard.SetText(line.Text));
+        var copyKey = Ui.Button("Copy the key line", () => Ui.Copy(line.Text));
         copyKey.HorizontalAlignment = HorizontalAlignment.Left;
         copyKey.Margin = new Thickness(0, 6, 0, 0);
         panel.Children.Add(copyKey);

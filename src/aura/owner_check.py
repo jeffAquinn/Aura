@@ -14,6 +14,11 @@ nothing.
   Owner check, which shows what it is for before Windows Hello asks, and pastes the app's answer
   back. A challenge is good for one answer, in the run of the command that made it, for a few
   minutes.
+- A key in Windows Hello can't be copied, so a lost one (Windows Hello reset, a new PC) could never
+  say yes to its replacement. `python -m aura.holds recovery-code` makes a recovery code while the
+  key still answers, shown once, for the owner to keep away from the PC. With it,
+  `python -m aura.holds recover` enrols a new key in the lost one's place; that is audited as an
+  alert, and a wrong code is refused and audited. With no code made, a lost key can't be replaced.
 
 The key is RSA, because that is what Windows Hello's key store makes, and the answer is a
 PKCS #1 v1.5 signature over the SHA-256 of the challenge line. Checking one needs no secret, so it
@@ -49,8 +54,11 @@ MAX_FILE = 4096
 
 # What a challenge may be for, and what each is about: a case's id for a release, the whole digest of
 # the key for the key's own two, and nothing for the rest. The first four are the owner command's.
-ACTIONS = ("flag", "release", "trust-records", "list", "enrol", "replace")
-SUBJECTS = {"flag": r"-", "release": r"[0-9a-f]{32}", "trust-records": r"-", "list": r"-", "enrol": r"[0-9a-f]{64}", "replace": r"[0-9a-f]{64}"}
+ACTIONS = ("flag", "release", "trust-records", "list", "enrol", "replace", "recovery-code", "recover")
+SUBJECTS = {"flag": r"-", "release": r"[0-9a-f]{32}", "trust-records": r"-", "list": r"-", "enrol": r"[0-9a-f]{64}", "replace": r"[0-9a-f]{64}",
+            "recovery-code": r"[0-9a-f]{64}", "recover": r"[0-9a-f]{64}"}  # fmt: skip
+RECOVERY_FILE = "owner-recovery.json"
+RECOVERY_BYTES = 20  # 160 random bits: 32 letters and digits to write down, and nothing a guess can reach
 _SHA256_INFO = bytes.fromhex("3031300d060960864801650304020105000420")  # DigestInfo for SHA-256 (RFC 8017, 9.2)
 
 
@@ -296,4 +304,199 @@ def enrol(data_dir: Path, say: Say = print, ask: Ask | None = None, clock: Calla
     finally:
         os.close(folder)  # which lets the folder go
     say(f"Enrolled {new.fingerprint}. The app shows the same fingerprint beside its key.")
+    say("If this key is ever lost (Windows Hello reset, a new PC), only a recovery code can enrol another. "
+        "Make one now: python -m aura.holds recovery-code")  # fmt: skip
+    return True
+
+
+# The lost key. A key in Windows Hello can't be copied or backed up, and replacing the enrolled key
+# needs that key's answer: an owner whose PC was reset would be locked out of their own holds for
+# good. So the owner can keep a recovery code, made here while the key still answers and shown
+# once. The code alone enrols nothing: with it, a new key that answers for itself takes the lost
+# key's place, and that is audited as an alert. The code is for one key and one use. What is kept
+# is its salted hash, beside the key, named for the key it is for: after any change of key the
+# record names a key that is no longer enrolled and opens nothing.
+
+
+def _code_text(raw: bytes) -> str:
+    text = base64.b32encode(raw).decode("ascii")
+    return "-".join(text[at : at + 4] for at in range(0, len(text), 4))
+
+
+def _code_bytes(typed: str) -> bytes | None:
+    """The code a person typed, however they spaced or cased it, or None for anything else."""
+    text = re.sub(r"[\s-]", "", typed).upper()
+    if len(text) != RECOVERY_BYTES * 8 // 5 or not re.fullmatch(r"[A-Z2-7]+", text):
+        return None
+    return base64.b32decode(text)
+
+
+def _recovery(data_dir: Path) -> dict | None:
+    """The record of the recovery code, or None where there is none. One that can't be read is an
+    error: it is never taken for "none", and never for a code that matches."""
+    try:
+        fd = os.open(data_dir / RECOVERY_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise OwnerCheckError("The record of the recovery code can't be read.") from e
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            found = os.fstat(handle.fileno())
+            if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or found.st_mode & 0o077 or found.st_size > MAX_FILE:
+                raise ValueError("not a file only the owner can read")
+            record = json.loads(handle.read(MAX_FILE + 1))
+        if (not isinstance(record, dict) or record.get("version") != 1
+                or not all(isinstance(record.get(name), str) and re.fullmatch(r"[0-9a-f]{64}", record[name]) for name in ("for", "salt", "hash"))):  # fmt: skip
+            raise ValueError("not a record of a code")
+        return record
+    except (OSError, ValueError, RecursionError) as e:
+        raise OwnerCheckError("The record of the recovery code can't be read.") from e
+
+
+def _write(data_dir: Path, name: str, payload: bytes | None) -> None:
+    """Put `payload` in the data folder's file `name` by replacing it, or remove the file for None."""
+    if payload is None:
+        (data_dir / name).unlink(missing_ok=True)
+    else:
+        fd, temporary = tempfile.mkstemp(dir=data_dir, prefix=".owner-")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, data_dir / name)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+    folder = os.open(data_dir, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def _matches(record: dict, key: OwnerKey, typed: str) -> bool:
+    raw = _code_bytes(typed)
+    if raw is None or record["for"] != key.digest:
+        return False
+    return hmac.compare_digest(hashlib.sha256(bytes.fromhex(record["salt"]) + raw).hexdigest(), record["hash"])
+
+
+def recovery_code(data_dir: Path, say: Say = print, ask: Ask | None = None, clock: Callable[[], float] = time.time,
+                  record: Callable[..., None] = lambda event, **fields: None) -> bool:  # fmt: skip
+    """Make the recovery code for the enrolled key, after that key says yes, and show it once. A
+    code made earlier for it stops working."""
+    try:
+        key = enrolled(data_dir)
+        _recovery(data_dir)  # one that can't be read is said now, before Windows Hello is asked
+    except OwnerCheckError as e:
+        say(f"{e} No code was made.")
+        return False
+    if key is None:
+        say("No owner key is enrolled here, so there is nothing to make a recovery code for. Run: python -m aura.holds enrol")
+        return False
+    if not _put(Challenge("recovery-code", key.digest, key, clock), "To make a recovery code, the enrolled key says yes.", say, ask):
+        say("That answer isn't the enrolled key's for this challenge, or it came too late. No code was made.")
+        return False
+    raw, salt = secrets.token_bytes(RECOVERY_BYTES), secrets.token_bytes(32)
+    payload = json.dumps({"version": 1, "for": key.digest, "salt": salt.hex(), "hash": hashlib.sha256(salt + raw).hexdigest(),
+                          "made": time.time_ns()}).encode()  # fmt: skip
+    folder = os.open(data_dir, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        try:
+            unchanged = enrolled(data_dir) == key
+        except OwnerCheckError:
+            unchanged = False
+        if not unchanged:
+            say("The enrolled key changed while this was asked. No code was made: run the command again.")
+            return False
+        try:
+            before = (data_dir / RECOVERY_FILE).read_bytes()
+        except FileNotFoundError:
+            before = None
+        try:
+            _write(data_dir, RECOVERY_FILE, payload)
+            record("owner_key_recovery_code_made", key=key.fingerprint, by="user")
+        except BaseException:
+            _write(data_dir, RECOVERY_FILE, before)  # no code works without its line in the audit log
+            raise
+    finally:
+        os.close(folder)
+    say(f"The recovery code for the key {key.fingerprint}:")
+    say("")
+    say(_code_text(raw))
+    say("")
+    say("Write it down and keep it away from this PC: on paper, or in a password manager on another device. It is shown "
+        "this once and is not kept here. Whoever has it and this PC's account can take over the owner check, and without "
+        "it a lost key can't be replaced. If the key is lost: python -m aura.holds recover")  # fmt: skip
+    return True
+
+
+def recover(data_dir: Path, say: Say = print, ask: Ask | None = None, clock: Callable[[], float] = time.time,
+            record: Callable[..., None] = lambda event, **fields: None, secret: Ask | None = None) -> bool:  # fmt: skip
+    """Enrol a new key in place of a lost one, with the recovery code made for the lost key. The
+    new key answers for itself too. A wrong code is refused and audited. `secret` asks for the code
+    (the terminal's own, which doesn't show what is typed)."""
+    try:
+        old = enrolled(data_dir)
+        kept = _recovery(data_dir)
+    except OwnerCheckError as e:
+        say(f"{e} Nothing was changed.")
+        return False
+    if old is None:
+        say("No owner key is enrolled here, so there is none to recover. Run: python -m aura.holds enrol")
+        return False
+    if kept is None or kept["for"] != old.digest:
+        say(f"No recovery code was made for the enrolled key ({old.fingerprint}), so this command can't replace it. "
+            "If that key still answers, use: python -m aura.holds enrol")  # fmt: skip
+        return False
+    say(f"The enrolled key is {old.fingerprint}. With its recovery code, another key takes its place. The holds stay as they are.")
+    try:
+        new = OwnerKey.read((ask or input)("Paste the key line from the app's Owner check: "))
+        if new == old:
+            say("That is the key already enrolled. Nothing was changed.")
+            return False
+        if secret is None:
+            import getpass
+
+            secret = getpass.getpass
+        typed = secret("Type the recovery code (it isn't shown): ")
+    except OwnerCheckError as e:
+        say(str(e))
+        return False
+    except (EOFError, KeyboardInterrupt):
+        return False
+    if not _matches(kept, old, typed):
+        record("owner_key_recovery_refused", enrolled=old.fingerprint, offered=new.fingerprint, by="user")
+        say("That isn't the recovery code for the enrolled key. Nothing was changed, and the attempt is in the audit log.")
+        return False
+    if not _put(Challenge("recover", new.digest, new, clock), f"Now the new key ({new.fingerprint}) shows it is the app's.", say, ask):
+        say("That answer isn't the new key's. Nothing was changed.")
+        return False
+    folder = os.open(data_dir, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        try:
+            unchanged = enrolled(data_dir) == old and _recovery(data_dir) == kept
+        except OwnerCheckError:
+            unchanged = False
+        if not unchanged:
+            say("The enrolled key or its recovery code changed while this was asked. Nothing was changed: run the command again.")
+            return False
+        code = (data_dir / RECOVERY_FILE).read_bytes()
+        try:
+            _keep(data_dir, new)
+            _write(data_dir, RECOVERY_FILE, None)  # one use; it named the old key and opened nothing more anyway
+            record("owner_key_recovered", key=new.fingerprint, was=old.fingerprint, by="user")
+        except BaseException:
+            _keep(data_dir, old)  # no key takes another's place without its line in the audit log
+            _write(data_dir, RECOVERY_FILE, code)
+            raise
+    finally:
+        os.close(folder)
+    say(f"Enrolled {new.fingerprint} in place of {old.fingerprint}. The recovery code is used up.")
+    say("Make one for the new key now: python -m aura.holds recovery-code")
     return True

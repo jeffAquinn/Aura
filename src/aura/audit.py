@@ -36,6 +36,7 @@ ALERTS = {"skill_flagged", "recursion_halted", "model_limit_halted", "skill_reje
           "continuous_audit_failed", "continuous_audit_own_failed", "continuous_audit_own_flagged", "connection_sign_in_failed", "dropped_file_refused",
           "wisdom_failed", "containment_stop",
           "owner_key_replace_refused",  # off the Mac: the enrolled owner key didn't say yes to its replacement
+          "owner_key_recovery_refused", "owner_key_recovered",  # a wrong recovery code; and a key enrolled with the code, in a lost key's place
           "permissions_unreadable"}  # fmt: skip  (the user's settings couldn't be read: every unfloored row asks)
 VAULT = {"deleted", "trashed", "scratch_swept", "scratch_sweep_left", "file_written", "folder_created", "generated_file_kept", "project_sandbox_seeded", "project_sandbox_failed",
          "project_sandbox_workflow_seeded", "dropped_file_granted", "dropped_file_read", "dropped_file_copied",

@@ -7,7 +7,9 @@
     "trust-records",
     "list",
     "enrol",
-    "replace"
+    "replace",
+    "recovery-code",
+    "recover"
   ],
   "key": {
     "line": "aura-owner-key-1.6mwb6KIjjfW6kFffPimEO9EobG4p78U3xa-PXdiCa3thBu_zyNVW0FGGeFSuV3PzNb5HiP-YclpRzilE3sImp89ZlFOjLVkjgL3uk-Z8FqdBJk-vWItaVQ-FS52xQBinr6-azGKbGsg2yuPtiRRNI4hzuzYzAt7WugnH93hwyKij_kFdxoQjafHoeyAt-iYhC41E2WT9eFYHEAr97145OkJHXQkYv2KXtc9etW_Az7SjMrhiOsPvxTJHd_xDK0z0ki8Y5tySLYzuV0z6jJ5lpCJqcW8Mj0jhX8NycSQd8AGT1lRnEIK2ow8CuhcP9CCcOv3wq79sOy3eBOh5tgWsQQ",
@@ -76,6 +78,26 @@
       "signer": "7c1035947445a840",
       "says": "Replace the enrolled owner key with the key b66aae96fdfe5aeb",
       "answer": "UTbyAfOUy2CR1nAtDrEN2IObU4kHJFvWZpNSNy1mpJUKoeNK8t2YJyszfpEchmlJEZ7UXWr-v8OqH3jbBSu_egRskeoISafsu4TPIe3zqH11OV8HSG0MFEV66ekXD7Mn7ooB4ePdNVq3PyX32MxmSGKmAunvIvyEXdwuqzZ-gKONoduTiaCOhCujTD3hPZWv3UVfVkfLio8kfBNLKPZHQdn7f68MJTmx0mNt0bFVx_TW8WYsx_A5T-GopJRVaE8B8eEnm5AFHjLnfHD4ZbB_1QoJODAH0LciKET2jlc4AQ38UtNt5Vua_xov8ZLBorBzLGSyJmaG1K4mDnNIrSItzA"
+    },
+    {
+      "line": "aura-owner-1.recovery-code.7c1035947445a8408f44c7a011adebf73c2e5bedcf1be1435832da3006215f1c.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+      "action": "recovery-code",
+      "subject": "7c1035947445a8408f44c7a011adebf73c2e5bedcf1be1435832da3006215f1c",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "expires": 1798330000,
+      "signer": "7c1035947445a840",
+      "says": "Make a recovery code for the owner key 7c1035947445a840. The terminal shows it once.",
+      "answer": "j6BdL7vxo643rZHxbp9eGrd3f-3kPCO1tj1K1m2SYiqGmyE0XkcPZ9AJRDF865yvN7XFSpjixmfii7zxEmaxdo0LIzkwAuSHXEF1h5ez0awp-AUa5-rrHdd1VOD4mNbGAyycT6LQU7CKqPl2ZGN07GU9kz2Th59eupE1pFQdAi_MwvKkL6y4ZQiOIUCqwCyiMbvaey_boKTvgIi0ReZroZXL97H-HIny_UEqFeDdkAPNuoPH8I1MOaFfC2aGMi1SU4l8auFEYEPoTCZx4yQ_vOTRH_S8syh_HbZtOIJgxUMlilW_i8abWiQyfEr1T92ZX7IAOjICeXIpqn9vhLoD1Q"
+    },
+    {
+      "line": "aura-owner-1.recover.7c1035947445a8408f44c7a011adebf73c2e5bedcf1be1435832da3006215f1c.AAECAwQFBgcICQoLDA0ODw.1798330000.7c1035947445a840",
+      "action": "recover",
+      "subject": "7c1035947445a8408f44c7a011adebf73c2e5bedcf1be1435832da3006215f1c",
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "expires": 1798330000,
+      "signer": "7c1035947445a840",
+      "says": "Enrol this PC's key (7c1035947445a840) in place of a lost owner key",
+      "answer": "vjeGIRciDTjR_enoT5oQE8wQA52dgSSgXCt5LEMyNJhunrojATXm7CmTTiNyy2tBPUV4PR2vARJ8FMBaNmqeDSD8uMWtd5fEAS9BnO9zdLKnq5NfEKawUre9HM-O0nay1wHCjpPRFe3VfSmXcZzDU99FW6Ix-UzpiEblI35XYBiJyN4uy4w7LvkfvYUslo7MRkEmbtkmqnFsEgruZz86QNCLBFoT5geuqovr4Pnghq0pFnMxI8mGFW_8F_7tsTDxWDycQFBFZTVWxZ1nMEXM9Q0-AQiM1QjHRjGZMjzjGlZocv3TtT87psFF76wuDh2FvA2jIV483cEsrI1K1LE7Aw"
     }
   ],
   "not_challenges": [

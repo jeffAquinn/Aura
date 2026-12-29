@@ -324,6 +324,23 @@ public sealed class CardTests
     }
 
     [TestMethod]
+    public void TheRequestThatChangesAPermissionIsTheOneRecorded()
+    {
+        Same(Contract.Named("permissions-change").Request, App.ChangePermission("read_page", "off"), "permissions-change");
+        // A reset is its own request: the server refuses one that also names changes.
+        var reset = App.ResetPermissions("Files");
+        Assert.AreEqual("PUT /v1/permissions", $"{reset.Method} {reset.Path}");
+        Assert.AreEqual("""{"reset":"Files"}""", reset.Body);
+        Assert.AreEqual("""{"reset":"all"}""", App.ResetPermissions("all").Body);
+        foreach (var setting in new[] { "", "Allowed", "always", "on" })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => App.ChangePermission("read_page", setting), setting);
+        }
+        Assert.ThrowsExactly<ArgumentException>(() => App.ChangePermission("", "off"));
+        Assert.ThrowsExactly<ArgumentException>(() => App.ResetPermissions(""));
+    }
+
+    [TestMethod]
     public void TheRequestsForTheSitesTheMessagesAndTheChangesAreTheOnesRecorded()
     {
         static JsonElement With(string name) => JsonDocument.Parse(Contract.Named(name).Request.GetRawText().Replace("<id>", "c-0ffee")).RootElement;

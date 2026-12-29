@@ -18,11 +18,14 @@ internal sealed class ChatsMenu
     private readonly ChatsStore chats;
     private readonly ConversationStore conversation;
     private readonly StackPanel rows = new();
+    private bool older;
     private readonly Popup popup = new() { StaysOpen = false, AllowsTransparency = true, Placement = PlacementMode.Bottom, VerticalOffset = 6, PopupAnimation = PopupAnimation.Fade };
 
-    public ChatsMenu(ChatsStore chats, ConversationStore conversation)
+    private readonly Action showAll;
+
+    public ChatsMenu(ChatsStore chats, ConversationStore conversation, Action showAll)
     {
-        (this.chats, this.conversation) = (chats, conversation);
+        (this.chats, this.conversation, this.showAll) = (chats, conversation, showAll);
         popup.Child = new Border
         {
             Width = 360,
@@ -35,6 +38,18 @@ internal sealed class ChatsMenu
             Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 14, ShadowDepth = 3, Opacity = 0.25 },
             Child = new ScrollViewer { Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 460 },
         };
+        // By keyboard: Escape closes it, and the rows are reached with Tab and the arrows.
+        System.Windows.Input.KeyboardNavigation.SetDirectionalNavigation(rows, System.Windows.Input.KeyboardNavigationMode.Cycle);
+        popup.PreviewKeyDown += (_, pressed) =>
+        {
+            if (pressed.Key == System.Windows.Input.Key.Escape)
+            {
+                popup.IsOpen = false;
+                (popup.PlacementTarget as UIElement)?.Focus();
+                pressed.Handled = true;
+            }
+        };
+        popup.Opened += (_, _) => rows.Children.OfType<Button>().FirstOrDefault(row => row.IsEnabled)?.Focus();
         chats.Changed += () => popup.Dispatcher.BeginInvoke(Draw);
         conversation.Changed += () => popup.Dispatcher.BeginInvoke(() =>
         {
@@ -53,6 +68,7 @@ internal sealed class ChatsMenu
             return;
         }
         popup.PlacementTarget = under;
+        older = false;
         Draw();
         popup.IsOpen = true;
         await chats.Load();
@@ -63,18 +79,30 @@ internal sealed class ChatsMenu
     private void Draw()
     {
         rows.Children.Clear();
-        var fresh = Row(Ui.IconCompose, "New Chat", null, "Start a new conversation", async () =>
-        {
-            popup.IsOpen = false;
-            await chats.New();
-        });
+        var fresh = Row(Ui.IconCompose, "New Chat", null, "Start a new conversation", async () => await Then(chats.New()));
         fresh.IsEnabled = !Busy;
         rows.Children.Add(fresh);
 
-        var recent = chats.Chats.Where(chat => !chat.Archived).Take(Recents).ToList();
+        var every = chats.Chats.Where(chat => !chat.Archived).ToList();
+        var recent = older ? every : every.Take(Recents).ToList();
         var archived = chats.Chats.Where(chat => chat.Archived).ToList();
         Section("Recents", recent, archived: false);
+        if (every.Count > recent.Count)
+        {
+            // The Mac shows the rest in the Finder. Here they are listed, so each can be opened, archived or deleted.
+            rows.Children.Add(Row(Ui.IconList, $"Show {every.Count - recent.Count} older", null, "List every saved chat", () =>
+            {
+                older = true;
+                Draw();
+            }));
+        }
         Section("Archived", archived, archived: true);
+        rows.Children.Add(new Separator { Margin = new Thickness(4, 6, 4, 4) });
+        rows.Children.Add(Row(Ui.IconFolder, "Show All Chats in Explorer", null, "Open the Vault's Chats folder", () =>
+        {
+            popup.IsOpen = false;
+            showAll();
+        }));
         if (chats.Trouble is { } trouble)
         {
             var said = Ui.Text(trouble, 12.5);
@@ -106,15 +134,11 @@ internal sealed class ChatsMenu
         var current = chat.Id == chats.Current;
         var name = chat.Held ? "(on hold)" : chat.Title.Length > 0 ? chat.Title : "(no title)";
         var open = Row(current ? Ui.IconOpen : archived ? Ui.IconArchive : Ui.IconChat, name, Ui.When(chat.Updated),
-            current ? "Already selected" : chat.Held ? "This chat is on hold." : "Continue this conversation", async () =>
-            {
-                popup.IsOpen = false;
-                await chats.Open(chat.Id);
-            });
+            current ? "Already selected" : chat.Held ? "This chat is on hold." : "Continue this conversation", async () => await Then(chats.Open(chat.Id)));
         open.IsEnabled = !Busy && !current;
         open.Opacity = 1;  // the open chat is shown in full, with its mark: it is only not a button
 
-        var acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Hidden };
+        var acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };  // unseen, not hidden: Tab still reaches them
         var archive = Small(archived ? Ui.IconRestore : Ui.IconArchive, archived ? "Restore to Recents" : "Archive", async () => await chats.Archive(chat.Id, !archived));
         var delete = Small(Ui.IconDelete, "Delete", async () =>
         {
@@ -124,6 +148,10 @@ internal sealed class ChatsMenu
             if (asked == MessageBoxResult.Yes)
             {
                 await chats.Delete(chat.Id);
+                if (chats.Trouble is { } trouble)  // the panel is closed: said where it is seen
+                {
+                    MessageBox.Show(Application.Current.MainWindow, trouble, "Aura", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
             }
         });
         acts.Children.Add(archive);
@@ -136,11 +164,35 @@ internal sealed class ChatsMenu
         row.Children.Add(open);
         Grid.SetColumn(acts, 1);
         row.Children.Add(acts);
-        row.MouseEnter += (_, _) => acts.Visibility = Visibility.Visible;
-        row.MouseLeave += (_, _) => acts.Visibility = Visibility.Hidden;
-        // By keyboard there is no pointer: the buttons show while anything in the row has the focus.
-        row.IsKeyboardFocusWithinChanged += (_, _) => acts.Visibility = row.IsKeyboardFocusWithin || row.IsMouseOver ? Visibility.Visible : Visibility.Hidden;
+        // Under the pointer, and by keyboard while anything in the row has the focus.
+        void Seen() => acts.Opacity = row.IsKeyboardFocusWithin || row.IsMouseOver ? 1 : 0;
+        row.MouseEnter += (_, _) => Seen();
+        row.MouseLeave += (_, _) => Seen();
+        row.IsKeyboardFocusWithinChanged += (_, _) => Seen();
         return row;
+    }
+
+    /// <summary>The panel closes once what was asked is done. Where it wasn't, the panel stays open
+    /// with the store's reason in it: closing first would leave the person with no word of it.</summary>
+    private async Task Then(Task asked)
+    {
+        rows.IsEnabled = false;
+        try
+        {
+            await asked;
+        }
+        finally
+        {
+            rows.IsEnabled = true;
+        }
+        if (chats.Trouble is null)
+        {
+            popup.IsOpen = false;
+        }
+        else
+        {
+            Draw();
+        }
     }
 
     private static Button Row(string icon, string title, string? under, string tip, Action pressed)

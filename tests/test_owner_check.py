@@ -374,6 +374,214 @@ def test_a_record_that_cant_be_read_is_never_taken_for_no_key(tmp_path, damage):
     assert "Nothing can be enrolled over it" in terminal.said[0] and len(terminal.answers) == 3
 
 
+# ── the lost key: a recovery code ───────────────────────────────────────────────────────
+
+
+def code_in(terminal) -> str:
+    """The recovery code the command showed: the one line of eight groups of four."""
+    return next(line for line in terminal.said if len(line) == 39 and line.count("-") == 7 and line.replace("-", "").isalnum())
+
+
+def enrolled_with_a_code(tmp_path, record=lambda event, **fields: None) -> str:
+    terminal = Terminal(KEY.line, by())
+    assert owner_check.enrol(tmp_path, terminal.say, terminal.ask, record=record)
+    assert "recovery-code" in terminal.said[-1]  # the owner is told at once that a lost key needs one
+    terminal = Terminal(by())
+    assert owner_check.recovery_code(tmp_path, terminal.say, terminal.ask, record=record)
+    assert terminal.challenge.split(".")[1:3] == ["recovery-code", KEY.digest] and terminal.challenge.endswith(KEY.fingerprint)
+    return code_in(terminal)
+
+
+def test_a_recovery_code_is_made_only_by_the_enrolled_key_and_only_its_hash_is_kept(tmp_path):
+    events = []
+    terminal = Terminal(by())
+    assert not owner_check.recovery_code(tmp_path, terminal.say, terminal.ask)  # no key: nothing to make one for
+    assert "No owner key is enrolled" in terminal.said[0] and terminal.answers and list(tmp_path.iterdir()) == []
+    terminal = Terminal(KEY.line, by())
+    assert owner_check.enrol(tmp_path, terminal.say, terminal.ask)
+    for wrong in ("x", by(N2, D2)):  # not the enrolled key's yes: no code
+        terminal = Terminal(wrong)
+        assert not owner_check.recovery_code(tmp_path, terminal.say, terminal.ask, record=lambda event, **fields: events.append(event))
+        assert "No code was made" in terminal.said[-1] and not (tmp_path / owner_check.RECOVERY_FILE).exists() and events == []
+    terminal = Terminal(by())
+    assert owner_check.recovery_code(tmp_path, terminal.say, terminal.ask, record=lambda event, **fields: events.append((event, fields)))
+    code = code_in(terminal)
+    assert events == [("owner_key_recovery_code_made", {"key": KEY.fingerprint, "by": "user"})]
+    kept = tmp_path / owner_check.RECOVERY_FILE
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted([owner_check.FILE, owner_check.RECOVERY_FILE])
+    text = kept.read_text()
+    assert code not in text and code.replace("-", "") not in text and json.loads(text)["for"] == KEY.digest
+    raw = base64.b32decode(code.replace("-", ""))
+    assert len(raw) == 20 and raw.hex() not in text and base64.b64encode(raw).decode() not in text
+    # A second code takes the first one's place: the first opens nothing.
+    terminal = Terminal(by())
+    assert owner_check.recovery_code(tmp_path, terminal.say, terminal.ask)
+    second = code_in(terminal)
+    assert second != code
+    terminal = Terminal(OTHER.line, by(N2, D2))
+    assert not owner_check.recover(tmp_path, terminal.say, terminal.ask, secret=lambda prompt: code)
+    assert owner_check.enrolled(tmp_path) == KEY
+    # No code is made without its line in the audit log: the one before it stays the one that works.
+
+    def unwritable(event, **fields):
+        raise OSError("the audit log can't be written")
+
+    terminal = Terminal(by())
+    with pytest.raises(OSError):
+        owner_check.recovery_code(tmp_path, terminal.say, terminal.ask, record=unwritable)
+    assert not [line for line in terminal.said if line.count("-") == 7]  # and none was shown
+    terminal = Terminal(OTHER.line, by(N2, D2))
+    assert owner_check.recover(tmp_path, terminal.say, terminal.ask, secret=lambda prompt: second)
+
+
+def test_a_lost_key_is_replaced_with_its_recovery_code_and_the_new_keys_own_answer(tmp_path):
+    events = []
+
+    def record(event, **fields):
+        events.append((event, fields))
+
+    code = enrolled_with_a_code(tmp_path, record)
+    events.clear()
+    asked = []
+
+    def secret(prompt):
+        asked.append(prompt)
+        return code
+
+    # The right code and a new key that doesn't answer for itself, or answers as the lost key: nothing changes.
+    for answer in ("x", by()):
+        terminal = Terminal(OTHER.line, answer)
+        assert not owner_check.recover(tmp_path, terminal.say, terminal.ask, record=record, secret=secret)
+        assert owner_check.enrolled(tmp_path) == KEY and events == []
+        assert terminal.challenge.split(".")[1:3] == ["recover", OTHER.digest] and terminal.challenge.endswith(OTHER.fingerprint)
+    # A code typed as a person types it, in small letters with spaces, is the same code.
+    terminal = Terminal(OTHER.line, by(N2, D2))
+    assert owner_check.recover(tmp_path, terminal.say, terminal.ask, record=record, secret=lambda prompt: f" {code.lower().replace('-', ' ')} ")
+    assert owner_check.enrolled(tmp_path) == OTHER
+    assert events == [("owner_key_recovered", {"key": OTHER.fingerprint, "was": KEY.fingerprint, "by": "user"})]
+    assert [path.name for path in tmp_path.iterdir()] == [owner_check.FILE]  # the code is used up
+    assert code not in "\n".join(terminal.said) and "isn't shown" in asked[0]
+    assert "recovery-code" in terminal.said[-1]
+    # From here the new key confirms, the lost one nothing, and the same code a second time nothing.
+    terminal = Terminal(by(N2, D2))
+    assert owner_check.confirm(tmp_path, "list", "-", terminal.say, terminal.ask)
+    terminal = Terminal(by())
+    assert not owner_check.confirm(tmp_path, "list", "-", terminal.say, terminal.ask)
+    terminal = Terminal(KEY.line, by())
+    assert not owner_check.recover(tmp_path, terminal.say, terminal.ask, record=record, secret=secret)
+    assert "No recovery code was made for the enrolled key" in terminal.said[0] and terminal.answers and owner_check.enrolled(tmp_path) == OTHER
+
+
+def test_a_wrong_recovery_code_is_refused_and_audited_and_nothing_else_opens_the_way(tmp_path):
+    events = []
+
+    def record(event, **fields):
+        events.append((event, fields))
+
+    code = enrolled_with_a_code(tmp_path)
+    another = owner_check._code_text(bytes(20))
+    flipped = ("B" if code[0] != "B" else "C") + code[1:]
+    for wrong in ("", "x", another, flipped, code[:-1], code + "A", KEY.fingerprint, "0" * 32, "1" * 32):
+        terminal = Terminal(OTHER.line, by(N2, D2))
+        assert not owner_check.recover(tmp_path, terminal.say, terminal.ask, record=record, secret=lambda prompt, wrong=wrong: wrong)
+        assert owner_check.enrolled(tmp_path) == KEY and "audit log" in terminal.said[-1]
+        assert not [line for line in terminal.said if line.startswith("aura-owner-1.")]  # the new key isn't even asked
+    assert events == [("owner_key_recovery_refused", {"enrolled": KEY.fingerprint, "offered": OTHER.fingerprint, "by": "user"})] * 9
+    # The enrolled key itself, a line that is no key, and leaving the question: nothing changes and nothing is an attempt.
+    events.clear()
+    for line in (KEY.line, "not a key"):
+        terminal = Terminal(line)
+        assert not owner_check.recover(tmp_path, terminal.say, terminal.ask, record=record, secret=lambda prompt: code)
+
+    def gone(prompt):
+        raise EOFError
+
+    terminal = Terminal(OTHER.line)
+    assert not owner_check.recover(tmp_path, terminal.say, terminal.ask, record=record, secret=gone)
+    assert events == [] and owner_check.enrolled(tmp_path) == KEY
+    # With no key enrolled the code's record alone enrols nothing.
+    (tmp_path / owner_check.FILE).unlink()
+    terminal = Terminal(OTHER.line, by(N2, D2))
+    assert not owner_check.recover(tmp_path, terminal.say, terminal.ask, record=record, secret=lambda prompt: code)
+    assert owner_check.enrolled(tmp_path) is None and "none to recover" in terminal.said[0]
+
+
+def test_a_code_is_for_the_key_it_was_made_for_and_no_other(tmp_path):
+    code = enrolled_with_a_code(tmp_path)
+    # The key is replaced the usual way, with the old key's yes: the old key's code now opens nothing.
+    terminal = Terminal(OTHER.line, by(), by(N2, D2))
+    assert owner_check.enrol(tmp_path, terminal.say, terminal.ask)
+    third = OwnerKey(N1 + 2)
+    terminal = Terminal(third.line)
+    assert not owner_check.recover(tmp_path, terminal.say, terminal.ask, secret=lambda prompt: code)
+    assert "No recovery code was made for the enrolled key" in terminal.said[0] and terminal.answers and owner_check.enrolled(tmp_path) == OTHER
+    # Nor does a record edited to name the new key: the hash is of another salt's code only if the code is known.
+    kept = tmp_path / owner_check.RECOVERY_FILE
+    record = json.loads(kept.read_text())
+    kept.write_text(json.dumps(record | {"for": OTHER.digest}))
+    kept.chmod(0o600)
+    terminal = Terminal(KEY.line, by())
+    assert owner_check.recover(tmp_path, terminal.say, terminal.ask, secret=lambda prompt: code)  # whoever can write the data folder already holds the key's record: stated, not prevented
+    assert owner_check.enrolled(tmp_path) == KEY
+
+
+@pytest.mark.parametrize("damage", ["garbage", "another shape", "a link", "others may read", "a folder", "too large"])
+def test_a_recovery_record_that_cant_be_read_matches_nothing_and_is_never_taken_for_none(tmp_path, damage):
+    code = enrolled_with_a_code(tmp_path)
+    kept = tmp_path / owner_check.RECOVERY_FILE
+    good = kept.read_text()
+    if damage == "garbage":
+        kept.write_text("{not json")
+    elif damage == "another shape":
+        kept.write_text(json.dumps(json.loads(good) | {"hash": "x"}))
+    elif damage == "a link":
+        kept.rename(tmp_path / "elsewhere.json")
+        kept.symlink_to(tmp_path / "elsewhere.json")
+    elif damage == "others may read":
+        kept.chmod(0o644)
+    elif damage == "a folder":
+        kept.unlink()
+        kept.mkdir()
+    else:
+        kept.write_text(good + " " * owner_check.MAX_FILE)
+    terminal = Terminal(OTHER.line, by(N2, D2))
+    assert not owner_check.recover(tmp_path, terminal.say, terminal.ask, secret=lambda prompt: code)
+    assert "can't be read" in terminal.said[0] and terminal.answers and owner_check.enrolled(tmp_path) == KEY
+    terminal = Terminal(by())
+    assert not owner_check.recovery_code(tmp_path, terminal.say, terminal.ask)  # said before Windows Hello is asked
+    assert "can't be read" in terminal.said[0] and terminal.answers
+
+
+def test_no_key_is_recovered_without_its_line_in_the_audit_log(tmp_path):
+    code = enrolled_with_a_code(tmp_path)
+    before = (tmp_path / owner_check.RECOVERY_FILE).read_bytes()
+
+    def unwritable(event, **fields):
+        raise OSError("the audit log can't be written")
+
+    terminal = Terminal(OTHER.line, by(N2, D2))
+    with pytest.raises(OSError):
+        owner_check.recover(tmp_path, terminal.say, terminal.ask, record=unwritable, secret=lambda prompt: code)
+    assert owner_check.enrolled(tmp_path) == KEY and (tmp_path / owner_check.RECOVERY_FILE).read_bytes() == before
+    terminal = Terminal(OTHER.line, by(N2, D2))
+    assert owner_check.recover(tmp_path, terminal.say, terminal.ask, secret=lambda prompt: code)  # and the code still works
+
+
+def test_a_key_changed_while_recovery_waited_is_not_written_over(tmp_path):
+    code = enrolled_with_a_code(tmp_path)
+    third = OwnerKey(N1 + 2)
+
+    def meanwhile(terminal):
+        owner_check._keep(tmp_path, third)
+        return sign(terminal.challenge, N2, D2)
+
+    events = []
+    terminal = Terminal(OTHER.line, meanwhile)
+    assert not owner_check.recover(tmp_path, terminal.say, terminal.ask, record=lambda event, **fields: events.append(event), secret=lambda prompt: code)
+    assert owner_check.enrolled(tmp_path) == third and events == [] and "changed while this was asked" in terminal.said[-1]
+
+
 # ── the owner command itself (aura.holds), off the Mac ──────────────────────────────────
 
 

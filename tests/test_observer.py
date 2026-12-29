@@ -261,8 +261,11 @@ def test_every_event_aura_records_has_a_kind():
     src = Path(__file__).resolve().parent.parent / "src" / "aura"
     # `record(` as well as `.record(`: the owner check is handed the log's method and calls it by that name.
     names = {m for f in src.rglob("*.py") for m in re.findall(r'\brecord\(\s*"([a-z_]+)"', f.read_text())}
-    assert {"owner_key_enrolled", "owner_key_replaced", "owner_key_replace_refused"} <= names
+    assert {"owner_key_enrolled", "owner_key_replaced", "owner_key_replace_refused", "owner_key_recovery_code_made",
+            "owner_key_recovery_refused", "owner_key_recovered"} <= names  # fmt: skip
     assert category("owner_key_enrolled") == "vault" and category("owner_key_replace_refused") == "alerts"
+    assert category("owner_key_recovery_code_made") == "vault"
+    assert category("owner_key_recovery_refused") == "alerts" and category("owner_key_recovered") == "alerts"
     names |= {"skill_audited", "agent_audited"}  # workshop.py records these by variable
     names |= {"context_request_cut", "context_request_refused"}  # so does the request check (middleware.RequestFit)
     assert len(names) > 80

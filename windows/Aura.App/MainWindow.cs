@@ -18,6 +18,8 @@ internal sealed class MainWindow : Window
     private readonly DispatcherTimer watch = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly Dictionary<string, Window> panels = [];
     private HeaderView? header;
+    private ChatView? chat;
+    private Health? last;
     private ServerHost? host;
     private ServerLink? link;
     private ConversationStore? conversation;
@@ -29,6 +31,10 @@ internal sealed class MainWindow : Window
     public MainWindow()
     {
         Title = "Aura";
+        if (Ui.Avatar is { } portrait)
+        {
+            Icon = portrait;  // the title bar and the taskbar; Aura's other windows take it from this one
+        }
         // The Mac panel's size and its smallest, and its place: against the edge of the screen where
         // the system's own icons are (there the menu bar, here the taskbar's corner).
         Width = 420;
@@ -43,6 +49,7 @@ internal sealed class MainWindow : Window
         Loaded += async (_, _) => await Start();
         Closing += Leaving;
         Closed += (_, _) => LetGo();
+        Activated += (_, _) => _ = chat?.Refresh();  // another window may have changed the chat model
         watch.Tick += async (_, _) => await Watch();
     }
 
@@ -122,16 +129,18 @@ internal sealed class MainWindow : Window
     {
         var all = new DockPanel();
         // Items here have no "…" at the end, including ones added later (the user, 2026-12-21).
-        header = new HeaderView(conversation, chats,
+        header = new HeaderView(conversation, chats, () => Explore("Chats"),
         [
+            new("Permissions", () => Open("Permissions", () => new PermissionsView(server), 720, 640)),
             new("Models", () => Open("Models", () => new ModelsView(server), 760, 520)),
-            new("Keys", () => Open("Keys", () => new KeysView(keys), 720, 520)),
+            new("Keys", () => Open("Keys", () => new KeysView(keys), 720, 520, again: false)),
             null,
             new("Changes", () => Open("Changes", () => new ChangesView(server), 1040, 680)),
             new("Sites", () => Open("Sites", () => new SitesView(server), 640, 520)),
-            new("Owner check", () => Open("Owner check", () => new OwnerCheckView(new HelloKey()), 760, 620)),
+            new("Owner check and lost-key recovery", () => Open("Owner check", () => new OwnerCheckView(new HelloKey()), 760, 680, again: false)),
             new("Status and settings", () => Open("Status and settings", () => new MoreView(server), 820, 620)),
             null,
+            new("Vault in Explorer", () => Explore()),
             new("Restart Aura Server", Restart),
         ]);
         DockPanel.SetDock(header, Dock.Top);
@@ -146,16 +155,27 @@ internal sealed class MainWindow : Window
         DockPanel.SetDock(notice, Dock.Top);
         all.Children.Add(notice);
 
-        all.Children.Add(new ChatView(conversation, server, () => _ = chats.Load(), () => Open("Models", () => new ModelsView(server), 760, 520)));
+        chat = new ChatView(conversation, server, () =>
+        {
+            _ = chats.Load();
+            _ = Watch();  // the header's "Working" ends with the turn, not at the next look
+        }, () => Open("Models", () => new ModelsView(server), 760, 520));
+        all.Children.Add(chat);
         root.Children.Clear();
         root.Children.Add(all);
     }
 
-    /// <summary>One of Aura's other views, in a window of its own: brought forward where it is already open.</summary>
-    private void Open(string name, Func<FrameworkElement> make, double width, double height)
+    /// <summary>One of Aura's other views, in a window of its own: brought forward where it is already
+    /// open. A view of what the server holds is made again then, so it shows what is there now;
+    /// `again` is false for a view that holds what the person typed.</summary>
+    private void Open(string name, Func<FrameworkElement> make, double width, double height, bool again = true)
     {
         if (panels.TryGetValue(name, out var open))
         {
+            if (again)
+            {
+                open.Content = make();
+            }
             if (open.WindowState == WindowState.Minimized)
             {
                 open.WindowState = WindowState.Normal;
@@ -163,16 +183,75 @@ internal sealed class MainWindow : Window
             open.Activate();
             return;
         }
-        var window = new Window { Title = $"Aura · {name}", Owner = this, Width = width, Height = height, MinWidth = 420, MinHeight = 320, WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = make() };
-        window.Closed += (_, _) => panels.Remove(name);
+        var window = new Window { Title = $"Aura · {name}", Owner = this, Icon = Icon, Width = width, Height = height, MinWidth = 420, MinHeight = 320, WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = make() };
+        window.Closed += (_, _) =>
+        {
+            panels.Remove(name);
+            _ = chat?.Refresh();
+        };
         panels[name] = window;
         window.Show();
+    }
+
+    /// <summary>Show the Vault, or a folder in it where there is one, in Explorer. The Vault is on the
+    /// distro's own disk, which Windows reaches as \\wsl.localhost\<distro>. What is saved there from
+    /// Windows is saved outside Aura: she sees it as any outside edit.</summary>
+    private void Explore(string folder = "")
+    {
+        void Say(string what) => MessageBox.Show(this, what, "Aura", MessageBoxButton.OK, MessageBoxImage.Information);
+        if (last?.Vault is not { Length: > 1 } vault || vault[0] != '/' || vault.IndexOfAny(['"', '\\', '\r', '\n']) >= 0)
+        {
+            Say("The server hasn't said where the Vault is yet. Try again in a moment.");
+            return;
+        }
+        var distro = Environment.GetEnvironmentVariable("AURA_WSL_DISTRO") is { Length: > 0 } named ? named : DefaultDistro();
+        if (distro is null || distro.Any(letter => !(char.IsAsciiLetterOrDigit(letter) || letter is '.' or '_' or '-')))
+        {
+            Say($"Windows didn't say which WSL distro is the default one. The Vault is at {vault} inside it.");
+            return;
+        }
+        var path = $@"\\wsl.localhost\{distro}{vault.Replace('/', '\\')}";
+        var inside = folder.Length > 0 ? System.IO.Path.Combine(path, folder) : path;
+        try
+        {
+            if (!System.IO.Directory.Exists(path))
+            {
+                Say($"Windows can't open {path}. Inside the distro the Vault is at {vault}.");
+                return;
+            }
+            using var started = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe") { ArgumentList = { System.IO.Directory.Exists(inside) ? inside : path }, UseShellExecute = false });
+        }
+        catch (Exception fault) when (fault is System.ComponentModel.Win32Exception or System.IO.IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Say($"Explorer couldn't be opened at {path}: {fault.Message}");
+        }
+    }
+
+    /// <summary>WSL's default distro, by the name Windows keeps for it, or nothing.</summary>
+    private static string? DefaultDistro()
+    {
+        try
+        {
+            using var lxss = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Lxss");
+            if (lxss?.GetValue("DefaultDistribution") is not string id)
+            {
+                return null;
+            }
+            using var chosen = lxss.OpenSubKey(id);
+            return chosen?.GetValue("DistributionName") as string;
+        }
+        catch (Exception fault) when (fault is System.Security.SecurityException or UnauthorizedAccessException or System.IO.IOException)
+        {
+            return null;
+        }
     }
 
     /// <summary>The ⋯ menu's last item, as on the Mac: asked first, and never over a request that waits.</summary>
     private async void Restart()
     {
-        if (conversation?.Waiting is not null)
+        // The store says nothing waits while it is unsure, and a card raised from somewhere else is
+        // known first to the server: each of them is a request that waits.
+        if (conversation is null || conversation.Waiting is not null || conversation.Unsure || last?.AwaitingApproval == true)
         {
             MessageBox.Show(this, "A request waits for your answer. Answer it first, then restart the server.", "Aura", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
@@ -192,22 +271,28 @@ internal sealed class MainWindow : Window
     /// else (a connection) is the server's to hand over, and only so is it answerable here.</summary>
     private async Task Watch()
     {
-        if (asking || server is null || conversation is null)
+        // Held here: a restart lets go of the fields while an answer is on its way.
+        if (asking || server is not { } asked || conversation is not { } talk)
         {
             return;
         }
         asking = true;
         try
         {
-            var (health, trouble) = await server.Read<Health>(() => server.Asks.Get("/v1/health"));
+            var (health, trouble) = await asked.Read<Health>(() => asked.Asks.Get("/v1/health"));
+            if (!ReferenceEquals(server, asked))
+            {
+                return;  // that server is gone: its answer is about nothing shown now
+            }
+            last = health;
             header?.Show(health, health is null ? trouble ?? "The server isn't answering." : null);
             if (health is null)
             {
                 return;
             }
-            if (health.AwaitingApproval && !conversation.Running && !conversation.Unsure && conversation.Waiting is null)
+            if (health.AwaitingApproval && !talk.Running && !talk.Unsure && talk.Waiting is null)
             {
-                await conversation.AskWhatWaits();
+                await talk.AskWhatWaits();
             }
         }
         finally
@@ -303,7 +388,7 @@ internal sealed class MainWindow : Window
         {
             panel.Close();  // each shows a server that is going
         }
-        header = null;
+        (header, chat, last) = (null, null, null);
         link?.Dispose();
         host?.Dispose();
         (link, host, conversation, server) = (null, null, null, null);

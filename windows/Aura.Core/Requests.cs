@@ -68,6 +68,17 @@ public sealed class Requests(string token)
         : new("PUT", "/v1/models", Headers(body: true),
             JsonSerializer.Serialize(new { roles = roles.ToDictionary(role => role.Key, role => new { provider = role.Value.Provider, model = role.Value.Model }) }));
 
+    /// <summary>Give one capability a setting. The server takes only a choice the row offers, and
+    /// answers with what changed and the list as it now is.</summary>
+    public Request ChangePermission(string capability, string setting) => capability.Length == 0 || setting is not ("off" or "ask" or "allowed")
+        ? throw new ArgumentException("A permission change names a capability and one of off, ask and allowed.")
+        : new("PUT", "/v1/permissions", Headers(body: true), JsonSerializer.Serialize(new { changes = new[] { new { capability, setting } } }));
+
+    /// <summary>Put one family's settings, or with "all" every setting, back to the defaults.</summary>
+    public Request ResetPermissions(string family) => family.Length == 0
+        ? throw new ArgumentException("A reset names a family, or all.", nameof(family))
+        : new("PUT", "/v1/permissions", Headers(body: true), JsonSerializer.Serialize(new { reset = family }));
+
     public Request OpenChat(string id) => Post("/v1/chats/open", new { id = Named(id) });
 
     public Request ArchiveChat(string id, bool archived) => Post("/v1/chats/archive", new { id = Named(id), archived });

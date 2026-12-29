@@ -54,6 +54,11 @@ internal sealed class ChatView : Grid
     private bool read;
     private ChatCapacity? capacity;
     private Models? models;
+    private ScrollViewer? cardScroll;
+
+    /// <summary>How tall a card's own scroller may be: what the view has left above the chat box, so
+    /// the card's buttons are never under the window's edge, however small the window.</summary>
+    private double CardRoom => Math.Clamp(ActualHeight - 150, 90, 360);
 
     public ChatView(ConversationStore store, Server server, Action turnEnded, Action openModels)
     {
@@ -95,6 +100,13 @@ internal sealed class ChatView : Grid
 
         // The view listens for as long as its store lives, shown or not.
         store.Changed += Changed;
+        SizeChanged += (_, _) =>
+        {
+            if (cardScroll is not null)
+            {
+                cardScroll.MaxHeight = CardRoom;
+            }
+        };
         Loaded += async (_, _) =>
         {
             Draw();
@@ -241,6 +253,16 @@ internal sealed class ChatView : Grid
         return menu;
     }
 
+    /// <summary>Read again what another window may have changed: the chat model's name and the room
+    /// it leaves for a message.</summary>
+    public async Task Refresh()
+    {
+        if (IsLoaded && !store.Running)
+        {
+            await Task.WhenAll(Room(), LoadModels());
+        }
+    }
+
     private async Task LoadModels()
     {
         var (listed, _) = await server.Read<Models>(() => server.Asks.Get("/v1/models"));
@@ -275,6 +297,15 @@ internal sealed class ChatView : Grid
         {
             return;
         }
+        // The roles as they are now, not as they were when this view last read them: the Models
+        // window may have saved others since, and every role is sent.
+        var (now, unread) = await server.Read<Models>(() => server.Asks.Get("/v1/models"));
+        if (now is null)
+        {
+            MessageBox.Show(Window.GetWindow(this), unread ?? "The model wasn't changed.", "Aura", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        models = now;
         var roles = models.Roles.ToDictionary(role => role.Key, role => role.Key == "chat" ? choice : role.Value);
         var (saved, trouble) = await server.Read<Models>(() => server.Asks.ChooseModels(roles));
         if (saved is null)
@@ -536,7 +567,7 @@ internal sealed class ChatView : Grid
     {
         var text = new TextBlock { Text = line.Text.TrimEnd(), TextWrapping = TextWrapping.Wrap, FontSize = TextSize };  // a model often ends on blank lines
         var copy = new MenuItem { Header = "Copy Message" };
-        copy.Click += (_, _) => Clipboard.SetText(text.Text);
+        copy.Click += (_, _) => Ui.Copy(text.Text);
         var menu = new ContextMenu { Items = { copy } };
         if (line.Kind is not ("user" or "aura"))
         {
@@ -569,7 +600,7 @@ internal sealed class ChatView : Grid
             return (row, text);
         }
         // Aura's reply can be copied with one press, shown while the pointer is over it.
-        var copied = Ui.Plain(Ui.Glyph(Ui.IconCopy, 12), "Copy this reply", () => Clipboard.SetText(text.Text));
+        var copied = Ui.Plain(Ui.Glyph(Ui.IconCopy, 12), "Copy this reply", () => Ui.Copy(text.Text));
         (copied.Width, copied.Height) = (24, 24);
         copied.VerticalAlignment = VerticalAlignment.Bottom;
         copied.Margin = new Thickness(4, 0, 0, 0);
@@ -648,7 +679,7 @@ internal sealed class ChatView : Grid
         all.Children.Add(buttons);
         var panel = new Border
         {
-            Child = new ScrollViewer { Content = all, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 360 },
+            Child = cardScroll = new ScrollViewer { Content = all, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = CardRoom },
             Padding = new Thickness(16, 12, 16, 14),
             CornerRadius = new CornerRadius(16),
             BorderThickness = new Thickness(2),

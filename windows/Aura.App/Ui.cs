@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -46,7 +47,7 @@ internal static class Ui
     public static readonly FontFamily Icons = new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
     public const string IconSend = "\uE74A", IconStop = "\uE71A", IconCompose = "\uE70F", IconMore = "\uE712", IconList = "\uE8FD",
-        IconModel = "\uE950", IconChat = "\uE8BD", IconOpen = "\uE73E", IconArchive = "\uE7B8", IconRestore = "\uE7A7", IconDelete = "\uE74D",
+        IconModel = "\uE950", IconChat = "\uE8BD", IconOpen = "\uE73E", IconFolder = "\uE8B7", IconArchive = "\uE7B8", IconRestore = "\uE7A7", IconDelete = "\uE74D",
         IconPerson = "\uE77B", IconCopy = "\uE8C8", IconOffline = "\uE945";
 
     public static Brush Accent => Paint("AccentFillColorDefaultBrush", SystemColors.HighlightBrush);
@@ -153,10 +154,92 @@ internal static class Ui
         return button;
     }
 
-    /// <summary>A portrait's place: a circle with a mark in it. Aura's is her sparkle, as on the Mac
-    /// where no picture is set.</summary>
+    /// <summary>Put text on the clipboard. Another program can be holding the clipboard open, and
+    /// Windows then refuses: that is said, and is never the app's end.</summary>
+    public static void Copy(string text)
+    {
+        try
+        {
+            Clipboard.SetDataObject(text, copy: true);
+        }
+        catch (Exception fault) when (fault is System.Runtime.InteropServices.ExternalException)
+        {
+            MessageBox.Show(Application.Current.MainWindow, "Windows didn't let Aura use the clipboard just now: another program is holding it. Try again.", "Aura", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    /// <summary>The artwork the Mac app is built with (assets/ at the top of the checkout), found from
+    /// where the app runs. The app is run from its checkout today, so the pictures are read from
+    /// there and not copied into the build; where the folder isn't found, every picture has a drawn
+    /// stand-in.</summary>
+    private static readonly string? Assets = FindAssets();
+
+    private static string? FindAssets()
+    {
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        {
+            var assets = Path.Combine(folder.FullName, "assets");
+            if (File.Exists(Path.Combine(assets, "Aura.png")) && Directory.Exists(Path.Combine(folder.FullName, "windows", "Aura.App")))  // Aura's own checkout, not any folder beside a "windows"
+            {
+                return assets;
+            }
+        }
+        return null;
+    }
+
+    private static readonly Dictionary<string, ImageSource?> Pictures = [];
+
+    /// <summary>One of the pictures, read once at the width asked for, or null where it isn't there
+    /// or isn't a picture. The file is read whole and closed: nothing is left open in the checkout.</summary>
+    public static ImageSource? Picture(string name, int width)
+    {
+        var key = $"{name}@{width}";
+        if (Pictures.TryGetValue(key, out var held))
+        {
+            return held;
+        }
+        ImageSource? read = null;
+        try
+        {
+            if (Assets is not null && File.Exists(Path.Combine(Assets, name)))
+            {
+                var picture = new System.Windows.Media.Imaging.BitmapImage();
+                picture.BeginInit();
+                picture.UriSource = new Uri(Path.Combine(Assets, name));
+                picture.DecodePixelWidth = width;
+                picture.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                picture.EndInit();
+                picture.Freeze();
+                read = picture;
+            }
+        }
+        catch (Exception fault) when (fault is IOException or NotSupportedException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException or ArgumentException)
+        {
+        }
+        return Pictures[key] = read;
+    }
+
+    /// <summary>Aura's portrait, as the Mac app's avatar: 256 points across is enough for every circle here.</summary>
+    public static ImageSource? Avatar => Picture("Aura.png", 256);
+
+    /// <summary>Aura's name written in stars, for the centre of the header.</summary>
+    public static ImageSource? Wordmark => Picture("Header.png", 480);
+
+    /// <summary>A portrait's place: a circle. Aura's holds her picture; without the picture, and for
+    /// the person, a mark stands in (her sparkle, as on the Mac where no picture is set).</summary>
     public static Border Portrait(double size, bool aura)
     {
+        if (aura && Avatar is { } picture)
+        {
+            return new Border
+            {
+                Width = size,
+                Height = size,
+                CornerRadius = new CornerRadius(size / 2),
+                Background = new ImageBrush(picture) { Stretch = Stretch.UniformToFill },
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+        }
         var mark = aura
             ? new TextBlock { Text = "✦", FontSize = size * 0.56, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Brushes.White }
             : Glyph(IconPerson, size * 0.5);

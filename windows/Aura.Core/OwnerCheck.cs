@@ -13,11 +13,11 @@ public sealed partial record OwnerChallenge(string Line, string Action, string S
     /// that claims a later end than this from now is not one the server made.</summary>
     public const int Seconds = 300;
 
-    public static readonly IReadOnlyList<string> Actions = ["flag", "release", "trust-records", "list", "enrol", "replace"];
+    public static readonly IReadOnlyList<string> Actions = ["flag", "release", "trust-records", "list", "enrol", "replace", "recovery-code", "recover"];
 
     // Each action is about its own kind of thing: a case's id for a release, the whole digest of a key
-    // for the key's own two, and nothing for the rest. Anything else is no challenge of Aura's.
-    [GeneratedRegex(@"^aura-owner-1\.(?:(flag|trust-records|list)\.(-)|(release)\.([0-9a-f]{32})|(enrol|replace)\.([0-9a-f]{64}))\.([A-Za-z0-9_-]{22})\.([1-9][0-9]{0,11})\.([0-9a-f]{16})\z", RegexOptions.CultureInvariant)]
+    // for the key's own four, and nothing for the rest. Anything else is no challenge of Aura's.
+    [GeneratedRegex(@"^aura-owner-1\.(?:(flag|trust-records|list)\.(-)|(release)\.([0-9a-f]{32})|(enrol|replace|recovery-code|recover)\.([0-9a-f]{64}))\.([A-Za-z0-9_-]{22})\.([1-9][0-9]{0,11})\.([0-9a-f]{16})\z", RegexOptions.CultureInvariant)]
     private static partial Regex Shape();
 
     /// <summary>The challenge a pasted line is, or nothing for any other text. Blank space around
@@ -40,7 +40,9 @@ public sealed partial record OwnerChallenge(string Line, string Action, string S
         "trust-records" => "Take Aura's records of file use as complete again",
         "list" => "List the active holds",
         "enrol" => $"Enrol this PC's key ({Subject[..16]}) as the owner's key",
-        _ => $"Replace the enrolled owner key with the key {Subject[..16]}",
+        "replace" => $"Replace the enrolled owner key with the key {Subject[..16]}",
+        "recovery-code" => $"Make a recovery code for the owner key {Subject[..16]}. The terminal shows it once.",
+        _ => $"Enrol this PC's key ({Subject[..16]}) in place of a lost owner key",
     };
 
     /// <summary>Why it can't be answered now, or nothing. A challenge is answered only while it
@@ -66,9 +68,13 @@ public sealed partial record OwnerChallenge(string Line, string Action, string S
         {
             return $"This challenge is for the key {Signer}. This PC's key is {fingerprint}, so it can't answer.";
         }
-        if (Action == "enrol" && Subject != digest)
+        if (Action is "enrol" or "recover" && Subject != digest)
         {
             return $"This would enrol the key {Subject[..16]}, which isn't this PC's key ({fingerprint}). It was not answered.";
+        }
+        if (Action == "recovery-code" && Subject != digest)
+        {
+            return $"This would make a recovery code for the key {Subject[..16]}, which isn't this PC's key ({fingerprint}). It was not answered.";
         }
         return null;
     }
@@ -122,4 +128,7 @@ public interface IOwnerKey
     /// <summary>The signature over a message (PKCS #1 v1.5, SHA-256). Windows Hello asks, with
     /// `what` in its window, every time.</summary>
     byte[] Sign(byte[] message, string what, IntPtr window);
+
+    /// <summary>Remove the key from this PC, for good. False where there was none.</summary>
+    bool Delete();
 }

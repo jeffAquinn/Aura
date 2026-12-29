@@ -1,6 +1,6 @@
 # Aura on Windows: setting up the PC
 
-This is for the first session on the Windows PC. It gets a WSL2 distro ready, runs Aura's server-side tests there, and makes the proofs that can only be made on a PC. There is no Windows app yet: the app is the last phase, and it is built on the PC after this.
+This is for the first session on the Windows PC. It gets a WSL2 distro ready, runs Aura's server-side tests there, and makes the proofs that can only be made on a PC. The Windows app (`windows/Aura.App`) was built on the PC after this, from 2026-12-26.
 
 The design is `docs/windows-design.md` (revision 3, written for Aura's review; its copy in the Vault is the same). What is proved where is in `docs/security-platforms.toml`. How the app looks is not in the design: the Mac app's own views (`app/Sources/AuraUI/`) are what the Windows app follows.
 
@@ -8,8 +8,9 @@ The design is `docs/windows-design.md` (revision 3, written for Aura's review; i
 
 - **Ready:** the server runs on Linux. Phase W0 made it so and proved it in a Linux container on the Mac: where Aura's folders go, the calls only macOS had, a hold's line without the Mac's creation times, a Vault on the wrong disk refused, the secrets store pinned, removed files given a place.
 - **Built, and tested without the PC:** the part of the app that needs no window (section 7): the library that reads the server's answers and keeps the card rules, the link to the server, and the stores for the conversation and the saved chats.
-- **Not built:** the Windows app's windows (WinUI), keeping real keys (the app will hold them), and placing or releasing a hold on Windows (it needs the app and Windows Hello). These block a release and are listed as blocking in `docs/security-platforms.toml`.
-- **So on the PC, for now:** scratch folders and test keys only. Never the real Vault, never a real key.
+- **Built on the PC since (2026-12-26 to 2026-12-29):** the Windows app's windows (WPF, laid out as the Mac's panel); keeping keys in Windows Credential Manager, which the server asks for over the app's pipe; and placing or releasing a hold with a key Windows Hello protects (`python -m aura.holds`, answered in the app's Owner check). The user confirmed the PC's proofs of both on 2026-12-29. Both still block a release in `docs/security-platforms.toml` until Aura has reviewed them.
+- **A lost owner key:** a key in Windows Hello can't be copied. `python -m aura.holds recovery-code` makes a recovery code while the key still answers, and `python -m aura.holds recover` enrols a new key with it. The app's Owner check says how, under "Lost-key recovery". With no code made, a lost key can't be replaced. Built 2026-12-29; not yet proved by hand on the PC or reviewed by Aura.
+- **So on the PC, for now:** scratch folders only. Never the real Vault.
 
 ## 2. What you do by hand (about fifteen minutes)
 
