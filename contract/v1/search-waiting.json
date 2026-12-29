@@ -1,0 +1,32 @@
+{
+  "name": "search-waiting",
+  "about": "One search waits: who asks (`who`), the query exactly as it would be sent, where it would go, and the line every such card carries (`note`), all in the server's words. A client shows the query whole and unchanged, with the note, and answers under the request's `id`. Nothing is sent until the person allows it. The answer a client gives when the person gives none is `allow` false.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/web/searches",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "pending": [
+        {
+          "id": "<id>",
+          "who": "Trinity",
+          "query": "Qt 6 deployment guide",
+          "destinations": "DuckDuckGo",
+          "note": "This session holds your private data: check the query contains none of it."
+        }
+      ]
+    }
+  },
+  "client": {
+    "default": "deny",
+    "bound": "an answer names the request by its id",
+    "remembered": "never: each search asks"
+  }
+}

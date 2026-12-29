@@ -32,11 +32,12 @@ SOURCE = Path(__file__).read_text()
 # Every example in contract/v1/, by name. The folder holds exactly these, and each is held by one
 # exchange below.
 EXAMPLES = {"sites-none", "sites-one", "site-request-gone", "site-removed", "messages-none", "messages-one",
+            "searches-none", "search-waiting", "search-denied", "search-allowed", "search-request-gone",
             "connection-chat-refused", "connection-chat-not-ready", "changes-list", "change-one", "change-unknown",
             "change-undo-newer", "change-flag", "change-undo", "change-edit", "change-edit-stale",
             "health", "chat-capacity", "conversation", "conversation-new", "chats-list", "chat-messages", "chat-messages-unknown",
             "chat-open", "chat-open-unknown", "chat-archive", "chat-delete", "chat-delete-unknown",
-            "status", "chat-turn", "chat-line-ends", "chat-failed", "chat-stopped", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
+            "status", "chat-turn", "chat-line-ends", "chat-failed", "chat-stopped", "chat-stopped-said", "stop-running", "plan-card", "plan-step-card", "approval-card", "approval-denied", "approval-allowed", "approval-stopped-said", "approval-wrong-count", "approval-stale",
             "approval-no-id", "approval-not-started", "approval-waiting", "approval-none-waiting", "stop-nothing-running",
             "error-no-token", "error-wrong-host", "error-not-json", "error-invalid-body", "error-busy",
             "permissions-list", "permissions-change", "permissions-floor-refused",
@@ -256,6 +257,121 @@ def test_a_turn_that_is_stopped_says_so_and_ends(settings, tmp_path, monkeypatch
     assert kept("stop-running")["response"]["body"]["turn"]["state"] == "stopped"
 
 
+def test_a_stopped_turn_that_dropped_work_says_so_before_it_ends(settings, tmp_path, monkeypatch):
+    # Since 9f803d8 a stopped turn whose end dropped work the person wasn't told of says so: a `text` event
+    # after `stopped` and before `done` (Aura's ruling on packet 11). The contract had no example of it, so a
+    # client built from the contract alone had nothing to hold that order to (packet 28). What the end
+    # dropped is stood in for here (`_say_after_stop`, which the Developer's too-large changes call:
+    # tests/test_card_size.py drives that for real); the stream is the server's own. Two things follow from the
+    # stand-in (Aura's review of packet 28). The `stopped` event here is that of a turn in which nothing ran,
+    # which the real cause never sends with these words: the example's `about` says so. And this test reaches
+    # the server through two private names, `drop_stopped_card` and `_say_after_stop`: if the real path stopped
+    # calling them, the example could still be recorded, and only tests/test_card_size.py would say so.
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from aura import brain
+    from aura.brain import TurnCancelled
+
+    started, told = threading.Event(), threading.Event()
+
+    class Told(Keeper):
+        def cancel(self) -> None:
+            told.set()
+
+    def working(*args, **kwargs):
+        started.set()
+        told.wait(10)
+        raise TurnCancelled
+
+    monkeypatch.setattr(ScriptedModel, "_generate", working)
+    server = serve(settings, tmp_path, AIMessage("x"), keeper=Told())
+    drop = server.aura.drop_stopped_card
+
+    def dropped(turn_id: str):  # the turn's end finds work it has to drop, as a too-large change is found
+        found = drop(turn_id)
+        server.aura._say_after_stop(turn_id, brain.CHANGES_TOO_LARGE_REPLY)
+        return found
+
+    monkeypatch.setattr(server.aura, "drop_stopped_card", dropped)
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+
+    def stream() -> None:
+        server.exchange("chat-stopped-said", "A stopped turn whose end dropped work the person had not been told of: "
+                        "`stopped`, then one `text` event that says what was dropped and why, then `done`. The text is "
+                        "Aura's reply to that turn and the conversation keeps it. A client shows it as a reply of its "
+                        "own, after the stop, never joined to a reply the stop cut short. `tools` and `partial` "
+                        "describe the stop as in `chat-stopped` and say nothing about the text: here they are those "
+                        "of a turn stopped before anything ran, and where work was really dropped they will not be. "
+                        "Without the text a stopped turn ends as in `chat-stopped`.", "POST", "/v1/chat", {"text": "Hi"})
+
+    with ThreadPoolExecutor(1) as pool:
+        turn = pool.submit(stream)
+        try:
+            assert started.wait(10)
+            running = server.client.get("/v1/health", headers=auth).json()["active_turn"]["id"]
+            assert server.client.post("/v1/stop", json={"turn_id": running}, headers=auth).json()["stopped"] is True
+        finally:
+            told.set()
+        turn.result(10)
+    events = kept("chat-stopped-said")["response"]["events"]
+    assert [event["event"] for event in events] == ["model", "thinking", "stopped", "text", "done"]
+    assert events[3]["data"] == {"text": brain.CHANGES_TOO_LARGE_REPLY}
+    said = server.client.get("/v1/conversation", headers=auth).json()["messages"][-1]
+    assert said["role"] == "aura" and said["text"] == brain.CHANGES_TOO_LARGE_REPLY  # kept as the turn's reply
+
+
+def test_an_allowed_developer_whose_changes_are_too_large_to_show_says_so_after_the_stop(settings, tmp_path, monkeypatch):
+    # The reply after a stop, from its real cause and on the stream it really comes on (Aura's answer 3 on packet
+    # 28): the person allows the Developer, presses Stop as its engine finishes, and the finished changes are too
+    # large to show. `chat-stopped-said` holds the same order with the cause stood in for; this one is driven end
+    # to end, so its `stopped` event is that of a turn in which tools ran.
+    import threading
+
+    from test_stopped_card import WAIT_S, joined
+    from test_vault_tasks import ENGINES, TASK, FakeVaultContainer, tidy
+
+    from aura import brain
+
+    root = settings.vault_dir
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "Map_of_the_Ascent.md").write_text("# Map\n\n## Index\n")
+    (root / "forms.md").write_text("# The Forms\nThe Good, the True.\n")
+    server = serve(settings, tmp_path, tool_turn(call("ask_developer", task=TASK, engine="Claude Code")), AIMessage("Hello."))
+    developer = server.aura.toolbox.developer
+    developer.container, developer.engines = FakeVaultContainer(tidy), ENGINES
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    asked = server.client.post("/v1/chat", json={"text": "Have Claude Code file my forms note."}, headers=auth)
+    card = next(event["data"] for event in contract.events(asked) if event["event"] == "approval")
+    stops, pressed, told = [], [], []
+    run_task = developer.run_task
+
+    def finished(key, task, engine, folder, vault, on_status=lambda s: None):  # Stop, as the engine's result exists
+        result = run_task(key, task, engine, folder, vault, on_status=on_status)
+        stop = threading.Thread(target=lambda: stops.append(server.client.post("/v1/stop", json={}, headers=auth).json()))
+        stop.start()
+        told.append(server.client.app.state.lifecycle.current.cancel.wait(WAIT_S))  # checked below, where a failure reads plainly
+        pressed.append(stop)
+        return result
+
+    monkeypatch.setattr(developer, "run_task", finished)
+    monkeypatch.setattr(brain, "CARD_CAP_BYTES", 300)  # the changes' card is over the cap
+    server.exchange("approval-stopped-said", "Allow, then a stop that found finished work it had to drop: the allowed "
+                    "Developer's changes were too large to show for approval. The stream ends `stopped`, one `text` "
+                    "event that says what was dropped and why, then `done`, as in `chat-stopped-said`; here `tools` "
+                    "and `partial` are those of a turn in which work ran. The text is the turn's reply and the "
+                    "conversation keeps it. After it a client asks what waits, as after any stopped turn.",
+                    "POST", "/v1/approvals", {"approvals": [True], "approval_id": card["approval_id"]})
+    assert told == [True], "the running turn was not told to stop while the Developer's result was in hand"
+    joined(pressed[0])
+    events = kept("approval-stopped-said")["response"]["events"]
+    assert [event["event"] for event in events][-3:] == ["stopped", "text", "done"]
+    assert events[-3]["data"]["partial"] is True and events[-3]["data"]["tools"] > 0 and stops[0]["stopped"] is True
+    assert events[-2]["data"] == {"text": brain.CHANGES_TOO_LARGE_REPLY}
+    assert server.client.get("/v1/approvals/pending", headers=auth).json() == {"pending": None}
+    assert (root / "forms.md").exists() and sorted(settings.dev_dir.glob("v-*/work")) == []  # nothing written, nothing kept
+
+
 def test_a_plan_and_a_step_of_it_each_wait_at_a_card(settings, tmp_path):
     import dataclasses
 
@@ -332,6 +448,63 @@ def test_the_conversation_and_the_saved_chats(settings, tmp_path):
 # ── settings, the approved sites, the remote messages, and an agent's changes (W2, T3) ──────
 
 
+def the_searches_a_session_asks_for(server, auth) -> None:
+    """A search asked for by Aura's session under Claude Code (search under Claude Code, T2). Each waits for the
+    person's own answer on a card; Allow lets that one query go, once, and approves no site."""
+    import threading
+    import time
+
+    from test_web import HITS, Spy
+
+    from aura.tools.egress import SEARCH_PRIVATE_NOTE, PermissionDenied
+
+    search = server.aura.toolbox.search
+    search._tavily, search._duckduckgo = None, Spy(HITS)
+    server.exchange("searches-none", "The searches a session of Aura's is waiting to make. Here there are none.",
+                    "GET", "/v1/web/searches")
+
+    def asked(query: str) -> tuple[threading.Thread, dict]:
+        out: dict = {}
+
+        def run() -> None:
+            try:
+                out["result"] = search.search_asked(query, who="Trinity", timeout=5.0, stop=threading.Event())
+            except PermissionDenied as e:
+                out["refused"] = str(e)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        deadline = time.monotonic() + 3
+        while not search.requests.pending() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return thread, out
+
+    thread, out = asked("Qt 6 deployment guide")
+    waiting = server.exchange("search-waiting", "One search waits: who asks (`who`), the query exactly as it would be sent, where it would go, "
+        "and the line every such card carries (`note`), all in the server's words. A client shows the query whole and "
+        "unchanged, with the note, and answers under the request's `id`. Nothing is sent until the person allows it. "
+        "The answer a client gives when the person gives none is `allow` false.", "GET", "/v1/web/searches",
+        varies={"pending.id": contract.ID},
+        client={"default": "deny", "bound": "an answer names the request by its id", "remembered": "never: each search asks"})
+    request = waiting.json()["pending"][0]
+    assert request["note"] == SEARCH_PRIVATE_NOTE and request["query"] == "Qt 6 deployment guide"
+    server.exchange("search-denied", "Deny: the search is refused and nothing is sent. The answer says only that it "
+                    "was taken.", "POST", f"/v1/web/searches/requests/{request['id']}", {"allow": False},
+                    written="/v1/web/searches/requests/<id>")
+    thread.join(5)
+    assert "refused" in out and search._duckduckgo.queries == []
+    thread, out = asked("Qt 6 deployment guide")
+    again = server.client.get("/v1/web/searches", headers=auth).json()["pending"][0]
+    server.exchange("search-allowed", "Allow: that one query goes to the search service, once. No site is approved by "
+                    "it, and the next search asks again.", "POST", f"/v1/web/searches/requests/{again['id']}", {"allow": True},
+                    written="/v1/web/searches/requests/<id>")
+    thread.join(5)
+    assert "result" in out and search._duckduckgo.queries == ["Qt 6 deployment guide"]
+    server.exchange("search-request-gone", "An answer to a search that no longer waits is refused: it was answered, "
+                    "stopped, or it timed out.", "POST", "/v1/web/searches/requests/nope", {"allow": True})
+    assert server.client.get("/v1/web/sites", headers=auth).json() == {"hosts": [], "pending": []}  # no site was approved
+
+
 def test_the_approved_sites_the_remote_messages_and_the_chat_switch(settings, tmp_path):
     server = serve(settings, tmp_path)
     auth = {"Authorization": f"Bearer {TOKEN}"}
@@ -346,6 +519,7 @@ def test_the_approved_sites_the_remote_messages_and_the_chat_switch(settings, tm
     server.exchange("site-removed", "The person takes back a site's approval. It is safe to repeat.",
                     "DELETE", "/v1/web/sites/example.com")
     assert server.client.get("/v1/web/sites", headers=auth).json() == {"hosts": [], "pending": []}
+    the_searches_a_session_asks_for(server, auth)
     server.exchange("messages-none", "The messages that came in from the connections (Slack, Discord) since the server "
                     "started. `latest` is the newest one's number. With `after` a client asks for those newer than a number, "
                     "and with `wait` (seconds, 25 at most) the server holds the answer until one comes.", "GET", "/v1/messages")
@@ -568,11 +742,13 @@ def forbidden(path: str, stems: list[str]) -> bool:
 
 def test_every_limit_on_size_comes_from_the_contracts_one_number():
     """The longest line a client reads, and so the largest card the server raises (Aura's review,
-    2026-12-26). The server's cap is this number; each client's tests hold its own constant to the
+    2026-12-26). The server's cap is this number less 1 KiB of room for what the mirror feed adds to
+    a card's line (Aura's ruling on packet 11); each client's tests hold its own constant to the
     same line of core.toml, so none of the three can drift from the others."""
     from aura import brain
 
     assert CORE["limits"]["longest_line_bytes"] == 16 * 1024 * 1024 == brain.CARD_LINE_MAX_BYTES
+    assert brain.CARD_CAP_BYTES == CORE["limits"]["longest_line_bytes"] - 1024  # derived, not a second number
     assert set(CORE["limits"]) == {"why", "longest_line_bytes"}  # one number: a second one is a second thing to keep level
     windows = (contract.CONTRACT.parents[1] / "windows" / "Aura.Core" / "Events.cs").read_text()
     assert "public const int Longest = 16 * 1024 * 1024;" in windows
@@ -710,6 +886,11 @@ def test_a_card_whose_default_became_allow_fails():
     ("chat-failed", "the failure's words", lambda e: e["response"]["events"][2]["data"].update(message="OSError: No space left")),
     ("chat-failed", "the end after a failure", lambda e: e["response"]["events"].pop()),
     ("chat-stopped", "the stop's name", lambda e: e["response"]["events"][2].update(event="cancelled")),
+    ("chat-stopped-said", "the words after a stop", lambda e: e["response"]["events"][3]["data"].update(text="Stopped.")),
+    ("chat-stopped-said", "the words coming before the stop", lambda e: e["response"]["events"].insert(2, e["response"]["events"].pop(3))),
+    ("chat-stopped-said", "the words left out", lambda e: e["response"]["events"].pop(3)),
+    ("approval-stopped-said", "the words left out", lambda e: e["response"]["events"].pop(-2)),
+    ("approval-stopped-said", "a stop in which nothing ran", lambda e: e["response"]["events"][-3]["data"].update(partial=False)),
     ("chat-stopped", "whether anything had run", lambda e: e["response"]["events"][2]["data"].update(partial=True)),
     ("stop-running", "that the turn was stopped", lambda e: e["response"]["body"].update(stopped=False)),
     ("stop-running", "how the turn ended", lambda e: e["response"]["body"]["turn"].update(state="done")),
@@ -731,6 +912,10 @@ def test_a_card_whose_default_became_allow_fails():
     ("chat-delete", "the conversation it leaves", lambda e: e["response"]["body"]["messages"].append({"role": "user", "text": "x"})),
     ("sites-one", "which site is approved", lambda e: e["response"]["body"]["hosts"].append("other.example")),
     ("site-request-gone", "the status", lambda e: e["response"].update(status=200)),
+    ("search-waiting", "the query as shown", lambda e: e["response"]["body"]["pending"][0].update(query="Qt 6")),
+    ("search-waiting", "the private line", lambda e: e["response"]["body"]["pending"][0].update(note="")),
+    ("search-waiting", "the default answer", lambda e: e["client"].update(default="allow")),
+    ("search-request-gone", "the status", lambda e: e["response"].update(status=200)),
     ("messages-one", "who wrote a message", lambda e: e["response"]["body"]["messages"][0].update(author="Aura")),
     ("messages-one", "a time's type", lambda e: e["response"]["body"]["messages"][0].update(at="<time>")),
     ("connection-chat-refused", "the refusal's words", lambda e: e["response"]["body"].update(error="No.")),

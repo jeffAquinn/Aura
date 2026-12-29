@@ -6,7 +6,7 @@ import json
 import logging
 import math
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -28,8 +28,10 @@ from aura import lineage
 from aura.events import emit
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.model_replies import RETRY_WITHIN
+from aura.skill_fill import by_source
+from aura.skills import HOST_FILL, outcome_of
 from aura.tools import status_line
-from aura.tools.web import FALLBACK_NOTICE
+from aura.tools.web import FALLBACK_NOTICE, GOAL_BARRED
 
 DENIAL = "[Action Denied by User]. I will not perform that action. How else can I help?"
 # What the model reads in place of the declined tool's result (visible in later turns).
@@ -116,6 +118,28 @@ def _no_progress(tool: str, content: Any) -> bool:
     )
 
 
+def _recorded_args(tool: str, args: Any, declared: Collection[str] | None = None) -> str:
+    """A call's arguments as a halt record keeps them. A skill's are its input names and lengths, never their
+    values: the record goes to the audit log, and a skill's inputs can hold text the model copied from a private
+    note (Aura's ruling, packet 16). Only a name the skill declares is written: the model chooses the keys it
+    sends, and the tool drops one it doesn't know without a word, so any other key is counted, not named
+    (packet 17). Where what is declared isn't known, a key is written only if it could be a name: an identifier,
+    and short. Any other tool's arguments are kept as before."""
+    if tool.startswith("skill_") and isinstance(args, dict):
+        def is_name(key: object) -> bool:
+            if not isinstance(key, str):
+                return False
+            return key in declared if declared is not None else key.isidentifier() and len(key) <= 40
+
+        shown = [f"{name}: {len(value):,} characters" if isinstance(value, str) else f"{name}: {type(value).__name__}"
+                 for name, value in sorted(((k, v) for k, v in args.items() if is_name(k)), key=lambda item: item[0])]
+        other = len(args) - len(shown)
+        if other:
+            shown.append(f"{other} undeclared input{'' if other == 1 else 's'}")
+        return ", ".join(shown)
+    return _normalise(args)
+
+
 @dataclass(frozen=True)
 class CircuitBreak:
     """A safe, user-facing record of the repeated operation Aura stopped."""
@@ -126,6 +150,19 @@ class CircuitBreak:
     attempts: tuple[str, ...]
     limit: int = RETRY_LIMIT
     reason: str = "identical"
+    # What the audit log keeps in place of `result` and `attempts`, when that differs: for a skill, the
+    # result's status and length, never its text. A skill's output can quote its inputs, which may be private
+    # (Aura on packet 16, question 4; packet 17). `message` is the reply in the conversation and keeps the text.
+    recorded_result: str | None = None
+    recorded_attempts: tuple[str, ...] | None = None
+
+    @property
+    def audit_result(self) -> str:
+        return self.result if self.recorded_result is None else self.recorded_result
+
+    @property
+    def audit_attempts(self) -> tuple[str, ...]:
+        return self.attempts if self.recorded_attempts is None else self.recorded_attempts
 
     @property
     def message(self) -> str:
@@ -165,25 +202,40 @@ class RecursionCircuitBreaker:
             self._signature: tuple[str, str, str, str] | None = None
             self._attempts: list[str] = []
             self._no_progress_attempts: list[str] = []
+            self._recorded: list[str] = []  # each attempt as the audit keeps it, in step with _attempts
+            self._no_progress_recorded: list[str] = []
             self._tripped = False
 
-    def observe(self, tool: str, args: dict[str, Any], result: ToolMessage) -> CircuitBreak | None:
-        """Record one completed tool call and return a halt record on the retry limit."""
-        command_args = _normalise(args)
-        command = f"{tool}({command_args})" if command_args else f"{tool}()"
+    def observe(self, tool: str, args: dict[str, Any], result: ToolMessage,
+                declared: Collection[str] | None = None) -> CircuitBreak | None:
+        """Record one completed tool call and return a halt record on the retry limit. `declared` is the
+        input names the tool takes, where the caller knows them: a skill's record names no other."""
+        command_args = _normalise(args)  # compared in memory: the arguments themselves (their first 800 characters, spaces collapsed)
+        shown = _recorded_args(tool, args, declared)  # written to the audit log and shown in the reply
+        command = f"{tool}({shown})" if shown else f"{tool}()"
         state = _normalise(result.content)
         signature = (tool, command_args, result.status or "success", state)
         attempt = f"{command} → {state or '(empty result)'}"
+        # For a skill the audit keeps the result's status and length. No hash of it: a short value, a card
+        # number say, could be found again by trying every candidate.
+        # What happened is said in Aura's own words for it (skills.outcome_of): the skill tool reports a failure as
+        # ordinary text, so the message's status alone would call a blocked or crashed skill a success.
+        skill = tool.startswith("skill_")
+        outcome = "error" if result.status == "error" else outcome_of(result.text)
+        kept = f"{outcome}, {len(result.text):,} characters" if skill else None
+        recorded = f"{command} → {kept}" if skill else attempt
         with self._lock:
             if self._tripped:
                 return None
             if signature != self._signature:
-                self._signature, self._attempts = signature, []
+                self._signature, self._attempts, self._recorded = signature, [], []
             self._attempts.append(attempt)
+            self._recorded.append(recorded)
             if _no_progress(tool, result.content):
                 self._no_progress_attempts.append(attempt)
+                self._no_progress_recorded.append(recorded)
             else:
-                self._no_progress_attempts = []
+                self._no_progress_attempts, self._no_progress_recorded = [], []
             if len(self._no_progress_attempts) >= NO_PROGRESS_LIMIT:
                 self._tripped = True
                 return CircuitBreak(
@@ -193,11 +245,15 @@ class RecursionCircuitBreaker:
                     tuple(self._no_progress_attempts[-NO_PROGRESS_LIMIT:]),
                     NO_PROGRESS_LIMIT,
                     reason="no-progress",
+                    recorded_result=kept,
+                    recorded_attempts=tuple(self._no_progress_recorded[-NO_PROGRESS_LIMIT:]) if skill else None,
                 )
             if len(self._attempts) < self.limit:
                 return None
             self._tripped = True
-            return CircuitBreak(tool, command, state, tuple(self._attempts[-self.limit:]), self.limit)
+            return CircuitBreak(tool, command, state, tuple(self._attempts[-self.limit:]), self.limit,
+                                recorded_result=kept,
+                                recorded_attempts=tuple(self._recorded[-self.limit:]) if skill else None)
 
 
 @dataclass(frozen=True)
@@ -364,7 +420,16 @@ class ProviderThinkingSanitizer(AgentMiddleware):
 
 class DenialMiddleware(AgentMiddleware):
     """When the user declines every action the model just requested, end the turn with the
-    fixed denial line instead of letting the model improvise (no apologies, no retries)."""
+    fixed denial line instead of letting the model improvise (no apologies, no retries).
+
+    `replies`: for a declined call whose recorded result is one of these, the sentence the turn ends on in
+    its place. The model is never asked after a denial, so what the person must be told about their own
+    answer is said here, as the turn's reply: every client shows a reply, Slack's included, and the
+    conversation keeps it (packet 29: a Stop on a review card that couldn't be saved)."""
+
+    def __init__(self, replies: Mapping[str, str] | None = None):
+        super().__init__()
+        self.replies = dict(replies or {})
 
     @hook_config(can_jump_to=["end"])
     def before_model(self, state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
@@ -374,8 +439,11 @@ class DenialMiddleware(AgentMiddleware):
             i -= 1
         results = msgs[i:]  # the tool results answering the latest tool calls
         if results and all(_is_rejection(m) for m in results):
-            emit({"reply": DENIAL})
-            return {"messages": [AIMessage(DENIAL, additional_kwargs=stamp())], "jump_to": "end"}
+            # A declined call's result is the library's own lead-in, then the reason the answer gave.
+            said = next((reply for m in results for reason, reply in self.replies.items() if str(m.content).endswith(reason)),
+                        DENIAL)
+            emit({"reply": said})
+            return {"messages": [AIMessage(said, additional_kwargs=stamp())], "jump_to": "end"}
         return None
 
 
@@ -557,8 +625,10 @@ class PlanStepMiddleware(AgentMiddleware):
                  intent_problem: Callable[[str, dict], str | None] | None = None,
                  carried: Callable[[ToolMessage], bool] = lambda result: True,
                  ready: Callable[[str], bool] = lambda name: True,
-                 may_open: Callable[[str, dict], bool] = lambda name, args: True) -> None:
+                 may_open: Callable[[str, dict], bool] = lambda name, args: True,
+                 private_now: Callable[[], bool] = lambda: False) -> None:
         super().__init__()
+        self.private_now = private_now  # whether this conversation has read private data (a crawl's goal is barred then)
         self.started = started
         self.may_open = may_open  # R2: marks the conversation when a call opens a folder of saved chats or plan copies
         self.ready = ready  # R2: the running plan takes on the conversation's mark before a tool can write to it
@@ -584,7 +654,22 @@ class PlanStepMiddleware(AgentMiddleware):
                                "private data, so it won't read any.", tool_call_id=request.tool_call["id"],
                                name=name, status="error")  # fmt: skip
         self.started(name)
-        result = handler(request)
+        try:
+            barred = bool(self.private_now())
+        except Exception:  # noqa: BLE001  fail closed: if it can't be told, the goal doesn't choose
+            barred = True
+        fill = None  # a skill's call is given this conversation's last read page; any other call, nothing
+        if name.startswith("skill_"):
+            try:
+                fill = by_source((getattr(request, "state", None) or {}).get("messages"), request.tool_call.get("id"))
+            except Exception:  # noqa: BLE001  fail closed: the skill gets nothing and asks
+                fill = None
+        token, filling = GOAL_BARRED.set(barred), HOST_FILL.set(fill)
+        try:
+            result = handler(request)
+        finally:
+            GOAL_BARRED.reset(token)
+            HOST_FILL.reset(filling)
         if isinstance(result, ToolMessage) and not self.carried(result):  # it ran; only its text is held back
             result = ToolMessage(f"Error: {name} ran, but its result isn't shown: Aura couldn't record that this "
                                  "conversation now holds private data. Don't call it again; tell the user.",
@@ -655,11 +740,13 @@ class ToolStatusMiddleware(AgentMiddleware):
                 result.content = bound(self.masker.mask(result.content))
             if isinstance(result.artifact, dict) and result.artifact.get("fallback"):
                 emit({"notice": FALLBACK_NOTICE})
-            if self.circuit and (stopped := self.circuit.observe(call["name"], call["args"], result)):
+            takes = getattr(getattr(request, "tool", None), "args", None)  # the input names the tool declares
+            if self.circuit and (stopped := self.circuit.observe(call["name"], call["args"], result,
+                                                                 declared=set(takes) if isinstance(takes, dict) else None)):
                 result.additional_kwargs[RECURSION_MARKER] = stopped.message
                 if self.audit:
                     self.audit.record("recursion_halted", tool=stopped.tool, command=stopped.command,
-                                      result=stopped.result, attempts=list(stopped.attempts))
+                                      result=stopped.audit_result, attempts=list(stopped.audit_attempts))
         return result
 
 

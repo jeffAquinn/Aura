@@ -1199,3 +1199,120 @@ def test_a_finished_change_a_hold_stopped_gets_no_card(settings):
     assert len(container.runs) == 1  # the engine had finished
     assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None} and not aura.awaiting_approval
     assert (root / "forms.md").exists() and not (root / "The_Absolute_R").exists()
+
+
+# ── work a hold stopped does not stay on disk (Aura's ruling on packet 11, 2026-12-26) ──
+
+
+def held_when_the_engine_has_finished(settings, *script, the_turns_end: bool = True,
+                                      said: str = "Have Claude Code file my forms note."):
+    """The Developer's engine finishes, and a security hold stops the turn before the card of its
+    changes is registered. `the_turns_end` False: the stopped turn's end leaves the task as it did
+    before the ruling, so that what is checked is the backstop alone."""
+    aura, client, container, root = developer(settings, *script)
+    kinds(client.post("/v1/chat", json={"text": said}, headers=AUTH))
+    for _ in script[:-2]:  # a plan's own card comes first
+        plan_card = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+        kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": plan_card}, headers=AUTH))
+    waits = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]
+    assert [a["tool"] for a in waits["actions"]] == ["ask_developer"]
+    if not the_turns_end:
+        aura._raise_finished_change = lambda turn_id: False
+    stops = []
+    run_task = aura.toolbox.developer.run_task
+
+    def finished(key, task, engine, folder, vault, on_status=lambda s: None):
+        result = run_task(key, task, engine, folder, vault, on_status=on_status)
+        assert result.changes and len(working_copies(settings)) == 1 and aura.toolbox.state.record("vault_task", key)[0] == "awaiting"
+        stops.append(aura.toolbox.containment.stop_holder("thread:" + aura.thread_id, HOLD_REASON))
+        return result
+
+    aura.toolbox.developer.run_task = finished
+    seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": waits["approval_id"]}, headers=AUTH))
+    assert stops[0]["found"] == "signalled" and seen[-2:] == ["stopped", "done"] and len(container.runs) == 1, (stops, seen)
+    assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None} and not aura.awaiting_approval
+    return aura, client, container, root
+
+
+def nothing_of_the_task_is_left(settings, aura, root) -> None:
+    """No working copy on disk, no task in memory, no record of a task that waits; nothing was written."""
+    assert working_copies(settings) == [] and list(settings.dev_dir.glob("v-*")) == []
+    assert aura.toolbox.developer.tasks == {}
+    assert aura.toolbox.state.records("vault_task") == []
+    assert (root / "forms.md").exists() and not (root / "The_Absolute_R").exists()
+
+
+def test_a_finished_change_a_hold_stopped_leaves_no_working_copy_and_no_task(settings):
+    # The stopped turn's end raised no card for a turn a hold stopped, and ended nothing either. No card
+    # was in memory, so nothing that closes a held card found the task: its working copy and its record
+    # stayed, through every later message of a held conversation, until someone pressed New Chat.
+    from aura.brain import STOPPED_BY_HOLD
+
+    aura, _, container, root = held_when_the_engine_has_finished(settings)
+    nothing_of_the_task_is_left(settings, aura, root)
+    assert results(aura)["ask_developer"] == STOPPED_BY_HOLD  # its call reads why
+    events = [e["event"] for e in map(json.loads, settings.audit_log.read_text().splitlines())]
+    assert events.count("vault_task_finished") == 1 and len(container.runs) == 1
+
+
+def test_a_plans_developer_step_ends_failed_when_a_hold_stops_its_turn_after_the_engine_finished(settings):
+    # With no card to void: the step was running in its own tool. It ends failed with the hold's note,
+    # as where a hold voids the card of the changes, and the plan stops and asks.
+    from test_vault_tasks import TASK
+
+    from aura.brain import STOPPED_BY_HOLD
+
+    aura, _, _, root = held_when_the_engine_has_finished(
+        settings, tool_turn(call("make_plan", goal="File my forms note", steps=DEVELOPER_STEPS)),
+        tool_turn(call("ask_developer", task=TASK, engine="Claude Code")), AIMessage("Hello."),
+        said="Make a plan to file my forms note.")
+    nothing_of_the_task_is_left(settings, aura, root)
+    plan = aura.toolbox.plans.newest()
+    step = plan.steps["s1"]
+    assert (step.status, step.outcome, step.summary) == ("failed", "failed", STOPPED_BY_HOLD), (step.status, step.outcome, step.summary)
+    assert plan.state == "escalated" and plan.escalated == "a security hold stopped step s1"
+
+
+def test_a_card_of_finished_changes_a_hold_voided_as_it_was_written_leaves_no_task_either(settings):
+    # The person's Stop keeps finished work by raising its card at the stopped turn's end. A hold that
+    # lands as that card is written voids it from the start: it can't be answered, so its task ends there.
+    from aura.brain import STOPPED_BY_HOLD
+
+    aura, client, _, root = developer(settings)
+    kinds(client.post("/v1/chat", json={"text": "Have Claude Code file my forms note."}, headers=AUTH))
+    first = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+    pressed, asked = stop_when_the_engine_has_finished(aura, client)
+    holds, cards = hold_at_the_card(aura, "before")
+    seen = kinds(client.post("/v1/approvals", json={"approvals": [True], "approval_id": first}, headers=AUTH))
+    joined(asked[0])
+    assert seen[-2:] == ["stopped", "done"] and pressed[0]["stopped"] is True and len(holds) == 1, (seen, holds)
+    assert aura.toolbox.state.approval(cards[0])["state"] == "stale"
+    assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None} and not aura.awaiting_approval
+    nothing_of_the_task_is_left(settings, aura, root)
+    assert results(aura)["ask_developer"] == STOPPED_BY_HOLD
+
+
+@pytest.mark.parametrize("backstop", ["the hold's closing of the card", "the next message to a held conversation",
+                                      "New Chat", "a restart"])
+def test_a_task_the_stopped_turns_end_left_is_ended_by_what_comes_after(settings, backstop):
+    # The stopped turn's end is where such a task ends. Each of these ends one it left all the same.
+    from test_lineage import flag
+
+    from aura.brain import HELD_CONTEXT, STOPPED_BY_HOLD, Text
+
+    aura, client, _, root = held_when_the_engine_has_finished(settings, the_turns_end=False)
+    assert len(working_copies(settings)) == 1 and len(aura.toolbox.developer.tasks) == 1  # left, as before the ruling
+    assert [state for _, state, _ in aura.toolbox.state.records("vault_task")] == ["awaiting"]
+    if backstop == "the hold's closing of the card":
+        assert aura.close_held_card() is False  # no card waited
+        assert results(aura)["ask_developer"] == STOPPED_BY_HOLD
+    elif backstop == "the next message to a held conversation":
+        aura.toolbox.lineage.read(aura._holder(), root / "forms.md", "0" * 64)
+        flag(settings, aura, "forms.md")
+        assert list(aura.stream("Go on.")) == [Text(HELD_CONTEXT)]
+    elif backstop == "New Chat":
+        assert client.post("/v1/conversation/new", json={}, headers=AUTH).status_code == 204
+    else:
+        aura, _ = make_aura(settings, AIMessage("Hello."), fresh=False)  # the server starts again
+        assert not aura.awaiting_approval and aura.pending() is None
+    nothing_of_the_task_is_left(settings, aura, root)

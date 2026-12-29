@@ -59,6 +59,7 @@ from aura.brain import (
 )
 from aura.broadcast import TurnBroadcast, TurnView, frame
 from aura.capabilities import select as select_capabilities
+from aura.chat_skills import PATTERN_ONLY, without_commands
 from aura.chat_skills import command as skill_command
 from aura.chats import ChatArchive, ChatOnHold
 from aura.chats import guard_for as chat_guard
@@ -1023,7 +1024,9 @@ def stream_turn(
     `on_stop()`: called once the run is closed, when the turn ends stopped or its client has gone,
     before `on_end` and before the lock is released: a turn that ends stopped leaves no card waiting,
     except a Developer's finished change (Aura.drop_stopped_card). Whether the turn ends stopped is read one last time just before, and
-    what is read there is what the stream, `on_end` and the turn's record all say."""
+    what is read there is what the stream, `on_end` and the turn's record all say. Text it returns is
+    what the stopped turn's end has to tell the person (work it dropped, and why): it is sent as the
+    turn's last text, after `stopped` and before `done`, and is part of the reply `on_end` is given."""
 
     view = TurnView(turn, masker, broadcast.publish if broadcast is not None else None)
     ended = threading.Event()
@@ -1045,20 +1048,23 @@ def stream_turn(
         with anyio.CancelScope(shield=True):
             await anyio.to_thread.run_sync(run)
 
-    async def stopped_end() -> None:
-        """The turn ends stopped, and its run is closed: nothing of it is left waiting."""
+    async def stopped_end() -> str | None:
+        """The turn ends stopped, and its run is closed: nothing of it is left waiting. Returns what
+        that has to tell the person, if anything."""
         if on_stop is None:
-            return
+            return None
 
-        def run() -> None:
+        def run() -> str | None:
             try:
                 with acting_as(actor), lineage.acting_for(holder):
-                    on_stop()
+                    told = on_stop()
+                return told if isinstance(told, str) and told else None
             except Exception:
                 log.exception("couldn't settle what a stopped turn left waiting")
+                return None
 
         with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(run)
+            return await anyio.to_thread.run_sync(run)
 
     def out(kind: str, data: dict | None = None) -> str:
         return sse(*view.show(kind, data))
@@ -1142,8 +1148,8 @@ def stream_turn(
                 # A Stop that landed after the run's last step: the turn still ends stopped, and says so.
                 state = "stopped"
                 yield sse(*view.stopped())
-            if state == "stopped":
-                await stopped_end()
+            if state == "stopped" and (told := await stopped_end()):
+                yield sse(*view.note(told))  # e.g. finished changes too large to show were dropped: not only "stopped"
             state = state or "done"  # from here on a Stop is too late: the stream, on_end and the record agree
             await finish(state)
             lifecycle.end(turn, state, error)
@@ -1154,7 +1160,8 @@ def stream_turn(
                 lifecycle.on_cancel()
                 with anyio.CancelScope(shield=True):  # let the step end before closing the run
                     await _close(events, pending, actor, holder)
-                    await stopped_end()
+                    if told := await stopped_end():
+                        view.note(told)  # nobody reads this stream now: the mirror feed and on_end's reply still carry it
                     await finish("abandoned")
                 lifecycle.end(turn, "abandoned")
                 view.show("done", {"state": "abandoned"})  # the mirror feed still sees the turn end
@@ -1644,6 +1651,8 @@ class HolBeliefIn(BaseModel):
 class StageSiteIn(BaseModel):
     """HOL Phase 4: the address of a docs site to stage for Neo (the Web Reader, spec T7)."""
     url: str = Field(min_length=8, max_length=2_000)
+    # What the pages are wanted for: it chooses which are staged, on this Mac. Older clients send none.
+    goal: str = Field(default="", max_length=500)
 
 
 class SiteDecisionIn(BaseModel):
@@ -1860,6 +1869,13 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             cancel()
 
     lifecycle = Lifecycle(aura.toolbox.state, turn, on_cancel=cancel_turn)
+
+    def end_stopped(turn_id: str) -> str | None:
+        """A stopped turn's end (stream_turn's `on_stop`): no card of it is left waiting, and what
+        that dropped without the person having been told is returned, to be sent before the turn ends."""
+        aura.drop_stopped_card(turn_id)
+        return aura.stopped_reply(turn_id)
+
     if getattr(aura.toolbox, "containment", None) is not None:
         aura.toolbox.containment.lifecycle = lifecycle  # Security T5-3: a conversation's turn is stopped by its name
 
@@ -1869,7 +1885,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if not turn.acquire(timeout=CARD_CLOSE_WAIT_S):  # a turn began meanwhile: it is stopped, and its own end settles it
                 return
             try:  # under the turn lock, as every other change to the conversation between turns
-                if conversation == aura.thread_id and aura._pending is not None:
+                if conversation == aura.thread_id:  # with a card or without: a Developer's unfinished task is ended too
                     with lineage.own_view():
                         aura.close_held_card(STOPPED_BY_HOLD)
             finally:
@@ -2189,12 +2205,16 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         Aura and returns (chosen, the notice to show, the Developer if any)."""
         route_notice: str | None = None
         developer = developer_choice
-        role = infer_role(text, developer_choice)
+        installed = {row.name.removeprefix("skill_") for row in aura.toolbox.skills.capabilities()}
+        role = infer_role(without_commands(text, installed), developer_choice)
         if developer is None and skill_command(text):
             role = "chat"
         elif developer is None and model is None and role == "coding":
             # A diagnostic or review request can mention code without requesting a Developer handoff.
-            available = aura.toolbox.skills.capabilities()
+            # A skill matched only by its command pattern (web_browsing) says nothing about whether the
+            # request is for code: "open docs.example.com and implement the handler" still goes to the Developer.
+            available = [row for row in aura.toolbox.skills.capabilities()
+                         if row.name.removeprefix("skill_") not in PATTERN_ONLY]  # fmt: skip
             if select_capabilities((row.name for row in available), text, available):
                 role = "chat"
         if aura.task_override is not None and not aura._plan_running() and aura._pending is None:
@@ -2351,7 +2371,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     log.warning("Skipped Moment observation (%s)", type(error).__name__)
 
         return stream_turn(events, lifecycle, t, keeper, check_cold=True, masker=masker, holder=aura._holder(),
-                           on_stop=lambda: aura.drop_stopped_card(t.id),
+                           on_stop=lambda: end_stopped(t.id),
                            selected_model=chosen if body.model is None else None,
                            cloud_availability=cloud_availability, vault_root=aura.settings.vault_dir,
                            broadcast=broadcast, said=body.text, provider=chosen.provider,
@@ -2412,7 +2432,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             lifecycle.end(t, "refused", str(e))
             return _error(422, str(e))
         return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker, holder=aura._holder(),
-                           on_stop=lambda: aura.drop_stopped_card(t.id),
+                           on_stop=lambda: end_stopped(t.id),
                            vault_root=aura.settings.vault_dir, broadcast=broadcast, on_end=on_end,
                            provider=aura.active_model.provider)
 
@@ -3365,6 +3385,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     except Exception as error:  # noqa: BLE001 - tidying never keeps the server from starting
         aura.toolbox.audit.record("hol_orphan_sessions_not_cleared", error_type=type(error).__name__)
     hol_agent.reading = aura.toolbox.reading  # Neo and Trinity read pages through it (spec T5/T6)
+    hol_agent.search = aura.toolbox.search  # Trinity's session searches through it, each search on a card
     # S2's per-call sandboxes, when Docker Sandboxes is installed (docker-sandboxes-s3.md). Neo's tool stays
     # off unless settings.sandbox_tool is on; a journal left by an earlier run is recovered either way, on
     # its own thread, after the folders above were pruned (a folder holding a journal is never pruned).
@@ -3848,6 +3869,20 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return _error(409, "That request is no longer waiting: it was answered, stopped, or timed out.")
         return JSONResponse({"ok": True})
 
+    # ── Searches a session asks for (search under Claude Code, T1) ────────────────────────────
+    @app.get("/v1/web/searches")
+    def web_searches() -> Response:
+        """The searches an agent's session is waiting to make: who asks, the exact query, where it would go,
+        and the line every such card carries. Each needs its own answer; none is remembered."""
+        return JSONResponse({"pending": aura.toolbox.search.requests.pending()})
+
+    @app.post("/v1/web/searches/requests/{request_id}")
+    def web_search_decide(request_id: str, body: SiteDecisionIn) -> Response:
+        """The user's answer to one waiting search. Allow lets that one query go, once; it approves no site."""
+        if not aura.toolbox.search.requests.decide(request_id, body.allow):
+            return _error(409, "That request is no longer waiting: it was answered, stopped, or timed out.")
+        return JSONResponse({"ok": True})
+
     @app.post("/v1/web/stage-site")
     def web_stage_site(body: StageSiteIn) -> Response:
         """Crawl up to 50 pages under the address into Neo's Incoming folder: a staged source."""
@@ -3858,12 +3893,13 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return _error(409, "The web reader isn't available.")
         incoming = aura.settings.vault_dir / "The_Interface_Many" / "Neo" / "Incoming"
         try:
-            staged = stage_site(aura.toolbox.reading, body.url, incoming)
+            staged = stage_site(aura.toolbox.reading, body.url, incoming, body.goal)
         except WebReaderError as e:
             return _error(422, str(e))
         relative = staged["folder"].relative_to(aura.settings.vault_dir).as_posix()
         return JSONResponse({"host_path": str(staged["folder"]), "container_path": f"/vault/{relative}",
-                             "pages": staged["pages"], "denied": staged["denied"]})
+                             "pages": staged["pages"], "denied": staged["denied"],
+                             "ranked": staged["ranked"], "copies": staged["copies"]})
 
     @app.delete("/v1/web/sites/{host}")
     def web_site_remove(host: str) -> Response:

@@ -467,6 +467,14 @@ def test_a_vault_reading_skill_sees_its_input_and_not_the_neighbours(root, tmp_p
     assert ran["how"].get("staged") is True and all(not source.exists() for source in ran["sources"])
 
 
+def test_a_vault_reading_skills_call_is_recorded_without_its_input_values(root, tmp_path):
+    """Packet 16: on the path that stages Vault files too, the audit is given names and lengths, never values."""
+    manager, sandbox = skill(tmp_path, root, "reader", "read", 'scope = "vault-relative folder to read"')
+    manager.run_json("reader", {"scope": "notes"})
+    logged = sandbox.runs[-1]["how"]["logged"]
+    assert '"scope": "[5 characters, not recorded]"' in logged and '"notes"' not in logged
+
+
 def test_a_skill_with_a_missing_input_runs_on_an_empty_vault_and_a_held_one_does_not_run(root, tmp_path):
     manager, sandbox = skill(tmp_path, root, "reader", "read", 'path = "vault-relative path of a file"')
     manager.run_json("reader", {"path": "missing.md"})

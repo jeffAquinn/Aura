@@ -1,0 +1,22 @@
+{
+  "name": "search-denied",
+  "about": "Deny: the search is refused and nothing is sent. The answer says only that it was taken.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/web/searches/requests/<id>",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "allow": false
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "ok": true
+    }
+  }
+}

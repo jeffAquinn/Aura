@@ -96,6 +96,8 @@ struct ContractTests {
         "chat-messages": { try decoder.decode(ChatMessages.self, from: $0) },
         "sites-none": { try decoder.decode(WebSites.self, from: $0) },
         "sites-one": { try decoder.decode(WebSites.self, from: $0) },
+        "searches-none": { try decoder.decode(WebSearches.self, from: $0) },
+        "search-waiting": { try decoder.decode(WebSearches.self, from: $0) },
         "messages-none": { try decoder.decode(MessagesPage.self, from: $0) },
         "messages-one": { try decoder.decode(MessagesPage.self, from: $0) },
         "changes-list": { try decoder.decode(ChangesReply.self, from: $0) },
@@ -115,6 +117,8 @@ struct ContractTests {
         "custom-server-removed": "the app reads nothing from this answer: a 2xx is all it needs",
         "conversation-new": "the answer has no body: the status is all there is",
         "site-removed": "the app reads nothing from this answer: a 2xx is all it needs",
+        "search-allowed": "the app reads nothing from this answer: a 2xx is all it needs",
+        "search-denied": "the app reads nothing from this answer: a 2xx is all it needs",
         "change-flag": "the app reads nothing from this answer: a 2xx is all it needs",
     ]
 

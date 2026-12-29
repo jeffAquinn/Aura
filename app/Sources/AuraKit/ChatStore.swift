@@ -179,6 +179,24 @@ public final class ChatStore {
 
     public func mirrorSiteRequests(_ requests: [SiteRequest]) { siteRequests = requests }
 
+    /// The user's answer to a search Aura's session asked to make: true sends that one query, once.
+    @ObservationIgnored public var onDecideSearch: (@MainActor (String, Bool) async -> Bool)?
+    /// Searches waiting for the user, mirrored from the HOL store. Each shows a card here.
+    public private(set) var searchRequests: [SearchRequest] = []
+    public private(set) var decidingSearch: String?
+
+    public func mirrorSearchRequests(_ requests: [SearchRequest]) { searchRequests = requests }
+
+    /// Allow or Deny one waiting search. Deny is the default answer, and no answer in time is a Deny.
+    public func decideSearch(_ requestID: String, allow: Bool) {
+        guard decidingSearch == nil, let decide = onDecideSearch else { return }
+        decidingSearch = requestID
+        Task { @MainActor [weak self] in
+            _ = await decide(requestID, allow)
+            self?.decidingSearch = nil
+        }
+    }
+
     /// S5: the user's answer to one of Neo's image pull cards; the host sends it to the HOL store.
     @ObservationIgnored public var onDecidePull: (@MainActor (String, Bool, String?) async -> Bool)?
     /// Neo's image pulls waiting for the user, mirrored from the HOL store. Each shows a card here.
@@ -408,6 +426,8 @@ public final class ChatStore {
     /// waits, and its answer is what the panel shows (`settleWhatWaits`). After a stopped turn the server
     /// holds no card, except a Developer's finished change (Aura's rulings, 2026-12-26).
     @ObservationIgnored private var askWhatWaits = false
+    /// The stream of the turn that is open has said `stopped`: text after it is the server's, and is shown.
+    @ObservationIgnored private var saidStopped = false
     /// A turn's stream is open: one typed here, or a Slack turn drawn from the feed.
     @ObservationIgnored private var turnOpen = false
     /// Moves whenever the conversation on screen moves on (a turn begins, or it is reloaded or replaced),
@@ -1124,6 +1144,7 @@ public final class ChatStore {
             flushPendingText()
             cardWasWaiting = phase == .awaitingApproval
             turnOpen = true
+            saidStopped = false
             conversationMoves += 1
             remoteTurn = frame.turnID
             remoteStart = items.count
@@ -1908,6 +1929,7 @@ public final class ChatStore {
     private func run(_ events: AsyncThrowingStream<AuraEvent, Error>, growth: OnionJournal.Moment? = nil, answering: UUID? = nil) {
         phase = .thinking
         turnOpen = true
+        saidStopped = false
         conversationMoves += 1
         turnTask = Task { [weak self] in
             do {
@@ -1980,7 +2002,9 @@ public final class ChatStore {
             }
             phase = .streaming
         case let .text(text):
-            guard !isStopping else { return }
+            // While stopping, what the model was still saying is not shown. What the server says after
+            // `stopped` is: it is the turn's own last word (finished work that was dropped, and why).
+            guard !isStopping || saidStopped else { return }
             goalRequestReplied = runningGoalRequest != nil
             queueText(text)
         case let .approval(actions):
@@ -2009,6 +2033,7 @@ public final class ChatStore {
             items.append(Item(role: .build, text: skill, actions: [PendingAction(tool: "build", description: id)]))
             onBuildStarted(id)
         case let .stopped(partial):
+            saidStopped = true
             askWhatWaits = true  // stopped from anywhere: the server dropped its card, or kept a Developer's change
             items.append(Item(role: .status, text: partial
                 ? "Stopped. Whatever Aura had already done stays done."
@@ -2068,7 +2093,7 @@ public final class ChatStore {
         if remoteTurn == nil, text.contains(where: { ".!?:;\n".contains($0) }) {  // Slack's replies aren't read aloud here
             speech?.reply(items[items.count - 1].text, final: false)
         }
-        phase = .streaming
+        if !isStopping { phase = .streaming }  // text the server says after `stopped` is shown without leaving the stop
     }
 
     private func endTurn() {

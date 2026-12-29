@@ -102,6 +102,13 @@ Observer shows a plan as it runs. For reading, Aura's code also writes a Markdow
 `_scratch/Plans/<plan id>.md`, the same way it saves chats to `Chats/` without a card. Nothing is
 ever read back from that copy (Q1, decided).
 
+**What each place keeps of a skill step's result (packet 18, 2026-12-27).** A plan's record in
+`state.sqlite` and its Markdown copy in `_scratch/Plans/` both hold a step's summary and the reason
+its check gave. For a step that runs a skill, those can quote the start of what the skill returned,
+and the copy is a Vault file the user can read (its text goes through the mask first). The audit
+log does not hold that text: for a skill's step, `path_step_checked` and `path_self_corrected` say
+what became of the call in fixed words and how long the result was.
+
 ## 4. `skill_generate_plan` (Aura's Step 3)
 
 **Aura proposed:** a skill that takes a goal, reasons about it, writes a Task Graph and saves it to
@@ -537,6 +544,7 @@ Design and the live run that prompted it: `Aura_Vault/Aura/docs/specs/guided-pat
 - **The tool list never changes; out-of-order calls are refused and detours counted.** `tools/plans.off_path`: a later step's tool before its turn is refused; any other call runs and counts against the step that is up (`STEP_DETOURS`, then the step fails); a plan waiting on the user gates nothing. Aura's note after a tool's output is a marked `system-reminder` block, and the marker is defused in the tool's own output.
 - **A failing tool fails its step:** three errors (`STEP_ERRORS`), or a result that found nothing (`path_checks.NOTHING`) under the default check.
 - **Search skips the request's own traces:** `_scratch/Plans/` and the open chat's saved file.
+- **A review step holds back later steps in the plan's record, and that is its limit** (Aura's ruling on packet 11, 2026-12-26, accepted and written down here). While a review step is up (ready, waiting on its card, or running again after its card was dropped), `Plan.held_back` refuses to start any step after it in the plan's order, so the record never shows such a step started. With the guided path off, or for a plan a security hold reaches, the tool of a held-back step is not refused: it still runs under its own approval card. That is by design: the approval card is the control on a tool, and the review step orders the plan.
 
 ## 12. Not in this plan
 

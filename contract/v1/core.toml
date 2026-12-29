@@ -26,8 +26,8 @@
 
 [core]
 "GET /v1/status" = ["error-no-token", "error-wrong-host", "status"]
-"POST /v1/chat" = ["approval-card", "chat-failed", "chat-line-ends", "chat-stopped", "chat-turn", "error-busy", "error-invalid-body", "error-not-json", "plan-card"]
-"POST /v1/approvals" = ["approval-allowed", "approval-denied", "approval-no-id", "approval-not-started", "approval-stale", "approval-wrong-count", "plan-step-card"]
+"POST /v1/chat" = ["approval-card", "chat-failed", "chat-line-ends", "chat-stopped", "chat-stopped-said", "chat-turn", "error-busy", "error-invalid-body", "error-not-json", "plan-card"]
+"POST /v1/approvals" = ["approval-allowed", "approval-denied", "approval-no-id", "approval-not-started", "approval-stale", "approval-stopped-said", "approval-wrong-count", "plan-step-card"]
 "GET /v1/approvals/pending" = ["approval-none-waiting", "approval-waiting"]
 "POST /v1/stop" = ["stop-nothing-running", "stop-running"]
 "GET /v1/health" = ["health"]
@@ -42,6 +42,8 @@
 "GET /v1/web/sites" = ["sites-none", "sites-one"]
 "POST /v1/web/sites/requests/{request_id}" = ["site-request-gone"]
 "DELETE /v1/web/sites/{host}" = ["site-removed"]
+"GET /v1/web/searches" = ["search-waiting", "searches-none"]
+"POST /v1/web/searches/requests/{request_id}" = ["search-allowed", "search-denied", "search-request-gone"]
 "GET /v1/messages" = ["messages-none", "messages-one"]
 "PUT /v1/connections/{connection_id}/chat" = ["connection-chat-not-ready", "connection-chat-refused"]
 "GET /v1/changes" = ["changes-list"]
@@ -210,7 +212,9 @@ stems = ["hold", "releas", "enrol", "owner"]
 # One number, and every limit on size comes from it (Aura's review, 2026-12-26). It is the longest
 # line of a stream, in bytes, that a client reads: an event is one line. The server raises no card
 # whose `approval` line would be longer (its calls are told the request was too large to show, and
-# nothing is carried out), so a card that waits can always be read. A client takes an answer or sends
+# nothing is carried out), so a card that waits can always be read. The server's own cap for a card
+# is this number less 1 KiB, which is room for what the mirror feed adds to the line (`seq`,
+# `turn_id`, `origin`). A client takes an answer or sends
 # a body of up to four times this: a change read back holds a file's earlier content and what it
 # holds now.
 [limits]

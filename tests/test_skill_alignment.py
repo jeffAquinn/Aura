@@ -129,7 +129,8 @@ def test_a_linked_port_is_left_to_the_field_notes_gate(tmp_path):
 
 def test_this_repositorys_ports_are_in_line_with_aura_skill_sources():
     assert sa.port_drift(REPO) == []
-    assert sa.UNPORTED <= TEAM_SKILLS and sa.BUILTIN.isdisjoint(TEAM_SKILLS)
+    assert sa.UNPORTED <= TEAM_SKILLS | sa.STANDALONE and sa.BUILTIN.isdisjoint(TEAM_SKILLS)
+    assert sa.UNPORTED & sa.STANDALONE == {"web_browsing"}  # a standalone skill is ported, but for this one, named
     ported = {p.name for p in (REPO / ".claude" / "skills").iterdir() if p.is_dir() and not p.is_symlink()}
     assert sa.STANDALONE.isdisjoint(TEAM_SKILLS)
     sources = {p.parent.name for p in (REPO / "skills").glob("*/skill.toml")}

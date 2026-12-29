@@ -1,0 +1,21 @@
+name = "web_browsing"
+version = "1.1.0"
+purpose = "Turn a spoken browsing command (open a site or a link, read more, find, go back) into the next read_page call. Send only the command: Aura supplies the page read last. For open, read, find or back, call read_page with its url, start or find; for ask or refuse, say its message and read nothing."
+dependencies = []
+
+[inputs]
+command = "what the person said, e.g. 'open github dot com', 'open the second link', 'open pricing', 'read more', 'find stars', 'go back'"
+current_url = "filled by Aura: the address the page this conversation read last was finally read from; empty if none"
+page = "filled by Aura: what read_page returned for that page, one part; empty if none"
+history = "filled by Aura: the addresses this conversation read, one a line, oldest first, the current page last; empty if none"
+next_start = "filled by Aura: where that page's next part starts, if read_page said; empty if it gave none"
+
+[host_inputs]
+current_url = "last_page_address"
+page = "last_page_text"
+history = "pages_read_addresses"
+next_start = "last_page_next_start"
+
+[permissions]
+network = false
+vault = "none"

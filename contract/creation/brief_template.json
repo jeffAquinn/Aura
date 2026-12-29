@@ -1,0 +1,27 @@
+[
+  {
+    "id": "function",
+    "label": "What should it do?",
+    "example": "Keep score and show whose turn comes next."
+  },
+  {
+    "id": "audience",
+    "label": "Who will use it?",
+    "example": "Two players sharing one laptop on game night."
+  },
+  {
+    "id": "data",
+    "label": "What should it remember?",
+    "example": "Player nicknames, scores and the next turn until we start a new game."
+  },
+  {
+    "id": "destination",
+    "label": "Where should that information stay?",
+    "example": "In this browser on this laptop, without an online account."
+  },
+  {
+    "id": "done",
+    "label": "How will you know it works?",
+    "example": "Add a point, undo it, close the game and reopen it offline. The scores and next turn should match."
+  }
+]

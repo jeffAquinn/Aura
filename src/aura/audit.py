@@ -183,6 +183,34 @@ def described(entry: dict[str, Any]) -> dict[str, Any]:
     return {**entry, "category": category(str(entry.get("event", "")))}
 
 
+FIELD_LIMIT = 2000  # characters of any one text in a row. A writer's own shorter cut stays as it is.
+
+
+def _bounded(value: Any) -> Any:
+    """`value` with every text in it, keys too, held to FIELD_LIMIT, each cut saying that it was cut. Writers
+    cut their own fields, but some wrote an error's own words whole, and those can quote what was being read."""
+    if isinstance(value, str):
+        # A lone surrogate (JSON's \ud800) can't be written as UTF-8: the write raised and the row was lost, and
+        # with it the thread that was recording (code review, packet 22). It is written as "?".
+        value = value.encode("utf-8", "replace").decode("utf-8")
+        if len(value) <= FIELD_LIMIT:
+            return value
+        return f"{value[:FIELD_LIMIT]}... ({len(value):,} characters, cut by the audit log)"
+    if isinstance(value, dict):
+        cut: dict[Any, Any] = {}
+        for key, inner in value.items():
+            name = named = _bounded(key)
+            n = 1
+            while named in cut:  # two long keys alike up to the cut: both kept
+                n += 1
+                named = f"{name} ({n})"
+            cut[named] = _bounded(inner)
+        return cut
+    if isinstance(value, (list, tuple)):
+        return [_bounded(inner) for inner in value]
+    return value
+
+
 class AuditLog:
     def __init__(self, path: Path, masker: Masker = PATTERNS_ONLY):
         self.path = path
@@ -228,9 +256,19 @@ class AuditLog:
                         log.exception("an audit listener failed")
 
     def _entry(self, event: str, fields: dict[str, Any]) -> dict[str, Any]:
-        entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": event,
-                 "actor": str(fields.pop("actor", None) or _ACTOR.get())}
-        entry.update(self.masker.mask_value(fields))  # never a credential, even one pasted into a message
+        actor = str(fields.pop("actor", None) or _ACTOR.get())
+        # First as the plain data the row is written as: an exception or a path given as a value became text only
+        # at the write, after the mask and the cut, and skipped both (Aura on packet 21). Then never a
+        # credential, even one pasted into a message or sent as a key. Then never longer than FIELD_LIMIT: after
+        # the mask, so a credential across the cut leaves nothing (her ruling 2). The actor is text like the rest.
+        plain = json.loads(json.dumps({"actor": actor, **fields}, ensure_ascii=False, default=str))
+        safe = _bounded(self.masker.mask_value(plain, keys=True))
+        entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": event, "actor": safe.pop("actor")}
+        for name, value in safe.items():  # a field named like one of the row's own is kept beside it, never over it
+            name = f"field_{name}" if name in ("ts", "event", "actor", "prev") else name
+            while name in entry:  # nor over a field that already has that name
+                name = f"field_{name}"
+            entry[name] = value
         return entry
 
     def _append(self, f: Any, entry: dict[str, Any]) -> str:

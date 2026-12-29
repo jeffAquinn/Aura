@@ -87,7 +87,11 @@ def test_mcp_advertisements(inventory, monkeypatch):
         server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         (reply,) = replies
         assert reply["tools"], path
-        names.extend(f"{path.stem}.{tool['name']}" for tool in reply["tools"])
+        # A server may offer a tool only to some runs (web_mcp's search): `ALL_TOOLS` is every tool it can
+        # list, and what a plain run lists must be among them. The inventory is held to all of them.
+        every = getattr(server, "ALL_TOOLS", reply["tools"])
+        assert all(tool in every for tool in reply["tools"]), path
+        names.extend(f"{path.stem}.{tool['name']}" for tool in every)
     compare(inventory, "mcp", names)
 
 

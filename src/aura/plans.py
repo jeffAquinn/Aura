@@ -97,6 +97,11 @@ class Step:
     errors: int = 0  # times its tool returned an error while it ran: at STEP_ERRORS the step fails
     detours: int = 0  # calls made while this step was up that weren't its tool: at STEP_DETOURS the step fails
     failures: tuple[str, ...] = ()  # why each attempt failed, numbers folded: the same reason twice escalates
+    # What the audit log may keep of why this step failed, where that isn't its summary: set for a step whose tool
+    # is a skill, when it fails, by whoever finishes it and has the check and the result at hand (packet 18). The
+    # summary holds the start of the tool's result, for the user to read; a skill's result can quote private
+    # inputs, so a record takes this instead. "" on any other step, and on a plan saved before this field.
+    recorded: str = ""
 
     @property
     def uses_tool(self) -> bool:
@@ -174,9 +179,14 @@ class Plan:
         for s in self.steps.values():
             if s.id == step.id:
                 return None
-            if s.tool == REVIEW and (s.status in (RUNNING, WAITING) or self._clear(s)):
+            if self._up(s):
                 return s
         return None
+
+    def _up(self, step: Step) -> bool:
+        """Is `step` a review that is up: ready to be raised, waiting on its card, or running again
+        after its card was dropped with a stopped turn?"""
+        return step.tool == REVIEW and (step.status in (RUNNING, WAITING) or self._clear(step))
 
     @property
     def claimed(self) -> set[str]:
@@ -318,13 +328,16 @@ class Plan:
 
     def finish(self, step_id: str, outcome: str, summary: str, evidence: str | bool = False,
                check: path_checks.CheckResult | None = None,
-               criteria: list[path_checks.CheckResult] | None = None) -> Step:
+               criteria: list[path_checks.CheckResult] | None = None,
+               recorded: str = "", recorded_check: str = "") -> Step:
         """End a step. A tool step counts as done only with `evidence`: its tool returned a result
         in this plan (the caller checks that and passes the tool call's ID). A model's claim alone
         never makes a step done. `check`: the step's check, run by the caller on that result (the
         Creative Process, T3); a failed check fails the step, with its reason. `criteria`: the goal's
         criteria, checked by the caller after the step (T10); one that passed before this step and fails
-        now means the step undid progress, so the step fails."""
+        now means the step undid progress, so the step fails. `recorded` and `recorded_check`: for a skill's
+        step, what the audit log may keep of the failure in place of `summary` and of the check's reason
+        (Step.recorded); neither holds the result's text."""
         step = self._expect(step_id, RUNNING, WAITING)
         if outcome not in OUTCOMES:
             raise PlanError([f"outcome must be one of {', '.join(OUTCOMES)}, not {outcome!r}"])
@@ -333,6 +346,7 @@ class Plan:
         step.check_status, step.check_why = (check.status, check.why) if check is not None else ("", "")
         if check is not None and check.status == path_checks.FAILED and outcome in ("done", "done_with_concerns"):
             outcome, summary = "failed", f"check failed: {check.why}"
+            recorded = f"check failed: {recorded_check or check.plain}"
         if criteria is not None and outcome in ("done", "done_with_concerns"):
             before = self.criteria_results + [{}] * (len(criteria) - len(self.criteria_results))
             undone = []
@@ -341,10 +355,12 @@ class Plan:
                     undone.append(f"{path_checks.describe(check_)}: {now.why}")
             if undone:  # the baseline stays: a retry that undoes the same progress fails again
                 outcome, summary = "failed", "a goal criterion passed before this step and fails now: " + "; ".join(undone)
+                recorded = "a goal criterion passed before this step and fails now"
             else:
                 self.criteria_results = [{"status": r.status, "why": _clip(r.why, MAX_TEXT)} for r in criteria]
                 self.progress.append(self.criteria_passed)
         step.outcome, step.summary = outcome, _clip(summary, MAX_TEXT * 2)
+        step.recorded = _clip(recorded, MAX_TEXT * 2) if outcome == "failed" and step.tool.startswith("skill_") else ""
         if isinstance(evidence, str) and evidence:
             step.evidence, step.claims = evidence, (*step.claims, evidence)
         step.status = {"needs_input": WAITING, "failed": FAILED}.get(outcome, DONE)
@@ -365,7 +381,7 @@ class Plan:
         if step.status == FAILED:  # denied on the card its retry raised: no further attempt
             self.escalate(self.verdict(step)[1])
             return step
-        return self.finish(step_id, "failed", summary)
+        return self.finish(step_id, "failed", summary, recorded="the user denied its tool")
 
     def fail_held(self, step_id: str, note: str) -> Step:
         """A security hold voided the card the step waited at. The step fails with the hold's note
@@ -376,6 +392,7 @@ class Plan:
         it was, its retry would be offered again with nobody asking."""
         step = self._expect(step_id, RUNNING, WAITING, FAILED)
         step.outcome, step.summary = "failed", _clip(note, MAX_TEXT * 2)
+        step.recorded = "a security hold stopped the step" if step.tool.startswith("skill_") else ""
         step.status = FAILED
         step.failures = (*step.failures, _reason(step.summary))
         self.escalate(f"a security hold stopped step {step.id}")
@@ -425,7 +442,16 @@ class Plan:
         """Replace every unfinished step with `new`'s steps (already checked by `make`), keeping the
         goal, the criteria and the finished steps with their evidence. Allowed only when a failed
         step's verdict is a re-plan. A review the user hasn't given yet must still be there, and a
-        step repeated from before keeps its attempts. Returns the new steps' IDs."""
+        step repeated from before keeps its attempts. Returns the new steps' IDs.
+
+        While a review is up (`held_back`), the new steps start with a review that waits for
+        nothing, or the re-plan is refused (Aura's ruling on packet 11, 2026-12-26): the person's
+        review was next, and counting the reviews owed let new work be put before it. That first
+        review stands for the one that is up, which is kept as it is, id and all (her rulings on
+        packets 13 and 26): the question the person was about to be asked can't be swapped for
+        another by re-planning around it, and a card already shown for it still names its step, so
+        their Continue passes the review they saw. With no
+        review up the model's order is taken: `held_back` holds the plan's order once one is."""
         if self.stopped or self.escalated:
             raise PlanError([f"plan {self.id} has ended: make a new plan to go on"])
         self._require_new_card()
@@ -439,15 +465,25 @@ class Plan:
         owed = sum(s.tool == REVIEW for s in dropped)
         if sum(s.tool == REVIEW for s in new.steps.values()) < owed:
             reasons.append(f"the plan still owes the user {owed} review step(s): keep them in the new steps")
+        up = next((s for s in dropped if self._up(s)), None)
+        leading = next(iter(new.steps.values()), None)
+        if up is not None and (leading is None or leading.tool != REVIEW or leading.after):
+            reasons.append(f"the review step {up.id} is up and the user hasn't passed it yet: put a review step first "
+                           "in the new steps, waiting for nothing (no 'after'), and the other steps after it")
         if len(kept) + len(new.steps) > MAX_STEPS:
             reasons.append(f"{len(kept)} finished and {len(new.steps)} new steps pass {MAX_STEPS}: use fewer steps")
         if reasons:
             raise PlanError(reasons)
         first = max((int(i[1:]) for i in self.steps if i[1:].isdigit()), default=0) + 1
-        names = {old: f"s{first + n}" for n, old in enumerate(new.steps)}
+        order = list(new.steps)
+        stands_in = order[0] if up is not None else None  # the model's leading review: the one that is up, kept
+        fresh = [old for old in order if old != stands_in]
+        names = {**({stands_in: up.id} if up is not None else {}), **{old: f"s{first + n}" for n, old in enumerate(fresh)}}
         added: dict[str, Step] = {}
         repeated: set[str] = set()  # a failed step is repeated by one new step at most: the first like it
         for old, step in new.steps.items():
+            if old == stands_in:
+                continue
             before = next((d for d in dropped if d.status == FAILED and d.id not in repeated
                            and (d.tool, d.check) == (step.tool, step.check)), None)
             if before is not None:
@@ -456,12 +492,12 @@ class Plan:
                                      after=tuple(names[a] for a in step.after), check=step.check,
                                      attempts=before.attempts if before else 0,
                                      failures=before.failures if before else ())
-        self.steps = {**kept, **added}
+        self.steps = {**kept, **({up.id: up} if up is not None else {}), **added}  # the review before the new work
         self.replans += 1
         self.replan_baseline = self.criteria_passed
         self.rulings.append(ruling)
         self._settle()
-        return list(added)
+        return [names[old] for old in order]
 
     def retry(self, step_id: str, ruling: Ruling) -> Step:
         """Try a failed step again, once, with a changed approach recorded as a ruling."""

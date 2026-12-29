@@ -7,6 +7,11 @@ OUT="$1"
 mkdir -p "$OUT"
 cp "$ROOT/assets/GitHub.svg" "$ROOT/assets/Octicons-LICENSE.txt" "$OUT/"
 cp "$ROOT/assets/onion.html" "$OUT/"  # the Onion of Understanding window
+cp "$ROOT/contract/creation/setup_help.json" "$OUT/"
+cp "$ROOT/contract/creation/brief_template.json" "$OUT/"
+cp "$ROOT/contract/creation/impact_rules.json" "$OUT/"
+cp "$ROOT/contract/creation/brief_lessons.json" "$OUT/"
+cp "$ROOT/contract/creation/brief_practice.json" "$OUT/"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

@@ -427,6 +427,7 @@ public sealed class ConversationStore(ServerLink link, Requests asks)
                     break;
                 case TurnStopped:
                     lines.Add(new Shown("status", "Stopped."));
+                    reply = -1;  // what the server says after a stop is a reply of its own (chat-stopped-said), not more of the one cut short
                     break;
                 default:
                     return;  // a card is shown when the stream has ended whole, and not before

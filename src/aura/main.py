@@ -8,7 +8,7 @@ from collections.abc import Iterator
 
 import openai
 
-from aura.brain import ApprovalNeeded, Aura, Event, Status, Text
+from aura.brain import STALE_ANSWER, Action, ApprovalNeeded, Aura, Event, Status, Text
 from aura.config import Settings
 from aura.tools import vault_map
 
@@ -45,20 +45,17 @@ def _render(events: Iterator[Event]) -> ApprovalNeeded | None:
     return None
 
 
-def _ask(request: ApprovalNeeded) -> list[bool]:
-    decisions = []
-    for action in request.actions:
-        first, *rest = action.description.splitlines()
-        print(f"  ⚠ Aura wants to {first}")
-        for line in rest:
-            print(_dim(line))
-        try:
-            answer = input("    Allow? [y/N] ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            answer = ""
-        decisions.append(answer in ("y", "yes"))
-    return decisions
+def _ask(action: Action) -> bool:
+    first, *rest = action.description.splitlines()
+    print(f"  ⚠ Aura wants to {first}")
+    for line in rest:
+        print(_dim(line))
+    try:
+        answer = input("    Allow? [y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return answer in ("y", "yes")
 
 
 def main() -> None:
@@ -93,7 +90,11 @@ def main() -> None:
         try:
             pending = _render(aura.stream(text))
             while pending:
-                pending = _render(aura.resume(_ask(pending)))
+                events = aura.answer_displayed(pending, _ask)
+                if events is None:
+                    print(STALE_ANSWER)
+                    break
+                pending = _render(events)
         except KeyboardInterrupt:
             print(" [interrupted]")
         except openai.APIConnectionError:

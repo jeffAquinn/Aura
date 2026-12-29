@@ -35,3 +35,48 @@ def test_every_manifest_aura_has_written_still_passes(manifest, tmp_path):
 def test_every_repository_skill_passes_the_manifest_check(folder):
     """The Workshop offers these to the Skills Inbox; each must be able to pass the audit's first rule."""
     load_manifest(folder)
+
+
+# ── [host_inputs]: inputs Aura fills from the conversation (packet 15, Aura's ruling D1, 2026-12-27) ──
+
+
+def _skill(tmp_path, body: str, name: str = "browse"):
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / "skill.toml").write_text(
+        f'name = "{name}"\nversion = "1.0.0"\npurpose = "Turn a command into the next step for a page."\ndependencies = []\n' + body,
+        encoding="utf-8")
+    (folder / "skill.py").write_text("def run(args):\n    return 'ok'\n", encoding="utf-8")
+    (folder / "test_skill.py").write_text("def test_run():\n    pass\n", encoding="utf-8")
+    return folder
+
+
+INPUTS = '\n[inputs]\ncommand = "what was said"\npage = "the page"\nwhere = "its address"\n'
+
+
+def test_host_inputs_name_an_input_and_one_of_the_fixed_sources(tmp_path):
+    from aura.skills import HOST_SOURCES
+
+    assert HOST_SOURCES == ("last_page_text", "last_page_address", "last_page_next_start", "pages_read_addresses")
+    body = INPUTS + '\n[host_inputs]\npage = "last_page_text"\nwhere = "last_page_address"\n\n[permissions]\nnetwork = false\nvault = "none"\n'
+    manifest = load_manifest(_skill(tmp_path, body))
+    assert manifest["host_inputs"] == {"page": "last_page_text", "where": "last_page_address"}
+    assert set(manifest["inputs"]) == {"command", "page", "where"}  # still declared: the audit shows what each is
+    assert load_manifest(_skill(tmp_path, INPUTS, "plain"))["host_inputs"] == {}  # none: every skill written so far
+
+
+@pytest.mark.parametrize("table, why", [
+    ('[host_inputs]\nmissing = "last_page_text"\n', "isn't one of its inputs"),
+    ('[host_inputs]\npage = "the_whole_vault"\n', "must be one of"),
+    ('[host_inputs]\npage = 7\n', "must be one of"),
+    ('host_inputs = "page"\n', "must be a table"),
+    ('[host_inputs]\npage = "last_page_text"\n\n[permissions]\nvault = "read"\n', "reads the Vault"),
+])
+def test_host_inputs_that_break_the_rule_are_refused(tmp_path, table, why):
+    from aura.skills import SkillError
+
+    top = table if not table.startswith("[") else ""
+    body = top + INPUTS + ("\n" + table if table.startswith("[") else "")
+    with pytest.raises(SkillError, match=why):
+        load_manifest(_skill(tmp_path, body))
+

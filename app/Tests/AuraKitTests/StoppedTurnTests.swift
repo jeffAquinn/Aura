@@ -343,6 +343,45 @@ struct StoppedTurnTests {
         #expect(fake.answeredCards == ["a-1", "a-2"])
     }
 
+    /// What the server says after `stopped` is shown, though the panel is still stopping: it is how the
+    /// person learns that finished work was dropped, and why (Aura's ruling on packet 12).
+    @Test func whatTheServerSaysAfterAStopIsShownWhileThePanelIsStillStopping() async {
+        let fake = FakeTransport(chat: [[.thinking, .text("partial")]])
+        fake.hangChat = true
+        fake.holdStop = true
+        fake.kept = holds(nil)
+        let s = store(fake)
+        s.send("Have Claude Code file my notes.")
+        #expect(await eventually { s.phase == .streaming })
+        s.stop()
+        #expect(await eventually { fake.stoppedTurns.count == 1 })
+        fake.say(.text(" and more the model was saying"))  // before `stopped`: not shown
+        fake.say(.stopped(partial: true))
+        fake.say(.text("The changes were too large to show, so the working copy was dropped."))
+        fake.say(.done)
+        fake.finishChat()
+        await s.turnTask?.value
+        fake.releaseStop()
+        #expect(await eventually { s.phase == .idle })
+        let said = s.items.filter { $0.role == .aura }.map(\.text).joined(separator: "|")
+        #expect(said.contains("The changes were too large to show") && !said.contains("and more the model was saying"))
+    }
+
+    /// What the server says after `stopped` is a reply of its own, below "Stopped." (contract/v1/chat-stopped-said):
+    /// it is never joined to the reply the stop cut short, also when that reply's last words were still
+    /// waiting to be drawn when the stop came (packet 28).
+    @Test func whatAStoppedTurnDroppedIsNeverJoinedToTheReplyTheStopCutShort() async {
+        let dropped = "The changes were too large to show, so the working copy was dropped."
+        let fake = FakeTransport(chat: [[.thinking, .text("Tides"), .text(" follow"), .stopped(partial: true), .text(dropped), .done]])
+        fake.kept = holds(nil)
+        let s = store(fake)
+        s.send("Have Claude Code file my notes.")
+        await s.turnTask?.value
+        #expect(await eventually { s.phase == .idle })
+        let shown = s.items.filter { $0.role == .aura || $0.role == .status }.map(\.text)
+        #expect(shown.suffix(3) == ["Tides follow", "Stopped. Whatever Aura had already done stays done.", dropped])
+    }
+
     /// T2: a stream that couldn't be read whole is not taken at its word either.
     @Test func aStreamThatCouldntBeReadWholeSaysSoAndAsksWhatWaits() async {
         let fake = FakeTransport(chat: [[.thinking, .approval([card("made-up")]), .done]])

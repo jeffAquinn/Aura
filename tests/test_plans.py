@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 from aura.audit import AuditLog, category
-from aura.plans import MAX_STEPS, Plan, PlanError, PlanStore, Ruling, make
+from aura.plans import MAX_STEPS, Plan, PlanError, PlanStore, Ruling, Step, make
 from aura.state import StateStore
 
 TOOLS = {"search_vault", "read_file", "write_file", "web_search", "run_python", "ask_developer"}
@@ -652,3 +652,101 @@ def test_a_hold_fails_a_step_whose_retry_was_at_its_card_and_the_plan_stops_itse
     other = reviewed()
     with pytest.raises(PlanError, match="step s1 is pending, not running or waiting or failed"):
         other.fail_held("s1", note)
+
+
+# ── a re-plan puts a review that is up first (Aura's ruling on packet 11, 2026-12-26) ──
+
+REVIEW_FIRST = ("the review step s3 is up and the user hasn't passed it yet: put a review step first in the new steps, "
+                "waiting for nothing")
+
+
+def failed_its_retry(review_after: list[int]) -> Plan:
+    """s1; s2, which has failed its retry, so the plan may be re-planned; s3, a review after `review_after`."""
+    plan = make("Write a note", [
+        step("Find notes", tool="search_vault"),
+        step("Fetch a source", tool="web_search"),
+        step("Check the outline with the user", tool="review", after=review_after),
+    ], TOOLS, plan_id="p-test", criteria=[{"kind": "file_exists", "path": "a.md"}])
+    plan.start("s1")
+    plan.finish("s1", "done", "three notes", evidence="call-1")
+    plan.start("s2")  # before the review is raised: s2 comes before it in the plan
+    plan.finish("s2", "failed", "the site was down")
+    plan.retry("s2", Ruling("s2", "another site", "the first was down", "a weaker source"))
+    plan.start("s2")
+    plan.finish("s2", "failed", "the page was empty")
+    assert plan.verdict(plan.steps["s2"])[0] == "replan"
+    return plan
+
+
+def new_steps(*steps) -> Plan:
+    return make("Write a note", list(steps), TOOLS)
+
+
+@pytest.mark.parametrize("up", ["ready", "waiting", "running after a drop"])
+def test_a_replan_that_doesnt_start_with_a_review_is_refused_while_a_review_is_up(up):
+    # Counting the reviews owed let a re-plan move the review behind new work: the person's review was
+    # up, and the new steps before it started without it.
+    plan = failed_its_retry(review_after=[1])
+    if up != "ready":
+        plan.start("s3")
+        plan.wait("s3")  # its card waits
+    if up == "running after a drop":
+        plan.resume("s3")
+    assert plan.held_back(Step(id="s9", does="", tool="think", done_when="")) is plan.steps["s3"]  # the review is up
+    before = plan.to_dict()
+    later = new_steps(step("Fetch another source", tool="web_search"), step("Check the outline with the user", tool="review"))
+    with pytest.raises(PlanError, match=REVIEW_FIRST) as refused:
+        plan.replan(later, Ruling("s2", "another source", "two sites failed", "a weaker note"))
+    assert len(refused.value.reasons) == 1 and plan.to_dict() == before  # one sentence to act on, and nothing changed
+    # A review first in the list that waits for a later step is not first in the work either.
+    waits = new_steps(step("Check the outline with the user", tool="review", after=[2]), step("Fetch another source", tool="web_search"))
+    with pytest.raises(PlanError, match=REVIEW_FIRST):
+        plan.replan(waits, Ruling("s2", "another source", "two sites failed", "a weaker note"))
+    assert plan.to_dict() == before
+
+
+def test_a_replan_that_starts_with_a_review_is_accepted_while_a_review_is_up():
+    plan = failed_its_retry(review_after=[1])
+    first = new_steps(step("Check the outline with the user", tool="review"), step("Fetch another source", tool="web_search"))
+    added = plan.replan(first, Ruling("s2", "another source", "two sites failed", "a weaker note"))
+    assert added == ["s3", "s4"] and [plan.steps[i].tool for i in added] == ["review", "web_search"]  # s3: the review kept
+    assert [s.id for s in plan.ready()] == ["s3"]  # the review is still up, and holds back the step after it
+    with pytest.raises(PlanError, match="step s4 can't start: it comes after the review step s3"):
+        plan.start("s4")
+
+
+def test_a_replan_takes_the_models_order_when_no_review_is_up():
+    # The review waits for the failed step, so it is blocked, not up: the plan's own order holds a
+    # later step back once the review comes up (`held_back`), wherever the re-plan puts it.
+    plan = failed_its_retry(review_after=[2])
+    assert plan.steps["s3"].status == "blocked"
+    later = new_steps(step("Fetch another source", tool="web_search"), step("Check the outline with the user", tool="review", after=[1]))
+    assert plan.replan(later, Ruling("s2", "another source", "two sites failed", "a weaker note")) == ["s4", "s5"]
+    assert [plan.steps[i].tool for i in ("s4", "s5")] == ["web_search", "review"] and [s.id for s in plan.ready()] == ["s4"]
+    # The review still owed must be there, as before.
+    again = failed_its_retry(review_after=[2])
+    with pytest.raises(PlanError, match="the plan still owes the user 1 review"):
+        again.replan(new_steps(step("Fetch another source", tool="web_search")), Ruling("s2", "another source", "two failed", "weaker"))
+
+
+@pytest.mark.parametrize("up", ["ready", "waiting", "running after a drop"])
+def test_a_replan_keeps_the_review_that_is_up_itself_id_and_all(up):
+    """Aura on packets 13 and 26: the first new step had to be a review, not the review the person was about
+    to be asked, so a re-plan could swap that question for an emptier one, and a card already shown for it
+    matched nothing afterwards. The review that is up is kept as it is; the model's leading review stands for it."""
+    plan = failed_its_retry(review_after=[1])
+    if up != "ready":
+        plan.start("s3")
+        plan.wait("s3")
+    if up == "running after a drop":
+        plan.resume("s3")
+    review = plan.steps["s3"]
+    was = (review.does, review.done_when, review.status, review.after)
+    other = new_steps(step("Tell the user it went fine", tool="review"), step("Fetch another source", tool="web_search", after=[1]))
+    added = plan.replan(other, Ruling("s2", "another source", "two sites failed", "a weaker note"))
+    assert added == ["s3", "s4"]  # the model's first step is the review that was up; the rest are new
+    kept = plan.steps["s3"]
+    assert (kept.does, kept.done_when, kept.status, kept.after) == was and kept.does == "Check the outline with the user"
+    assert plan.steps["s4"].after == ("s3",) and "s2" not in plan.steps
+    assert list(plan.steps) == ["s1", "s3", "s4"]  # the review before the new work, in the plan's own order
+    assert plan.held_back(plan.steps["s4"]) is kept

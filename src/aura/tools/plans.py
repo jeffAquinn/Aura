@@ -54,6 +54,18 @@ STEPLESS = frozenset({"make_plan", "plan_status", "finish_step", "replan"})  # c
 INVALID = "Plan not valid"
 STARTED = "Approved by the user and started."
 CONTINUED = "The user pressed Continue on the review card."
+# A Stop on a review card that couldn't be saved (Aura's answer 4 on packet 28). The plan is still open and its
+# review still up, so nothing after it starts; but the person pressed Stop, and silence left them believing it
+# took. The first is the turn's reply, in place of the denial line (the model isn't asked after a denial). The
+# second is the call's recorded result, which a later turn's model reads: a fact with its moment, not an order,
+# since by then the plan may have been stopped. The reply names the app: only the Mac app has that Stop, and a
+# person who answered in Slack reads the reply too. The note doesn't say the person was told: on a card that
+# also held an allowed call the model is asked, and no such reply is sent (Aura's review of packet 29).
+STOP_NOT_SAVED = ("You pressed Stop, and I couldn't save it: the plan is still open and its review is still waiting. "
+                  "Nothing after the review will run. To end it, press Stop on the plan's progress line in the Aura app.")
+STOP_NOT_SAVED_NOTE = ("The user pressed Stop on this review card. Aura could not save the Stop at that moment. "
+                       "The plan may have been stopped since: read plan_status before saying anything about it, and "
+                       "do not go on with it unless the user asks.")
 MAX_INVALID = 2  # invalid plans per turn; the third attempt is refused
 
 
@@ -518,7 +530,9 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             proof = proof_in(p)
             if proof != proved or (goal is not None and p.criteria_results != plan.criteria_results):
                 raise PlanError([f"plan {plan.id} changed while step {step}'s check ran: call finish_step again"])
-            p.finish(step, outcome, summary, evidence=proof or False, check=result, criteria=goal)
+            p.finish(step, outcome, summary, evidence=proof or False, check=result, criteria=goal,
+                     recorded=f"finished as {outcome} by the model",  # for a skill's step: not the model's own words
+                     recorded_check=recorded_reason(target.tool, result, returned) if result is not None else "")
 
         try:
             # The Creative Process (T3): evidence alone isn't proof. The step's check runs in code on
@@ -526,7 +540,8 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             target = plan.step(step)
             proved = proof_in(plan)
             ran = python_runs(plan, messages)  # T11: a python check is proved only by its own run_python call
-            result = (path_checks.evaluate(target.check, _result(messages, proved) if proved else "", vault, ran)
+            returned = _result(messages, proved) if proved else None  # what the step's tool returned, if it did
+            result = (path_checks.evaluate(target.check, returned or "", vault, ran)
                       if finished and (proved or not target.uses_tool) else None)
             # T10: after a step that passed its own check, the goal's criteria are checked again.
             goal = (goal_results(plan, vault, ran)
@@ -540,7 +555,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         if result is not None:  # recorded once the plan is saved; a failed audit write never unsays the save
             try:
                 store.audit.record("path_step_checked", plan=plan.id, step=step, kind=target.check.get("kind"),
-                                   status=result.status, why=_clip(result.why, 300))
+                                   status=result.status, why=_clip(recorded_reason(target.tool, result, returned), 300))
                 if goal is not None:
                     store.audit.record("path_criteria_checked", plan=plan.id, step=step, total=len(saved.criteria),
                                        passed=saved.criteria_passed, failed=[_clip(u, 160) for u in saved.goal_unmet])
@@ -554,7 +569,8 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         """Replace the unfinished steps of the running plan, after a step failed its retry. steps: the
         new steps from the current state to the same goal (does, tool, done_when, check, after). ruling:
         "what changed — why — what it costs if wrong". The goal, its criteria and the finished steps
-        stay; keep every review step the user hasn't given yet. The user isn't asked: each step's tool
+        stay; keep every review step the user hasn't given yet, and put a review that is waiting for
+        the user now first in the new steps. The user isn't asked: each step's tool
         still asks as usual. At most two re-plans per plan."""
         plan = running()
         if plan is None:
@@ -594,6 +610,32 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
     return [make_plan, plan_status, finish_step, review_step, replan]
 
 
+# What the audit log keeps of a skill step's result (packet 18: Aura's ruling on packet 17, with the user's
+# word). A plan's own status keeps what a step returned, for the user to read. The rows it writes to the audit
+# log don't: a skill's result can quote its inputs, which may be private, so a row says what happened in fixed
+# words and how long the result was, as the halt record does (middleware.RecursionCircuitBreaker).
+
+def recorded_reason(tool: str | None, checked: path_checks.CheckResult, result: str | None) -> str:
+    """A step's check as `path_step_checked` keeps it. For a skill's step: the check's reason without the result
+    it quotes, then what became of the call and the result's length. `result` is None where no result is at
+    hand. For any other step: the check's reason, as before."""
+    if not (tool or "").startswith("skill_"):
+        return checked.why
+    from aura.skills import outcome_of  # here: aura.skills imports from this package
+
+    kept = f"{outcome_of(result)}, {len(result):,} characters" if result is not None else ""
+    return ": ".join(part for part in (checked.plain, kept) if part)
+
+
+def recorded_summary(step: Step) -> str:
+    """A failed step's summary as `path_self_corrected` keeps it. For a skill's step: what was decided when it
+    failed (Step.recorded), which never holds the result's text; a step saved before that was kept is recorded
+    in fixed words. For any other step: its summary, as before."""
+    if not (step.tool or "").startswith("skill_"):
+        return step.summary
+    return step.recorded or "the step failed"
+
+
 def _note_self_correction(store: PlanStore, plan: Plan, step_id: str) -> None:
     """One audit entry when a step's failure leads to a retry, a re-plan or the path stopping itself."""
     step = plan.steps.get(step_id)
@@ -601,7 +643,7 @@ def _note_self_correction(store: PlanStore, plan: Plan, step_id: str) -> None:
         return
     kind, why = (ESCALATE, plan.escalated) if plan.escalated else plan.verdict(step)
     try:
-        store.audit.record("path_self_corrected", plan=plan.id, step=step_id, kind=kind, why=_clip(why or step.summary, 300),
+        store.audit.record("path_self_corrected", plan=plan.id, step=step_id, kind=kind, why=_clip(why or recorded_summary(step), 300),
                            attempts=step.attempts, criteria_passed=plan.criteria_passed)
     except Exception:
         log.warning("couldn't audit the self-correction of step %s of plan %s", step_id, plan.id, exc_info=True)
@@ -902,15 +944,18 @@ class PlanSteps:
                 if errored:
                     s.errors += 1
                     if s.errors >= STEP_ERRORS:
-                        p.finish(s.id, "failed", f"{tool_name} failed {s.errors} times: {head}")
+                        p.finish(s.id, "failed", f"{tool_name} failed {s.errors} times: {head}",
+                                 recorded=f"{tool_name} failed {s.errors} times: error")
                     return
-                p.finish(s.id, "done", head, evidence=call_id, check=checked, criteria=goal)
+                p.finish(s.id, "done", head, evidence=call_id, check=checked, criteria=goal,
+                         recorded_check=recorded_reason(tool_name, checked, str(result)) if checked is not None else "")
 
             saved = self.store.change(plan.id, change)
             after = saved.steps.get(step.id)
             if checked is not None:
                 self.store.audit.record("path_step_checked", plan=plan.id, step=step.id, kind=step.check.get("kind"),
-                                        status=checked.status, why=_clip(checked.why, 300), by="code")
+                                        status=checked.status, why=_clip(recorded_reason(tool_name, checked, str(result)), 300),
+                                        by="code")
                 if goal is not None:
                     self.store.audit.record("path_criteria_checked", plan=plan.id, step=step.id, total=len(saved.criteria),
                                             passed=saved.criteria_passed, failed=[_clip(u, 160) for u in saved.goal_unmet])
@@ -991,18 +1036,45 @@ class PlanSteps:
         except Exception:  # bookkeeping never breaks the closing of a card
             log.warning("couldn't fail the plan's step for %s, whose card a hold voided", tool_name, exc_info=True)
 
-    def answered(self, tool_name: str, allowed: bool, args: dict[str, Any] | None = None) -> None:
+    def _stop_for_review(self, args: dict[str, Any] | None) -> bool:
+        """Stop on a review card: the plan that holds the review the card names ends (packet 26).
+
+        The newest active plan, on hold or not: a held plan's card says "Stop ends the plan", and a held plan is
+        not the running one, so its Stop did nothing (Aura, and the code review). Only if that plan has the
+        review step the card names: with no step to tie the card to a plan, a Stop would end whichever plan was
+        running. By id, with `stop_plan`: a Stop adds no words to the plan, so it links nobody into it, and it
+        is tried again if a turn saves the plan at the same moment. Never raises: a card is being answered.
+        False: the Stop couldn't be saved, or the plans couldn't be read to find the card's, so a plan may still
+        be open that the person stopped. `answered` passes that on, to be said."""
+        plan = None
+        try:
+            active = self.store.active() if self.store is not None else []
+            plan = active[-1] if active else None
+            if plan is not None and _review_step(plan, (args or {}).get("step", "")) is not None:
+                stop_plan(self.store, plan.id)
+            return True
+        except Exception:
+            log.warning("couldn't record the Stop on a review card", exc_info=True)
+        # A save writes the stopped plan first and its audit rows after: where those failed the Stop is in.
+        # So the plans are read again, and "not saved" is said only of a plan still open, or one that can't be read.
+        try:
+            return plan is not None and all(p.id != plan.id for p in self.store.active())
+        except Exception:  # noqa: BLE001
+            return False  # whatever kept the plans from being read: the Stop isn't known to be in
+
+    def answered(self, tool_name: str, allowed: bool, args: dict[str, Any] | None = None) -> str | None:
         """The user answered the card: Allow, the step runs; Deny, the step fails. On a review card,
-        Continue (Allow) ends the review step done, and Stop (Deny) stops the whole plan."""
+        Continue (Allow) ends the review step done, and Stop (Deny) stops the whole plan. Returns what the
+        person has to be told about their answer, or None: today only that a Stop couldn't be saved."""
         review = tool_name == REVIEW_TOOL
         running = self._running() if review and allowed else None
         goal = (goal_results(running, self.vault, {})
                 if running is not None and running.criteria and self.vault is not None else None)
 
+        if review and not allowed:  # Stop wins, whatever else the card held or answered first
+            return None if self._stop_for_review(args) else STOP_NOT_SAVED
+
         def change(p: Plan, s: Step) -> None:
-            if review and not allowed:  # Stop wins, whatever else the card held or answered first
-                p.stop()
-                return
             if s.status == FAILED and not allowed:  # Deny on the card a retry raised: an answer too (T4)
                 p.deny(s.id, f"You denied {tool_name} on its card.")
                 return
@@ -1101,7 +1173,8 @@ def off_path(store: PlanStore | None, tool_name: str) -> str | None:
             if s.detours > STEP_DETOURS and s.status in (RUNNING, WAITING, "pending"):
                 if s.status == "pending":
                     p.start(s.id)
-                p.finish(s.id, "failed", f"no progress: {s.detours} calls that weren't {s.tool}")
+                stuck = f"no progress: {s.detours} calls that weren't {s.tool}"  # Aura's own words: no result in them
+                p.finish(s.id, "failed", stuck, recorded=stuck)
             elif s.detours > 2 * STEP_DETOURS and s.status == FAILED:  # its retry was offered and not taken
                 p.escalate(f"step {s.id} made no progress: {s.detours} calls that weren't {s.tool}")
 

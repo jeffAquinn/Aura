@@ -37,8 +37,10 @@ def _files(folder: Path) -> set[str]:
 BUILTIN = frozenset({"neo_session_protocol"})
 # Team skills left to the description generated from their manifest (the user's choice, 2026-12-11):
 # no development stage's gate rests on them. A port written for one comes off this list.
-UNPORTED = frozenset({"fullstack_implementer", "model_context_guard", "pdf_text"})
-STANDALONE: frozenset[str] = frozenset({"resolve_contradictions"})
+# web_browsing (2026-12-27) is Aura's own, for spoken commands in her chat: its port waits for the
+# user's approval of the skill in the Workshop, so the port can name the version that was approved.
+UNPORTED = frozenset({"fullstack_implementer", "model_context_guard", "pdf_text", "web_browsing"})
+STANDALONE: frozenset[str] = frozenset({"resolve_contradictions", "web_browsing"})
 # A port says which skill it is the Claude Code version of, and the version it was checked against.
 PORT_OF = re.compile(r"Claude Code version of Aura's `(\w+)` skill \(v(\d+(?:\.\d+)+)\)")
 

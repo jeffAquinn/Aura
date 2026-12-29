@@ -546,6 +546,11 @@ in a vault that has none of the three parts; it never overwrites a file, and a p
 Aura gains abilities only as new folders under `skills/`; nothing can edit its core (the
 constitution, the agent, the Governor or the tests). A skill is `skill.toml` (name, version,
 purpose, inputs, pinned dependencies, permissions), `skill.py` (`run(args)`) and `test_skill.py`.
+A skill that needs the web page a conversation read last can ask Aura to fill an input with it, in a
+`[host_inputs]` table: the page's text (one part), its address, where its next part starts, or the
+addresses of the pages read. Aura takes these from that conversation's own `read_page` results; the
+model is never asked for them and can't set them. A skill that reads the Vault can't have the table,
+and the audit card says which inputs are filled.
 
 1. Put a skill folder in `~/Documents/Aura_Vault/Skills Inbox/` (an example:
    `examples/skills/pdf_text`), then click **Audit** in the Workshop (menu bar → Open Workshop…)
@@ -698,7 +703,10 @@ container per read with no files of the Mac, no credentials, and an egress proxy
 lets through only the sites you allowed and refuses any address on your network. The first read from a
 site shows a card (Deny is the default), and Settings → Web sites lists the sites you allowed. Create's and
 Trinity's containers still have no internet: Aura reads the page for them. In the HOL Terminal, Choice
-3's **Stage a site** stages a docs section for Create as markdown files. Nothing goes to Firecrawl's cloud.
+3's **Stage a site** stages a docs section for Create as markdown files. Give either one a goal (what you
+are looking for) and Aura reads the site's map, ranks its addresses against the goal on this Mac, and reads
+the best matches first. The goal's words are never sent; the site sees only which pages are read. A page with very little text, mostly links, or
+signs that it needs JavaScript is marked, and near-copies are left out. Nothing goes to Firecrawl's cloud.
 
 **Live messages:** Aura hears new Slack and Discord messages as they arrive and shows each as a
 card in its chat. Discord's bot listens over the Gateway with no extra setup. Slack's uses Socket

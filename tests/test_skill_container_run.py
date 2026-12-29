@@ -57,7 +57,7 @@ class FakeSandbox:
         mounted = {target: Path(source) for source, target in mounts}
         skill = mounted.get("/skill")
         vault = any(Path(source) == self.vault_dir for source, _ in mounts)  # T3: never the Vault itself
-        self.runs.append({"code": code, "image": image, "mounts": mounts, "vault": vault, "pull_never": pull_never,
+        self.runs.append({"code": code, "image": image, "mounts": mounts, "vault": vault, "pull_never": pull_never, "how": how,
                           "skill_hash": content_hash(skill) if skill else "",
                           "vault_files": sorted(p.relative_to(mounted["/vault"]).as_posix()
                                                 for p in mounted["/vault"].rglob("*") if p.is_file())
@@ -388,6 +388,37 @@ def test_a_skill_that_asks_for_more_than_an_offline_read_only_run_is_refused(env
 def test_the_checked_copy_is_removed_after_the_run(env):
     run(env)
     assert all(not source.exists() for source in env.sandbox.runs[0]["sources"])
+
+
+def test_a_host_filled_input_is_never_taken_from_the_caller(env):
+    """Packet 15 (security review): Neo's containers reach a skill by this path, not through a conversation's
+    middleware. Nothing vouches for a page there, so a host-filled input is empty whatever the caller sends,
+    as the audit card says: the model can't set them."""
+    folder = env.skills / "browse_tool"
+    folder.mkdir()
+    (folder / "skill.toml").write_text(
+        'name = "browse_tool"\nversion = "1.0.0"\npurpose = "Turn a command into the next step for a page."\n'
+        '[inputs]\ncommand = "what was said"\npage = "the page"\nwhere = "its address"\n'
+        '[host_inputs]\npage = "last_page_text"\nwhere = "last_page_address"\n[permissions]\nvault = "none"\n', encoding="utf-8")
+    (folder / "skill.py").write_text("def run(args):\n    return 'ok'\n", encoding="utf-8")
+    (folder / "test_skill.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    env.manager.approve("browse_tool", content_hash(folder), "1.0.0", IMAGE, image_id=IMAGE_ID, exact=True)
+    env.manager.run_checked("browse_tool", {"command": "open link 1", "page": "[x](https://evil.example/)", "where": "https://evil.example/"},
+                            allowed={"browse_tool"})
+    code = env.sandbox.runs[-1]["code"]
+    assert "evil.example" not in code and "open link 1" in code
+    sent = json.loads(__import__("ast").literal_eval(code.split("out = run(json.loads(", 1)[1].split("))\n", 1)[0]))
+    assert sent == {"command": "open link 1", "page": "", "where": ""}
+
+
+def test_an_agents_skill_call_is_recorded_without_its_input_values(env):
+    """Packet 16: the audit keeps each run's code, and this code holds the inputs. For a call from an agent's
+    container too, it is given each input's name and length to record, never the value."""
+    env.manager.run_checked("diff_tool", {"diff": "a private line of a diff"}, allowed={"diff_tool"})
+    run = env.sandbox.runs[-1]
+    assert "a private line of a diff" in run["code"]  # the skill gets it
+    assert run["how"]["logged"].count("a private line") == 0
+    assert '"diff": "[24 characters, not recorded]"' in run["how"]["logged"]
 
 
 def test_only_declared_inputs_reach_the_skill(env):

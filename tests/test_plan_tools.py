@@ -448,6 +448,81 @@ def test_stop_on_the_review_card_stops_the_plan_and_skips_the_rest(settings):
     assert not any(r.startswith("The user pressed Continue") for r in results(aura, "review_step"))
 
 
+def unsaved_stop(aura, monkeypatch, after=lambda: None):
+    """The store refuses the save of a Stop (the change that adds no words). `after`: what happens to the
+    plan before the refusal is raised."""
+    store = aura.toolbox.plans
+    change = store.change
+
+    def full_disk(plan_id, apply, words=True):
+        if not words:
+            after()
+            raise OSError("database or disk is full")
+        return change(plan_id, apply, words)
+
+    monkeypatch.setattr(store, "change", full_disk)
+    return change
+
+
+def test_a_stop_on_the_review_card_that_couldnt_be_saved_is_the_turns_reply(settings, monkeypatch):
+    # The Stop was only logged when the plan couldn't be saved: the person had pressed Stop and believed it took
+    # (Aura's answer 4 on packet 28). The model is never asked after a denial, so the turn's reply says it in
+    # Aura's own words, in place of the denial line: every client shows a reply, and the conversation keeps it.
+    from aura.brain import Text
+    from aura.middleware import DENIAL
+    from aura.tools.plans import STOP_NOT_SAVED, STOP_NOT_SAVED_NOTE
+
+    aura, _ = reviewing(settings, AIMessage("The model is not asked."))
+    unsaved_stop(aura, monkeypatch)
+    events = list(aura.resume([False]))
+    said = "".join(e.text for e in events if isinstance(e, Text))
+    assert said == STOP_NOT_SAVED and DENIAL not in said and "The model is not asked." not in said
+    assert aura.transcript()[-1]["text"] == STOP_NOT_SAVED  # kept: a client that joins later reads it
+    assert results(aura, "review_step")[-1].endswith(STOP_NOT_SAVED_NOTE)  # a later turn's model reads a fact, with its moment
+    assert "plan_status" in STOP_NOT_SAVED_NOTE and "may have been stopped since" in STOP_NOT_SAVED_NOTE
+    assert "told" not in STOP_NOT_SAVED_NOTE and "in the Aura app" in STOP_NOT_SAVED  # Aura's review of packet 29
+    plan = running_plan(aura)
+    assert not plan.stopped and [p.id for p in aura.toolbox.plans.active()] == [plan.id]
+    assert plan.steps["s3"].status == "pending"  # the review is still up, so what comes after it hasn't started
+
+
+def test_a_stop_on_the_review_card_that_was_saved_ends_on_the_denial_line_as_before(settings):
+    from aura.brain import Text
+    from aura.middleware import DENIAL, REJECTION_NOTE
+
+    aura, _ = reviewing(settings, AIMessage("Stopped."))
+    events = list(aura.resume([False]))
+    assert "".join(e.text for e in events if isinstance(e, Text)) == DENIAL
+    assert results(aura, "review_step")[-1].endswith(REJECTION_NOTE) and running_plan(aura).stopped
+
+
+def test_a_stop_that_was_saved_before_its_records_failed_is_not_said_to_be_unsaved(settings, monkeypatch):
+    # A save writes the stopped plan first and its audit rows after. Where those rows failed the plan is
+    # stopped: saying "the plan is still open" would be false, and would send the person to a progress line
+    # that is gone (the code review of packet 29).
+    from aura.brain import Text
+    from aura.middleware import DENIAL
+
+    aura, _ = reviewing(settings, AIMessage("Stopped."))
+    plan = running_plan(aura)
+    change = unsaved_stop(aura, monkeypatch, after=lambda: change(plan.id, lambda p: p.stop(), False))
+    events = list(aura.resume([False]))
+    assert "".join(e.text for e in events if isinstance(e, Text)) == DENIAL
+    assert running_plan(aura).stopped and aura.toolbox.plans.active() == []
+
+
+def test_a_stop_is_said_to_be_unsaved_when_the_plans_cant_be_read_at_all(settings, monkeypatch):
+    from aura.tools.plans import STOP_NOT_SAVED
+
+    aura, _ = reviewing(settings, AIMessage("x"))
+
+    def unreadable():
+        raise OSError("disk I/O error")
+
+    monkeypatch.setattr(aura.toolbox.plans, "active", unreadable)
+    assert aura._plan_steps.answered("review_step", False, {"step": "s2"}) == STOP_NOT_SAVED
+
+
 def test_a_review_passes_only_by_the_users_continue(settings):
     aura, _ = make_aura(settings, tool_turn(plan_call(REVIEW_PLAN)),
                         tool_turn(call("search_vault", query="tide")),

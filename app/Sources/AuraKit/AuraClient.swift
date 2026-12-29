@@ -246,9 +246,13 @@ public protocol AuraTransport: ComputerChannel {
     /// are waiting to read; the user's answer to one (Deny unless `allow`); removing an approval.
     func webSites() async throws -> WebSites
     func decideSite(_ requestID: String, allow: Bool) async throws
+    /// The searches Aura's session is waiting to make, and the user's answer to one (Deny unless `allow`).
+    func webSearches() async throws -> WebSearches
+    func decideSearch(_ requestID: String, allow: Bool) async throws
     func removeSite(_ host: String) async throws
     /// HOL Phase 4: crawl up to 50 pages under `url` into Neo's Incoming folder, as a staged source.
-    func stageSite(_ url: String) async throws -> StagedSite
+    /// With a `goal`, the pages whose addresses match it best are the ones staged ("" for none).
+    func stageSite(_ url: String, goal: String) async throws -> StagedSite
     /// S5: Neo's image pull cards waiting for the user, and the answer to one (Deny unless `allow`; an
     /// Allow names the pull card's digest, none on the lookup card).
     func sandboxPulls() async throws -> [SandboxPullRequest]
@@ -472,8 +476,10 @@ extension AuraTransport {
     public func addHOLSkill(_ id: String, name: String) async throws -> NeoOrchestrationState? { throw AuraClientError.badResponse }
     public func webSites() async throws -> WebSites { WebSites(hosts: [], pending: []) }
     public func decideSite(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
+    public func webSearches() async throws -> WebSearches { WebSearches(pending: []) }
+    public func decideSearch(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
     public func removeSite(_ host: String) async throws { throw AuraClientError.badResponse }
-    public func stageSite(_ url: String) async throws -> StagedSite { throw AuraClientError.badResponse }
+    public func stageSite(_ url: String, goal: String) async throws -> StagedSite { throw AuraClientError.badResponse }
     public func sandboxPulls() async throws -> [SandboxPullRequest] { [] }
     public func decidePull(_ requestID: String, allow: Bool, digest: String?) async throws {
         throw AuraClientError.badResponse
@@ -961,6 +967,14 @@ public final class AuraClient: AuraTransport {
         _ = try await send(request("/v1/web/sites/requests/\(requestID)", body: ["allow": allow]))
     }
 
+    public func webSearches() async throws -> WebSearches {
+        try Self.decoder.decode(WebSearches.self, from: await send(request("/v1/web/searches")))
+    }
+
+    public func decideSearch(_ requestID: String, allow: Bool) async throws {
+        _ = try await send(request("/v1/web/searches/requests/\(requestID)", body: ["allow": allow]))
+    }
+
     public func sandboxPulls() async throws -> [SandboxPullRequest] {
         struct Reply: Decodable { let pending: [SandboxPullRequest] }
         return try Self.decoder.decode(Reply.self, from: await send(request("/v1/sandbox/pulls"))).pending
@@ -978,9 +992,10 @@ public final class AuraClient: AuraTransport {
         _ = try await send(r)
     }
 
-    public func stageSite(_ url: String) async throws -> StagedSite {
-        var r = request("/v1/web/stage-site", body: ["url": url])
-        r.timeoutInterval = 660  // a 50-page crawl may take the reader's whole ten minutes
+    public func stageSite(_ url: String, goal: String) async throws -> StagedSite {
+        var r = request("/v1/web/stage-site", body: NeoIntake.stageSiteBody(url: url, goal: goal))
+        // The reader's limits and a minute over: ten minutes for 50 pages, and with a goal two more for the site's map first.
+        r.timeoutInterval = goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 660 : 780
         return try Self.decoder.decode(StagedSite.self, from: await send(r))
     }
 

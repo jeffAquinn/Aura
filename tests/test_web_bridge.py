@@ -511,3 +511,16 @@ def test_find_is_cleaned_once_and_a_part_is_always_recorded(tmp_path):
 
     read.audit = SimpleNamespace(record=full)
     assert "## Creating JUnitXML format files" in read.read("read_page", url, find="Creating JUnitXML")
+
+
+def test_an_unknown_tools_name_is_not_recorded_as_sent(tmp_path):
+    """Packet 22: the row and its reason held whatever the agent sent as the tool's name."""
+    secret = "account 12-3456, code plum"
+    read, rows = reading(tmp_path), []
+    b = bridge(tmp_path, read, rows)
+    b.prepare()
+    request(b, ID1, secret, {"url": "https://docs.python.org/3/?" + secret})
+    b.poll_once()
+    assert answer(b, ID1)["ok"] is False
+    assert rows and "12-3456" not in str(rows[-1]) and f"{len(secret)} characters" in str(rows[-1])
+    assert "docs.python.org" not in str(rows[-1])  # code review: nor the address sent with a tool that doesn't exist

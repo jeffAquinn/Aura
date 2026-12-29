@@ -1,0 +1,331 @@
+[
+  {
+    "name": "allow",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "would grant"
+  },
+  {
+    "name": "decline",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "decline"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "refuse"
+  },
+  {
+    "name": "empty",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": ""
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "refuse"
+  },
+  {
+    "name": "uncertain",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "maybe"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "refuse"
+  },
+  {
+    "name": "misunderstood",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": false,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "refuse"
+  },
+  {
+    "name": "stale",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "old",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "refuse"
+  },
+  {
+    "name": "wrong facts",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "refuse"
+  },
+  {
+    "name": "missing consent",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "refuse"
+  },
+  {
+    "name": "wrong type",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": 1,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "refuse"
+  },
+  {
+    "name": "changed cost_cents",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":2,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":2,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "2d10a7ba11acd2d3c65ae372377bd04d43ac4ed1f69bf5694629b68315c20a37",
+    "expected": "refuse"
+  },
+  {
+    "name": "changed currency",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD changed\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": null,
+    "digest": null,
+    "expected": "refuse"
+  },
+  {
+    "name": "changed data",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only changed\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only changed\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "eddf97f54b3309b17ca7a7a25eb780d62b04c3ef5896ff053e41dc8e30628457",
+    "expected": "refuse"
+  },
+  {
+    "name": "changed destination",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider changed\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider changed\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "89833b3ef23eb4e2629a1be0ba361fb0f63fbfb28349d197a1504da8049324aa",
+    "expected": "refuse"
+  },
+  {
+    "name": "changed function",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection changed\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection changed\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "1dd40d2bcfd2d9abe4c47cb9db96b58cdff8c47a0f858aa80bc7862e9d0dfc01",
+    "expected": "refuse"
+  },
+  {
+    "name": "changed recovery",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge changed\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge changed\",\"version\":1}",
+    "digest": "cdba032fb52b88906371468fe737100bfdf75138a987852489e04ee211dec5a4",
+    "expected": "refuse"
+  },
+  {
+    "name": "changed version",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":2}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": null,
+    "digest": null,
+    "expected": "refuse"
+  },
+  {
+    "name": "boolean version",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":true}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": null,
+    "digest": null,
+    "expected": "refuse"
+  },
+  {
+    "name": "boolean cost_cents",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":true,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": null,
+    "digest": null,
+    "expected": "refuse"
+  },
+  {
+    "name": "duplicate",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":2,\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": null,
+    "digest": null,
+    "expected": "refuse"
+  },
+  {
+    "name": "missing recovery",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": null,
+    "digest": null,
+    "expected": "refuse"
+  },
+  {
+    "name": "real scope",
+    "scope": "real",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "refuse"
+  },
+  {
+    "name": "no prefix",
+    "scope": "synthetic",
+    "request_id": "sample-1",
+    "input": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "decision": {
+      "request_id": "sample-1",
+      "digest": "e8987527a56292da5adb80ba1fa5a3a55c70cf7bb849e71308834a19fbcc2270",
+      "understood": true,
+      "consent": "allow once"
+    },
+    "canonical": "{\"cost_cents\":1,\"currency\":\"USD\",\"data\":\"Sample sentence only\",\"destination\":\"Example Provider\",\"function\":\"Test connection\",\"recovery\":\"Cannot recall sample or refund charge\",\"version\":1}",
+    "digest": "337c1182b64320928a23c81848d7b17596cd58745e4a723dea48ba0b5df79588",
+    "expected": "refuse"
+  }
+]

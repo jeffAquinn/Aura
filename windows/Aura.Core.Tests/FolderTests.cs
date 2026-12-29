@@ -10,10 +10,10 @@ public sealed class FolderTests
     public static readonly string[] Named =
     [
         "approval-allowed", "approval-card", "approval-denied", "approval-no-id", "approval-none-waiting", "approval-not-started",
-        "approval-stale", "approval-waiting", "approval-wrong-count",
+        "approval-stale", "approval-stopped-said", "approval-waiting", "approval-wrong-count",
         "change-edit", "change-edit-stale", "change-flag", "change-one", "change-undo", "change-undo-newer", "change-unknown", "changes-list",
         "chat-archive", "chat-capacity", "chat-delete", "chat-delete-unknown", "chat-failed", "chat-line-ends", "chat-messages", "chat-messages-unknown",
-        "chat-open", "chat-open-unknown", "chat-stopped", "chat-turn", "chats-list",
+        "chat-open", "chat-open-unknown", "chat-stopped-said", "chat-stopped", "chat-turn", "chats-list",
         "connection-chat-not-ready", "connection-chat-refused", "connection-check-refused", "connection-connect-refused", "connection-disconnect", "connection-one", "connection-unknown",
         "connections-list", "conversation", "conversation-new",
         "custom-server-add", "custom-server-add-refused", "custom-server-approved", "custom-server-removed", "custom-server-unknown",
@@ -21,6 +21,7 @@ public sealed class FolderTests
         "error-busy", "error-invalid-body", "error-no-token", "error-not-json", "error-wrong-host", "health",
         "messages-none", "messages-one", "models-change", "models-change-refused", "models-list", "models-sync-refused",
         "permissions-change", "permissions-floor-refused", "permissions-list", "plan-card", "plan-step-card",
+        "search-allowed", "search-denied", "search-request-gone", "search-waiting", "searches-none",
         "site-removed", "site-request-gone", "sites-none", "sites-one", "status", "stop-nothing-running", "stop-running",
     ];
 

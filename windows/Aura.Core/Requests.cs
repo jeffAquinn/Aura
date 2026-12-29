@@ -40,6 +40,11 @@ public sealed class Requests(string token)
     /// client sends `allow` false.</summary>
     public Request AnswerSiteRequest(string requestId, bool allow) => Post($"/v1/web/sites/requests/{Named(requestId)}", new { allow });
 
+    /// <summary>The person's answer to a search that waits. Allow lets that one query go, once: no
+    /// site is approved by it and the next search asks again. With no answer from the person, a client
+    /// sends `allow` false.</summary>
+    public Request AnswerSearchRequest(string requestId, bool allow) => Post($"/v1/web/searches/requests/{Named(requestId)}", new { allow });
+
     /// <summary>Switch talking to Aura from a connection on or off, in this channel. The channel is
     /// always sent: the server keeps the one it is given, and given none it would put its usual one
     /// in place of the person's (code review, 2026-12-26).</summary>

@@ -17,7 +17,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from types import MappingProxyType
@@ -67,6 +67,7 @@ from aura import (
 )
 from aura import wisdom as aura_wisdom
 from aura.capabilities import (
+    BY_NAME,
     FINDER,
     RENDERED,
     Capability,
@@ -83,7 +84,7 @@ from aura.capabilities import (
 from aura.capabilities import (
     select as select_capabilities,
 )
-from aura.chat_skills import command, direct_arguments
+from aura.chat_skills import PAIRED_TOOLS, command, direct_arguments
 from aura.chats import ChatArchive
 from aura.config import Settings
 from aura.connections.actions import (
@@ -182,6 +183,8 @@ from aura.synthesis_check import SynthesisCheck, SynthesisFormat
 from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
 from aura.tools.egress import GATED, SITE_READS, describe_search, describe_site, visible
 from aura.tools.plans import (
+    STOP_NOT_SAVED,
+    STOP_NOT_SAVED_NOTE,
     PlanSteps,
     from_recipe,
     guard_reminders,
@@ -233,9 +236,15 @@ STOPPED_BY_HOLD = "A security hold stopped this work; nothing was carried out."
 # The most a card's `approval` event may take as the server writes it: its `data:` line, in bytes. It
 # is the contract's number (contract/v1/core.toml, [limits]) and the longest line both clients read
 # (`StreamLines.longest` in the Mac app and in the Windows library): a longer card would be unreadable
-# to them, waiting where nobody could answer it. A card over it is not raised (Aura's ruling on
-# packet 10, 2026-12-26), which defaults to Deny.
+# to them, waiting where nobody could answer it.
 CARD_LINE_MAX_BYTES = 16 * 1024 * 1024
+# The server's cap for raising a card: that number less 1 KiB of room (Aura's ruling on packet 11,
+# 2026-12-26). A card is measured as its turn's own stream writes it (`card_line_bytes`). The mirror
+# feed writes the same line with the frame's `seq`, `turn_id` and `origin` added, and the room is for
+# those: measuring the feed's form would mean a second encoder that could drift from the first. A
+# card over the cap is not raised, which defaults to Deny.
+CARD_LINE_ROOM_BYTES = 1024
+CARD_CAP_BYTES = CARD_LINE_MAX_BYTES - CARD_LINE_ROOM_BYTES
 # What the model reads for a tool call whose card was over that limit: it was never shown, and nothing ran.
 CARD_TOO_LARGE = "This request was too large to show for approval, so nothing was carried out."
 CARD_TOO_LARGE_NOTE = (CARD_TOO_LARGE + " Don't send it again as it was. If the user still wants it, do it in smaller "
@@ -642,7 +651,7 @@ _LINE_ENDS = {"\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"}
 
 def card_line_bytes(actions: Sequence[Action], approval_id: str = "a-" + "0" * 16) -> int:
     """How long a card's `approval` event's `data:` line is as the server writes it, in bytes
-    (without its line feed): what `CARD_LINE_MAX_BYTES` limits. The event's data is what
+    (without its line feed): what `CARD_CAP_BYTES` limits. The event's data is what
     `broadcast.frame` makes of an `ApprovalNeeded`, and the line is what `server.sse` writes for
     it: JSON with characters outside ASCII as they are, the three line-ending characters escaped,
     as UTF-8. Both modules import this one, so the line is encoded the same way here, and
@@ -669,6 +678,9 @@ class _StopOnCancel(BaseCallbackHandler):
     def on_llm_new_token(self, token: str, **kwargs: Any) -> None:
         if self.cancel.is_set():
             raise TurnCancelled
+
+
+STALE_ANSWER = "That request is out of date. Your answer was not applied."
 
 
 class StaleApproval(RuntimeError):
@@ -1166,7 +1178,10 @@ class Aura:
                                        private=turn_is_tainted(state["messages"], self._private_names()))  # fmt: skip
             if tool_call["name"] in SITE_READS and self._site_card(args):
                 return describe_site(tool_call["name"], str(args.get("url")), self.toolbox.reading.host(args.get("url")),
-                                     private=turn_is_tainted(state["messages"], self._private_names()))
+                                     private=turn_is_tainted(state["messages"], self._private_names()),
+                                     # Shown only where it will be used: after a private read it chooses nothing.
+                                     goal=(args.get("goal") if tool_call["name"] == "crawl_site"
+                                           and self._conversation_read() is None else ""))
             if tool_call["name"] in OUTWARD:
                 return describe_outward(tool_call["name"], args)
             if tool_call["name"] in R2_TOOLS:
@@ -1294,6 +1309,7 @@ class Aura:
         self.origin: str = "mac"
         self.reply_to: dict[str, Any] | None = None
         self.recovery_note: str | None = None  # what a restart left unfinished (shown once by the app)
+        self._stopped_reply: tuple[str, str] | None = None  # a stopped turn, and what its end has to tell the person
 
         # The last check before each model call (C2): the request and a reply must fit the window.
         # What each turn cost in context, in sizes and times only (C6); it also steers compaction and
@@ -1356,7 +1372,7 @@ class Aura:
                     # request that produced them. Sanitize before compaction or another model
                     # pass so restart recovery and durable history remain provider-neutral.
                     ProviderThinkingSanitizer(),
-                    DenialMiddleware(),
+                    DenialMiddleware({STOP_NOT_SAVED_NOTE: STOP_NOT_SAVED}),
                     # Short-term memory compaction: when the history nears the server's context
                     # window, older turns are folded into a summary instead of silently falling off.
                     *memory_middleware,
@@ -1382,7 +1398,9 @@ class Aura:
                                        intent_problem=self._plan_steps.intent_problem,
                                        advance=self._plan_steps.advance if self.settings.guided_path else None,
                                        guard=guard_reminders, carried=self._carried, ready=self._plan_takes_mark,
-                                       may_open=self._may_open),
+                                       may_open=self._may_open,
+                                       # Any private read in this conversation, plan or not, bars a crawl's goal.
+                                       private_now=lambda: self._conversation_read() is not None),
                     # Last in the list, so its after_model runs first: the reply is stamped as it comes back.
                     StampTime(),
                 ],
@@ -1539,6 +1557,13 @@ class Aura:
         if self._requested_skill:
             # Keep supporting tools for inputs, but don't let mentions in the payload select other skills.
             supporting = {t.name for t in selected if not t.name.startswith("skill_")}
+            # A tool shown only as the partner of a skill that is dropped here goes with it, unless the
+            # request asks for it in its own words; the picked skill's partner comes in.
+            for skill, tools in PAIRED_TOOLS.items():
+                if skill == self._requested_skill:
+                    supporting.update(tools)
+                elif any(t.name == skill for t in selected):
+                    supporting -= {tool for tool in tools if not (tool in BY_NAME and BY_NAME[tool].matches(text))}
             selected = [t for t in self._tools if t.name in supporting or t.name == self._requested_skill]
         shown = {tool.name for tool in selected}
         if developer is None:  # always within reach, so no request is left with no tools at all
@@ -1979,6 +2004,7 @@ class Aura:
         if old:  # an approval card of the old conversation can no longer be answered
             if self._pending is not None:  # e.g. a vault review: its working copy is dropped
                 self._settle("The user started a new conversation before answering; nothing was carried out.")
+            self._end_left_tasks()  # a backstop: a Developer's task left with no card ends with its conversation
             self.toolbox.state.stale_approvals(old, "the conversation was reset")
             self._checkpointer.delete_thread(old)  # forgotten means forgotten, on disk too
             self._transcripts.clear(old)  # and so is what compaction had moved out of its memory (C3)
@@ -1997,6 +2023,20 @@ class Aura:
         self.recovery_note = None
         self.toolbox.state.set_meta(f"conversation:{self.role}", self.thread_id)
         self._begin_lineage()
+
+    def _end_left_tasks(self) -> None:
+        """A backstop for a conversation that is being left (Aura's ruling on packet 11, 2026-12-26):
+        an `ask_developer` call of it that has no result yet has its task ended and its working
+        copy deleted, with nothing written. Such a task ends where its work was stopped (a hold's
+        own paths, `_end_held_task`; a card's settling); one that was left all the same would
+        stay on disk with no conversation to answer it. Never raises: a new conversation never
+        waits on this."""
+        try:
+            for tc in self._dangling(self._state()):
+                if tc["name"] == "ask_developer":
+                    self.toolbox.developer.finish_task(tc["id"], self.toolbox.vault)
+        except Exception:  # noqa: BLE001: the conversation is left either way
+            log.exception("couldn't end a Developer's task left in the conversation that is being left")
 
     def _holder(self) -> str:
         """This conversation's model context, as the lineage records name it (Security T4)."""
@@ -2173,12 +2213,12 @@ class Aura:
                 self.recovery_note = "Aura restarted while it was working on your last message; it may have partly run."
 
     def _too_large_at_start(self, interrupt: Interrupt) -> str | None:
-        """Is the card found waiting at a start longer than a line the clients read (CARD_LINE_MAX_BYTES)?
+        """Is the card found waiting at a start over the server's cap for a card (CARD_CAP_BYTES)?
         Then what its calls and the person are told; None otherwise. A card that can't be measured is
         left to the checks there were: a start never fails on this."""
         try:
             actions = self._actions(interrupt)
-            if card_line_bytes(actions) <= CARD_LINE_MAX_BYTES:
+            if card_line_bytes(actions) <= CARD_CAP_BYTES:
                 return None
             return CHANGES_TOO_LARGE if actions and all(a.tool == "apply_change" for a in actions) else CARD_TOO_LARGE
         except Exception:
@@ -3194,17 +3234,20 @@ class Aura:
             if not ok and action["name"] == "run_python":  # T3: a denied card leaves no approval behind
                 getattr(self.toolbox.sandbox, "shown", {}).pop(
                     call_key(str(action["args"].get("code", "")), named_files(action["args"].get("files"))), None)
-            self._plan_steps.answered(action["name"], ok, action["args"])  # Deny fails a plan's step (T6)
+            # Deny fails a plan's step (T6). A Stop the plan couldn't keep is recorded as the call's result, and
+            # the turn ends on Aura's own sentence for it in place of the denial line (packet 29: DenialMiddleware).
+            unsaved = self._plan_steps.answered(action["name"], ok, action["args"])
             self.toolbox.audit.record(
                 "approval",
                 tool=action["name"],
-                args=_brief({**action["args"], **(edit or {})}),
+                args=_brief(self.toolbox.audit.masker.mask_value({**action["args"], **(edit or {})}, keys=True), action["name"], _declared(self._tools, action["name"])),
                 decision=("approved with edits" if edit else "approved") if ok else "denied",
             )
             if ok and edit:
                 decisions.append({"type": "edit", "edited_action": {"name": action["name"], "args": {**action["args"], **edit}}})
             else:
-                decisions.append({"type": "approve"} if ok else {"type": "reject", "message": REJECTION_NOTE})
+                decisions.append({"type": "approve"} if ok else
+                                 {"type": "reject", "message": STOP_NOT_SAVED_NOTE if unsaved else REJECTION_NOTE})
         self._approve_sites(sites)
         return decisions
 
@@ -3228,19 +3271,42 @@ class Aura:
                     log.exception("a site this answer added couldn't be taken back")
             raise
 
+    def answer_displayed(self, card: ApprovalNeeded, ask: Callable[[Action], bool]) -> Iterator[Event] | None:
+        """Collect local answers for one displayed card. None means it went away."""
+        displayed_id = card.approval_id
+        answers = []
+        for action in card.actions:
+            if not displayed_id or not self.awaiting_approval or self.approval_id != displayed_id:
+                return None
+            answers.append(ask(action))
+        try:
+            return self.resume(answers, approval_id=displayed_id)
+        except StaleApproval:
+            return None
+        except RuntimeError as error:
+            # Only the existing no-card error at resume. Prompt and stream failures propagate.
+            if self.awaiting_approval or error.args != ("Nothing is waiting for approval.",):
+                raise
+            return None
+
     def chat(self, text: str, approve: Callable[[Action], bool] = lambda _: False) -> str:
         """Non-interactive convenience: run a full turn, deciding approvals with `approve`
         (default: deny everything), and return everything Aura said."""
         said: list[str] = []
-        events: Iterator[Event] | None = self.stream(text)
-        while events is not None:
+        events = self.stream(text)
+        while True:
             pending = None
             for ev in events:
                 if isinstance(ev, Text):
                     said.append(ev.text)
                 elif isinstance(ev, ApprovalNeeded):
                     pending = ev
-            events = self.resume([approve(a) for a in pending.actions]) if pending else None
+            if pending is None:
+                break
+            continuation = self.answer_displayed(pending, approve)
+            if continuation is None:
+                return STALE_ANSWER
+            events = continuation
         return "".join(said)
 
     def _run(self, payload: Any, answering: str | None = None, cancel: threading.Event | None = None) -> Iterator[Event]:
@@ -3288,10 +3354,10 @@ class Aura:
         own closing does it. The record keeps the hold's reason. A running plan's step that waited
         at the card ends failed with the hold's note, so the plan stops and asks: it is not set
         running again, which would have it retried with nobody asking after a security event
-        (Aura's ruling on packet 10, 2026-12-26).
+        (Aura's ruling on packet 11, 2026-12-26).
 
         A Developer's change that was finished and has no card yet gets its card here (Aura's
-        ruling on packet 10, 2026-12-26; `_raise_finished_change`): the Stop came after the engine
+        ruling on packet 11, 2026-12-26; `_raise_finished_change`): the Stop came after the engine
         had finished and before its changes' card was registered, and a stopped run registers none.
 
         It is called here and not from the run's own end, which can come late (a generator closed
@@ -3346,7 +3412,7 @@ class Aura:
 
     def _raise_finished_change(self, turn_id: str) -> bool:
         """Once a Developer's engine has finished and its result exists, a Stop keeps the work
-        (Aura's ruling on packet 10, 2026-12-26). The tool raises the card of its changes when the
+        (Aura's ruling on packet 11, 2026-12-26). The tool raises the card of its changes when the
         engine is done, and a stopped run registers no card: so a Stop that landed between the two
         left the changes with no card, and the next message's settling ended the task and deleted
         its working copy. Here, at the stopped turn's end, that card is raised instead: it is
@@ -3355,11 +3421,17 @@ class Aura:
 
         Only for what the conversation holds now: a change card the tool has raised (every action
         `apply_change`) that was never registered, whose task still has its working copy. Not for
-        a turn a security hold stopped: its card would be void from the start. Changes too large
-        to show (`CARD_LINE_MAX_BYTES`) get no card either: that task ends here, and its call reads
-        why (`_settle_too_large`). Never raises. Returns whether a card waits."""
+        a turn a security hold stopped: its card would be void from the start, so its task ends
+        here and its working copy is deleted (`_end_held_task`; Aura's ruling on packet 11,
+        2026-12-26), and so for a card a hold voided as it was written. Changes too large to show
+        (`CARD_CAP_BYTES`) get no card either: that task ends here, its call reads why
+        (`_settle_too_large`), and the person is told (`_say_after_stop`). Never raises. Returns
+        whether a card waits."""
         try:
-            if self.turn_id != turn_id or self.toolbox.state.contained(turn_id):
+            if self.turn_id != turn_id:
+                return False
+            if self.toolbox.state.contained(turn_id):
+                self._end_held_task(STOPPED_BY_HOLD)
                 return False
             state = self._state()
             if not state.interrupts:
@@ -3372,13 +3444,17 @@ class Aura:
                 return False  # its working copy is gone, or it had its card already
             actions = self._actions(interrupt)
             self._pending = interrupt
-            if (size := card_line_bytes(actions)) > CARD_LINE_MAX_BYTES:
-                self._settle_too_large(actions, size)
+            if (size := card_line_bytes(actions)) > CARD_CAP_BYTES:
+                _, reply = self._settle_too_large(actions, size)
+                self._say_after_stop(turn_id, reply)
                 return False
             self.approval_id = self._register(interrupt, actions)
             record = self.toolbox.state.approval(self.approval_id)
             if not record or record.get("state") != "pending":  # voided as it was written: it can't be answered
-                self._pending, self.approval_id = None, None
+                try:
+                    self.close_held_card(STOPPED_BY_HOLD)  # so its task ends here, and its working copy goes
+                finally:
+                    self._pending, self.approval_id = None, None
                 return False
             return True
         except Exception:  # noqa: BLE001: the turn still ends
@@ -3387,15 +3463,60 @@ class Aura:
                 self._pending = None  # a card with no id can't be answered: it doesn't wait
             return False
 
+    def _say_after_stop(self, turn_id: str, reply: str) -> None:
+        """What the end of a stopped turn has to tell the person (Aura's ruling on packet 11,
+        2026-12-26): a Stop that found a Developer's finished changes too large to show dropped
+        the work, and the turn said only "stopped". `reply` is kept in the conversation as Aura's
+        reply to that turn, as where the run itself ends at such a card (`_too_large_to_show`), and
+        held for the turn's driver, which sends it before the turn ends (`stopped_reply`). Never
+        raises: the work is dropped either way, and its call reads why."""
+        self._stopped_reply = (turn_id, reply)
+        try:
+            self._update_state(self._config, {"messages": [AIMessage(content=reply, additional_kwargs=stamp())]}, as_node="model")
+            self._finish_without_model()
+        except Exception:  # noqa: BLE001: the turn still ends, and its driver still says it
+            log.exception("couldn't keep in the conversation what a stopped turn's end told the person")
+
+    def stopped_reply(self, turn_id: str | None) -> str | None:
+        """What the end of the stopped turn `turn_id` has to tell the person, once: None when it
+        dropped nothing they haven't been told of. Asked by the turn's driver after
+        `drop_stopped_card`, and sent as the last text of the turn."""
+        kept, self._stopped_reply = self._stopped_reply, None
+        return kept[1] if kept is not None and kept[0] == turn_id else None
+
+    def _end_held_task(self, note: str) -> bool:
+        """A security hold stopped this conversation's work, and no card waits: an `ask_developer`
+        call that has no result yet has its task ended and its working copy deleted, card or no
+        card (Aura's ruling on packet 11, 2026-12-26). The engine had finished and the hold came
+        before its changes' card was registered, so nothing that closes a card found the task,
+        and work a hold had stopped stayed on disk until someone pressed New Chat. The step's
+        calls read `note`, nothing is written, and a running plan's step for that call ends failed
+        with the same note, as where a hold voids the card of the changes. Never raises. Returns
+        whether there was such a call."""
+        try:
+            waiting = [tc for tc in self._dangling(self._state()) if tc["name"] == "ask_developer"]
+            if not waiting:
+                return False
+            try:
+                self._settle(note)  # ends each task (`finish_task`) before anything is written for its call
+            finally:
+                self._fail_held_steps([(tc["name"], tc["args"], True) for tc in waiting], note)
+            return True
+        except Exception:  # noqa: BLE001: whoever asked goes on; New Chat and a restart end what is left
+            log.exception("couldn't end the Developer's task of work a hold stopped")
+            return False
+
     def close_held_card(self, note: str = STOPPED_BY_HOLD) -> bool:
         """Close the waiting card of a conversation a security hold has stopped or reaches: its calls
         read `note`, nothing is carried out, and a running plan's step that waited at the card ends
         failed with the same note, so the plan stops and asks (Aura's ruling, 2026-12-26). For
         whoever closes such a card between turns (the server's `close_card`; a message to a
         conversation a hold reaches). The card's record is the hold's to void, or the caller's.
-        Returns whether a card was waiting."""
+        With no card waiting, a Developer's task the stopped work left is ended all the same
+        (`_end_held_task`). Returns whether a card was waiting."""
         pending = self._pending
         if pending is None:
+            self._end_held_task(note)
             return False
         held = self._held_requests(pending)  # before its calls are settled: a card of changes is found by its call
         try:
@@ -3526,9 +3647,9 @@ class Aura:
             actions = self._actions(self._pending)
             try:
                 # Measured before anything is raised for it: a card the clients couldn't read is not
-                # registered, and no step of a plan is set waiting for it (CARD_LINE_MAX_BYTES).
+                # registered, and no step of a plan is set waiting for it (CARD_CAP_BYTES).
                 size = card_line_bytes(actions)
-                if size <= CARD_LINE_MAX_BYTES:
+                if size <= CARD_CAP_BYTES:
                     for request in self._pending.value["action_requests"]:
                         self._plan_steps.carded(request["name"], request["args"])  # the step waits for this card
                     self.approval_id = self._register(self._pending, actions)
@@ -3544,7 +3665,7 @@ class Aura:
                 finally:
                     self._pending = None
                 raise
-            if size > CARD_LINE_MAX_BYTES:
+            if size > CARD_CAP_BYTES:
                 yield from self._too_large_to_show(actions, size)
                 return
             yield from self._advise(self._pending)  # model advice comes with a plan card (docs/model-advice.md)
@@ -3553,8 +3674,8 @@ class Aura:
             yield from self.end_task_if_done()
 
     def _too_large_to_show(self, actions: Sequence[Action], size: int) -> Iterator[Event]:
-        """The run ended at a card longer than a line the clients read (CARD_LINE_MAX_BYTES; Aura's
-        ruling on packet 10, 2026-12-26). The card is not raised and no approval record is written.
+        """The run ended at a card over the server's cap for a card (CARD_CAP_BYTES; Aura's
+        ruling on packet 11, 2026-12-26). The card is not raised and no approval record is written.
         Every call on it reads that it was too large to show and that nothing was carried out;
         another call of the same step, which was on no card, is not carried out either. The turn
         ends there with a fixed reply saying so, as a turn ends when every action is denied: the
@@ -3585,7 +3706,7 @@ class Aura:
             self._pending, self.approval_id = None, None
         try:
             self.toolbox.audit.record("approval_too_large", tools=[action.tool for action in actions], bytes=size,
-                                      limit=CARD_LINE_MAX_BYTES)
+                                      limit=CARD_CAP_BYTES)
         except Exception:
             log.warning("couldn't record that a card was too large to show", exc_info=True)
         return note, reply
@@ -3650,9 +3771,74 @@ class Tools(list):
         self.seen = seen
 
 
-def _brief(args: dict[str, Any]) -> dict[str, Any]:
-    """Args for the audit log, with long values (file contents) shortened."""
-    def short(v: Any) -> Any:
-        return v[:200] + f"... ({len(v)} chars)" if isinstance(v, str) and len(v) > 200 else v
+def _declared(tools: Iterable[Any], name: str) -> set[str] | None:
+    """The inputs the tool called `name` declares, or None where it isn't among `tools`."""
+    return next((set(t.args) for t in tools if t.name == name), None)
 
-    return {k: short(v) for k, v in args.items()}
+
+ROW_LIMIT = 4000  # characters of JSON an approval row's args may come to, whatever the call held
+ROW_ITEMS, ROW_TEXT, ROW_DEPTH = 50, 200, 6  # a list's items or a dict's keys, a string, and nesting, each cut here
+
+
+def _brief(args: dict[str, Any], tool: str = "", declared: Collection[str] | None = None) -> dict[str, Any]:
+    """A call's arguments for the audit log's approval row. The card itself shows them in full.
+
+    Which keys: only a name the tool declares. The model chooses the keys it sends, and a tool drops one it
+    doesn't know without a word, so any other key is counted, not named (as the halt record does, packet 17;
+    for every tool, Aura's ruling on packet 20). Where what is declared isn't known, a key is written only if
+    it could be a name: an identifier, and short.
+
+    Which values: a skill's are never written, only each one's length or type, as in every other record of a
+    skill's call (skills.recorded_call, packet 16). A skill gets a card when it may reach the internet and the
+    conversation has read something private (R2), the turn its inputs are likeliest to hold that. Any other
+    tool's are shortened at every depth: a long string, a long list, a dict with many keys, deep nesting
+    (packet 20). Then the row as a whole is held to ROW_LIMIT: the largest values give way to their size.
+
+    The caller masks `args` first: a credential lying across a cut would leave a piece the mask doesn't know."""
+    def short(v: Any, depth: int = 0) -> Any:
+        if isinstance(v, (dict, list, tuple)) and depth >= ROW_DEPTH:
+            return f"... ({type(v).__name__}, nested deeper, not recorded)"
+        if isinstance(v, dict):
+            cut: dict[Any, Any] = {}
+
+            def put(key: Any, value: Any) -> None:  # a cut key that meets one already written is numbered, never lost
+                n, named = 1, key
+                while named in cut:
+                    n += 1
+                    named = f"{key} ({n})"
+                cut[named] = value
+
+            for k, inner in list(v.items())[:ROW_ITEMS]:
+                put(k[:80] + f"... ({len(k)} chars)" if isinstance(k, str) and len(k) > 80 else k, short(inner, depth + 1))
+            if len(v) > ROW_ITEMS:
+                put("...", f"{len(v) - ROW_ITEMS} more keys")
+            return cut
+        if isinstance(v, (list, tuple)):
+            more = [f"... ({len(v) - ROW_ITEMS} more items)"] if len(v) > ROW_ITEMS else []
+            return [*(short(inner, depth + 1) for inner in v[:ROW_ITEMS]), *more]
+        return v[:ROW_TEXT] + f"... ({len(v)} chars)" if isinstance(v, str) and len(v) > ROW_TEXT else v
+
+    def size(v: Any) -> str:
+        return f"{len(v):,} characters, not recorded" if isinstance(v, str) else f"{type(v).__name__}, not recorded"
+
+    def is_name(key: object) -> bool:
+        if not isinstance(key, str):
+            return False
+        return key in declared if declared is not None else key.isidentifier() and len(key) <= 40
+
+    def as_json(v: Any) -> int:
+        return len(json.dumps(v, default=str))
+
+    skill = tool.startswith("skill_")
+    named = [k for k in args if is_name(k)]
+    if declared is None:  # nothing says how many inputs there can be: as many names as a dict keeps keys
+        named = named[:ROW_ITEMS]
+    kept = {k: size(args[k]) if skill else short(args[k]) for k in named}
+    left = set(kept)  # the values not yet replaced by their size: kept here, not read from a value's own words
+    while left and as_json(kept) > ROW_LIMIT:  # ends: each pass replaces one value with a short sentence
+        largest = max(left, key=lambda k: as_json(kept[k]))
+        kept[largest] = f"{as_json(kept[largest]):,} characters as JSON, not recorded"
+        left.discard(largest)
+    if as_json(kept) > ROW_LIMIT:  # so many inputs that even their names don't fit
+        return {"inputs": len(kept), "undeclared inputs": len(args) - len(kept)}
+    return {**kept, **({"undeclared inputs": len(args) - len(kept)} if len(args) > len(kept) else {})}

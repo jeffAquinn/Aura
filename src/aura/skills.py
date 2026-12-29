@@ -20,8 +20,9 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -237,6 +238,52 @@ def real_folder(vault_dir: Path, folder: Path) -> Path:
     return folder
 
 
+def outcome_of(result: object) -> str:
+    """What became of a skill's call, in one of a few fixed phrases: "exit code 1", "timed out", "couldn't run",
+    "disabled by the Continuous Audit", "changed after its approval", or "returned" when it is none of those.
+    It is read from the first line of the result only, which Aura writes herself (format_result's line, or the
+    skill tool's own refusal); the skill's output comes after it and can't stand in for it. This is what a record
+    may keep of a skill's result in place of its text (packet 17): a blocked or crashed skill must not read as a
+    working one, and no word of its output is kept."""
+    first = result.split("\n", 1)[0] if isinstance(result, str) else ""
+    if code := re.match(r"Exit code (-?\d{1,4}) \(", first):
+        return f"exit code {code.group(1)}"
+    if first.startswith("Timed out after "):
+        return "timed out"
+    if first.startswith("Couldn't run the skill:"):
+        return "couldn't run"
+    if first.startswith("The ") and " skill was disabled by the Continuous Audit" in first:
+        return "disabled by the Continuous Audit"
+    if first.startswith("The ") and " skill's files changed after the user approved them" in first:
+        return "changed after its approval"
+    return "returned"
+
+
+def recorded_call(inputs: Mapping[str, Any], host: Collection[str] = ()) -> str:
+    """What the audit keeps of a skill's call: the code that ran, with each input's name and length in place of
+    its value. The sandbox records the code of every run, and a skill call's code holds its inputs: text the
+    model copied from a private note, or a page Aura filled in, must not be written to the log that way
+    (Aura's ruling on packet 15; packet 16). The container is handed the real call."""
+    def said(name: str, value: object) -> str:
+        size = f"{len(value):,} characters" if isinstance(value, str) else type(value).__name__
+        return f"[{'filled by Aura, ' if name in host else ''}{size}, not recorded]"
+
+    return CALL.format(args=json.dumps({name: said(name, value) for name, value in inputs.items()}))
+
+
+# The conversation's own values for those sources, for the one skill call running now, or None where no
+# conversation vouched for the call. Set around each skill call by that conversation's middleware
+# (PlanStepMiddleware), as tools.web.GOAL_BARRED is, and read in _run_in_sandbox against the approved
+# manifest. Never the model's arguments: with the filled inputs out of the tool's schema, a value the
+# model sends for one is dropped, and here it is overwritten (packet 15, Aura's ruling).
+HOST_FILL: ContextVar[Mapping[str, str] | None] = ContextVar("aura_host_fill", default=None)
+
+# What a manifest's [host_inputs] may ask Aura to fill, from the conversation's own read_page results and
+# nowhere else: the newest page's text (one part), the address it was finally read from, where its next
+# part starts, and the addresses read so far, oldest first.
+HOST_SOURCES = ("last_page_text", "last_page_address", "last_page_next_start", "pages_read_addresses")
+
+
 def load_manifest(folder: Path) -> dict[str, Any]:
     """Validate a skill folder's structure and manifest; raise SkillError explaining any problem."""
     for required in ("skill.toml", "skill.py", "test_skill.py"):
@@ -284,6 +331,19 @@ def manifest_of(folder_name: str, files: dict[str, bytes]) -> dict[str, Any]:
         raise SkillError("network access is not allowed for skills (Sprint 5 policy)")
     if perms.get("vault", "none") not in ("read", "none"):
         raise SkillError("vault permission must be 'read' or 'none'")
+    # Inputs Aura fills from the conversation, so the model doesn't copy them (packet 15, Aura's ruling D1). Each
+    # names one of the skill's own inputs and one fixed source; nothing else can be asked for. Never on a skill
+    # that reads the Vault: what is filled is web page text, and it must not reach the places that stage Vault files.
+    host = m.get("host_inputs", {})
+    if not isinstance(host, dict):
+        raise SkillError("[host_inputs] must be a table")
+    for key, source in host.items():
+        if key not in inputs:
+            raise SkillError(f"[host_inputs] names '{key}', which isn't one of its inputs")
+        if not isinstance(source, str) or source not in HOST_SOURCES:
+            raise SkillError(f"[host_inputs].{key} must be one of: {', '.join(HOST_SOURCES)}")
+    if host and perms.get("vault", "none") != "none":
+        raise SkillError("a skill that reads the Vault can't have [host_inputs]")
     deps = m.get("dependencies", [])
     if not isinstance(deps, list) or not all(isinstance(d, str) and PIN.match(d) for d in deps):
         raise SkillError("every dependency must be pinned exactly, like 'pypdf==7.1.1'")
@@ -311,7 +371,7 @@ def manifest_of(folder_name: str, files: dict[str, bytes]) -> dict[str, Any]:
             raise SkillError("[hol].prompt must be 10-12000 characters")
     return {"name": name, "version": m["version"], "purpose": m["purpose"], "inputs": inputs,
             "permissions": {"network": False, "vault": perms.get("vault", "none")}, "dependencies": deps,
-            "hol": hol}  # fmt: skip
+            "hol": hol, "host_inputs": dict(host)}  # fmt: skip
 
 
 def migratable(approvals: dict[str, Any]) -> dict[str, str | None]:
@@ -658,7 +718,8 @@ class SkillManager:
 
     def _tool(self, skill: Skill, emit_status: Callable[[str], None]) -> BaseTool:
         m = skill.manifest or {}
-        fields = {k: (str, Field(description=v)) for k, v in m["inputs"].items()}
+        filled = m.get("host_inputs") or {}  # Aura fills these: the model is never asked for them
+        fields = {k: (str, Field(description=v)) for k, v in m["inputs"].items() if k not in filled}
         Args = create_model(f"{skill.name}_args", **fields)  # noqa: N806
         image = self.approvals()[skill.name]["image"]
 
@@ -677,6 +738,12 @@ class SkillManager:
             func=call, name=f"skill_{skill.name}", args_schema=Args,
             description=f"{m['purpose']} (an installed skill; runs in the sandbox)",
         )  # fmt: skip
+
+    def _run_call(self, inputs: Mapping[str, Any], host: Collection[str], **how: Any):
+        """The one way a skill's call is handed to the sandbox: the real call for the container, and with it what
+        the audit keeps of it, each input's name and length (recorded_call). Every path that runs a skill comes
+        through here, so none can record an input's value by leaving that out (packet 16)."""
+        return self.sandbox.run(CALL.format(args=json.dumps(inputs)), logged=recorded_call(inputs, host), **how)
 
     def _run_in_sandbox(self, skill: Skill, image: str, inputs: dict[str, Any]):
         """Every skill run goes through here. A skill flagged since it loaded never runs."""
@@ -698,6 +765,11 @@ class SkillManager:
         if approval.get("exact") is not True or approval.get("digest") != skill.digest or read.digest() != (approval["digest"], True):
             raise SkillChanged(f"{skill.name} changed after its approval")
         manifest = manifest_of(skill.name, read.files)  # what it may do is what these files say: they were approved
+        host = manifest.get("host_inputs") or {}
+        if host:  # from the approved manifest: whatever was sent for a filled input is replaced, "" if nothing vouched
+            given = HOST_FILL.get() or {}
+            inputs = {**{k: v for k, v in inputs.items() if k not in host},
+                      **{name: str(given.get(source, "")) for name, source in host.items()}}
         holds = getattr(self.sandbox, "holds", None)
         if holds:
             policy = holds.snapshot()
@@ -708,14 +780,14 @@ class SkillManager:
                 copy = Path(private) / skill.name
                 read.write(copy)
                 if manifest["permissions"]["vault"] != "read":
-                    result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image, mounts=((copy, "/skill"),))
+                    result = self._run_call(inputs, host, image=image, mounts=((copy, "/skill"),))
                 else:  # T3: only its declared inputs, as copies; Neo: no personal files
                     files, shallow = vault_inputs(skill.name, manifest, inputs)
                     named = private_places.named(inputs)  # brain marked the chat
                     with vault_mount(self.sandbox, files, private=named, missing_ok=True, shallow=shallow) as staged:
-                        result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image, staged=True,
-                                                  mounts=((copy, "/skill"), (staged.folder, "/vault")),
-                                                  **({"private": True} if named else {}))
+                        result = self._run_call(inputs, host, image=image, staged=True,
+                                                mounts=((copy, "/skill"), (staged.folder, "/vault")),
+                                                **({"private": True} if named else {}))
                         if staged.left_out:  # never a partial input without a word (stderr: stdout is the answer)
                             result = replace(result, stderr=result.stderr + (
                                 f"\n[{staged.left_out} item(s) in the named folders couldn't be supplied and were left out]"))
@@ -792,7 +864,11 @@ class SkillManager:
         asked = manifest.get("permissions", {})
         if asked.get("network", False) is not False or asked.get("vault", "none") not in ("none", "read"):
             raise SkillRefused("permissions", f"{name} asks for more than an offline, read-only run")
-        wanted = {key: value for key, value in inputs.items() if key in manifest.get("inputs", {})}
+        # A host-filled input is never the caller's to set. No conversation's middleware stands around this
+        # path (an agent's container), so nothing vouches for a page: each one is empty, and the skill asks.
+        host = manifest.get("host_inputs") or {}
+        wanted = {key: value for key, value in inputs.items() if key in manifest.get("inputs", {}) and key not in host}
+        wanted.update(dict.fromkeys(host, ""))
         reads = asked.get("vault") == "read"
         if reads and workspace is None:
             raise SkillRefused("workspace", f"{name} reads files, and this run has no workspace")
@@ -819,8 +895,7 @@ class SkillManager:
                                       reason="left out of the skill's copy", actor=actor)
                 mounts = (*mounts, (snapshot, "/vault"))
             started = time.monotonic()
-            result = self.sandbox.run(CALL.format(args=json.dumps(wanted)), image=image_id, mounts=mounts,
-                                      pull_never=True)
+            result = self._run_call(wanted, host, image=image_id, mounts=mounts, pull_never=True)
         self.audit.record("skill_run", skill=name, digest=digest[:12], container=container, actor=actor,
                           claimed=claimed, ticket=ticket, exit_code=result.exit_code,
                           duration_s=round(time.monotonic() - started, 2))

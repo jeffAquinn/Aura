@@ -43,6 +43,9 @@ public struct ChatView: View {
     @State private var panelSize = CGSize(width: CGFloat.infinity, height: .infinity)
     @State private var forwardNote = ""  // here, so it outlives its card, which steps aside for a plan
     @State private var dropTargeted = false  // a file is being dragged over ChatView (T4)
+    @State private var showSetupHelp = false
+    @State private var showProjectBrief = false
+    @Environment(BriefQuitGuard.self) private var briefQuitGuard: BriefQuitGuard?
     private var selectedTheme: Theme { Theme(rawValue: themeRaw) ?? .glass }
     private var selectedSoftUIVariant: SoftUIVariant { SoftUIVariant(rawValue: softUIVariantRaw) ?? .light }
 
@@ -98,7 +101,20 @@ public struct ChatView: View {
         VStack(spacing: 0) {
             HeaderView(store: store, avatar: displayedAvatar, wordmark: wordmark, onRestart: onRestart, onOpenHOLTerminal: onOpenHOLTerminal,
                        onOpenWorkstation: onOpenWorkstation, onOpenVault: onOpenVault, onOpenAuditLog: onOpenAuditLog,
-                       onOpenObserver: onOpenObserver, onOpenOnion: onOpenOnion, audioRouting: audioRouting)
+                       onOpenObserver: onOpenObserver, onOpenOnion: onOpenOnion, audioRouting: audioRouting,
+                       onSetupHelp: { showSetupHelp = true })
+                .popover(isPresented: $showSetupHelp, arrowEdge: .bottom) {
+                    SetupHelp(status: SetupStatus.current(store), canStart: store.phase == .idle) {
+                        showSetupHelp = false
+                        briefQuitGuard?.beginBrief()
+                        showProjectBrief = true
+                    }
+                }
+                .sheet(isPresented: $showProjectBrief, onDismiss: { briefQuitGuard?.didDismiss() }) {
+                    if let template = BriefField.bundled {
+                        ProjectBriefEditor(template: template, quitGuard: briefQuitGuard)
+                    }
+                }
             if case let .offline(message) = store.connection {
                 OfflineBanner(message: message, onRestart: onRestart)
             }
@@ -108,7 +124,8 @@ public struct ChatView: View {
                         if store.items.isEmpty, store.phase == .idle {
                             WelcomeView(avatar: displayedAvatar, name: store.persona.name,
                                         starting: store.connection == .starting,
-                                        neoProtocol: store.holSessionActive)
+                                        neoProtocol: store.holSessionActive,
+                                        onSetupHelp: { showSetupHelp = true })
                                 .transition(.opacity)
                         } else {
                             TranscriptView(store: store, avatar: displayedAvatar)
@@ -136,6 +153,9 @@ public struct ChatView: View {
             }
             ForEach(store.siteRequests) { request in
                 SiteRequestCard(store: store, request: request).transition(.opacity)
+            }
+            ForEach(store.searchRequests) { request in
+                SearchRequestCard(store: store, request: request).transition(.opacity)
             }
             ForEach(store.pullRequests) { request in
                 PullRequestCard(store: store, request: request).transition(.opacity)
@@ -242,6 +262,7 @@ struct AvatarView: View {
 }
 
 struct HeaderView: View {
+    let onSetupHelp: () -> Void
     let store: ChatStore
     let avatar: Image?
     var wordmark: Image? = nil
@@ -270,7 +291,8 @@ struct HeaderView: View {
          onOpenHOLTerminal: @escaping () -> Void = {}, onOpenWorkstation: @escaping () -> Void = {},
          onOpenVault: @escaping () -> Void = {}, onOpenAuditLog: @escaping () -> Void = {},
          onOpenObserver: @escaping () -> Void = {}, onOpenOnion: @escaping () -> Void = {},
-         audioRouting: AuraAudioRouting? = nil) {
+         audioRouting: AuraAudioRouting? = nil, onSetupHelp: @escaping () -> Void = {}) {
+        self.onSetupHelp = onSetupHelp
         self.store = store
         self.avatar = avatar
         self.wordmark = wordmark
@@ -361,6 +383,7 @@ struct HeaderView: View {
         GitHubMenu(vaultPath: store.health?.vault)
         // Items here have no "…" at the end, including ones added later (the user, 2026-12-21).
         Menu {
+            Button("Setup help", action: onSetupHelp)
             Button("Settings") { showSettings = true }
             Button("Models") { openModels(nil) }
             Divider()
@@ -970,6 +993,7 @@ struct WelcomeView: View {
     var name = "Aura"
     var starting = false
     var neoProtocol = false
+    var onSetupHelp: (() -> Void)?
     @State private var breathe = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -978,7 +1002,7 @@ struct WelcomeView: View {
         if neoProtocol {
             return "Create leads implementation; Trinity plans and reviews, with specialist agents handling focused tasks."
         }
-        return "A framework for turning complex ideas into reality."
+        return "Open Setup help to see what’s ready."
     }
 
     var body: some View {
@@ -992,40 +1016,27 @@ struct WelcomeView: View {
                 .contentTransition(.opacity)
 
             VStack(alignment: .center, spacing: 16) {
-                if !starting && !neoProtocol {
-                    VStack(alignment: .center, spacing: 10) {
-                        welcomeBullet("A Framework for turning complex ideas into reality.")
-                        welcomeBullet("A self-governing ecosystem where multi-agent teams navigate complex logic and sustained execution.")
-                        welcomeBullet("Designed to reduce the friction of building software.")
-                    }
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(Self.subtitle(starting: starting, neoProtocol: neoProtocol))
+                    .font(.body)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .contentTransition(.opacity)
-                } else {
-                    Text(Self.subtitle(starting: starting, neoProtocol: neoProtocol))
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .contentTransition(.opacity)
 
+                if neoProtocol {
                     Rectangle()
                         .fill(.primary.opacity(0.10))
                         .frame(height: 1)
 
-                    VStack(alignment: .center, spacing: 8) {
-                        Text(neoProtocol
-                             ? "Create receives Trinity's plan only when you forward it. At the default belief level, you approve every file change."
-                             : "A self-governing ecosystem where multi-agent teams navigate complex logic and sustained execution.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("Designed to reduce the friction of building software.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
+                    Text("Create receives Trinity's plan only when you forward it. At the default belief level, you approve every file change.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(starting ? "You can open Setup help while you wait." : "You can check your setup without sending a message.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(20)
@@ -1037,6 +1048,10 @@ struct WelcomeView: View {
             }
             .contentTransition(.opacity)
 
+            if let onSetupHelp {
+                Button("Setup help", systemImage: "questionmark.circle", action: onSetupHelp)
+                    .buttonStyle(.bordered)
+            }
             Text("⌥Space shows or hides this panel")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -1056,12 +1071,6 @@ struct WelcomeView: View {
         }
     }
 
-    private func welcomeBullet(_ text: String) -> some View {
-        Text("•  \(text)")
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .fixedSize(horizontal: false, vertical: true)
-    }
 }
 
 struct TranscriptView: View {
@@ -1540,6 +1549,77 @@ struct DropNoticeLine: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 4)
+    }
+}
+
+/// A web search Aura's session asks to make. Every search asks, with the query shown whole and exactly
+/// as it would be sent; Allow sends that one query, once, and approves no site. Deny is the default.
+struct SearchRequestCard: View {
+    let store: ChatStore
+    let request: SearchRequest
+    @Environment(\.chatText) private var chat
+
+    /// What the card says an Allow does, with where the query goes in the server's words.
+    static func explains(_ request: SearchRequest) -> String {
+        "Aura makes the search for \(DisplayNames.text(request.who)) and passes on the results as text. Allow sends this "
+            + "one query to \(request.destinations), once. Nothing is remembered: the next search asks again."
+    }
+
+    /// The line about private data that every search card carries: the server's words, and a fixed line of
+    /// the app's own where the server sent none. A card is never drawn without it.
+    static func privateLine(_ request: SearchRequest) -> String {
+        let sent = request.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sent.isEmpty ? "This session holds your private data: check the query contains none of it." : sent
+    }
+
+    /// How long the query is, since a space at either end can't be seen.
+    static func length(_ request: SearchRequest) -> String {
+        "This exact query, \(request.query.unicodeScalars.count) characters."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label {  // verbatim: a name is shown as it came, never read as formatting
+                Text(verbatim: "\(DisplayNames.text(request.who)) wants to search the web")
+            } icon: {
+                Image(systemName: "magnifyingglass")
+            }
+            .font(chat.font(0.86, weight: .semibold))
+            Text(verbatim: Self.explains(request))
+                .font(chat.font(0.78))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: request.query)  // whole and unchanged: what the user allows is what is sent
+                .font(chat.font(0.8).monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Text(verbatim: Self.length(request))  // spaces at an end don't show: the count does, as on the chat's card
+                .font(chat.font(0.72))
+                .foregroundStyle(.secondary)
+            Label {  // on every such card: the server's line, or this one if it sent none (Aura's review)
+                Text(verbatim: Self.privateLine(request))
+            } icon: {
+                Image(systemName: "exclamationmark.triangle")
+            }
+            .font(chat.font(0.78, weight: .medium))
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Allow This Search") { store.decideSearch(request.id, allow: true) }
+                Button("Deny") { store.decideSearch(request.id, allow: false) }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+            }
+            .disabled(store.decidingSearch != nil)
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 14), color: Color.orange, intensity: 0.75)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: "\(DisplayNames.text(request.who)) asks to search the web for: \(request.query). Deny is the default."))
     }
 }
 

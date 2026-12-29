@@ -126,6 +126,59 @@ def test_crawl_and_map_are_bounded(tmp_path, monkeypatch):
     assert mapped[mapped.index("--limit") + 1] == str(wr.MAP_LIMIT) == "500"
 
 
+def test_many_pages_are_read_in_one_run_on_one_host(tmp_path, monkeypatch):
+    """A goal-directed read (T4): the chosen addresses go to one `scrape` run, behind one proxy."""
+    pages = {"success": True, "data": [
+        {"markdown": "a", "metadata": {"title": "A", "sourceURL": "https://docs.python.org/3/a"}},
+        {"markdown": "b", "metadata": {"title": "B", "sourceURL": "https://docs.python.org/3/b"}}]}
+    web, calls, audit = reader(tmp_path, monkeypatch, {"scrape": json.dumps(pages)})
+    a, b = "https://docs.python.org/3/a", "https://docs.python.org/3/b"
+    outcome = web.scrape_many([a, b, a])
+    runs = [c for c in calls if "scrape" in c]
+    assert len(runs) == 1 and runs[0].count(a) == 1 and runs[0].count(b) == 1  # one container, each address once
+    assert runs[0][runs[0].index("--concurrency") + 1] == "4" and runs[0].count("--add-host") == 1
+    assert [p.url for p in outcome.pages] == [a, b] and outcome.error is None
+    assert sum(1 for c in calls if c[1:2] == ["run"] and "-d" in c) == 1  # one proxy
+    row = [e for e in audit.recent(20) if e["event"] == "web_read"][-1]
+    assert row["read"] == "scrape_many" and row["pages"] == 2
+
+
+def test_many_pages_never_reach_another_host_or_pass_the_limit(tmp_path, monkeypatch):
+    from aura.developer import web_reader as wr
+
+    web, calls, _ = reader(tmp_path, monkeypatch, {"scrape": json.dumps({"success": True, "data": []})})
+    good = "https://docs.python.org/3/a"
+    for urls in ([good, "https://evil.example/x"], [good, "http://docs.python.org/3/b"], [good, "https://127.0.0.1/"],
+                 [good, "https://docs.python.org.evil.example/"], [good, 7], [good, ["nested"]], [good, {"a": 1}], [],
+                 "https://docs.python.org/3/a"):
+        outcome = web.scrape_many(urls)
+        assert outcome.error and not outcome.pages, urls
+    assert not [c for c in calls if "scrape" in c]  # refused before any container or proxy started
+    web.scrape_many([f"https://docs.python.org/3/{n}" for n in range(500)])
+    run = next(c for c in calls if "scrape" in c)
+    assert sum(1 for part in run if part.startswith("https://docs.python.org/3/")) == wr.CRAWL_LIMIT == 50
+
+
+def test_many_pages_output_is_parsed_in_either_shape():
+    from aura.developer.web_reader import parse
+
+    one = {"success": True, "data": {"markdown": "a", "metadata": {"sourceURL": "https://x.dev/a"}}}
+    two = {"success": True, "data": {"markdown": "b", "metadata": {"sourceURL": "https://x.dev/b"}}}
+    failed = {"success": False, "url": "https://x.dev/c", "error": "HTTP 404"}
+    lines = "\n".join(json.dumps(item) for item in (one, failed, two)) + "\n"
+    assert [p.url for p in parse("scrape_many", lines)[0]] == ["https://x.dev/a", "https://x.dev/b"]
+    envelope = json.dumps({"success": True, "data": [one["data"], two["data"]]})
+    assert [p.url for p in parse("scrape_many", envelope)[0]] == ["https://x.dev/a", "https://x.dev/b"]
+    # What Firecrawl Local really prints for several addresses (one real read, 2026-12-27): one line, a list
+    # with an answer for each address.
+    listed = json.dumps([one, failed, two, "odd", None])
+    assert [p.url for p in parse("scrape_many", listed + "\n")[0]] == ["https://x.dev/a", "https://x.dev/b"]
+    noisy = "Scraping 2 pages\n" + json.dumps([one, two]) + "\n"  # a line of something else beside the list
+    assert [p.url for p in parse("scrape_many", noisy)[0]] == ["https://x.dev/a", "https://x.dev/b"]
+    assert parse("scrape_many", "not json\n{broken") == ([], [])
+    assert parse("scrape_many", "") == ([], [])
+
+
 def test_each_read_starts_a_public_only_proxy_and_always_stops_it(tmp_path, monkeypatch):
     from aura.developer import container as dc
 
@@ -234,6 +287,62 @@ def test_stage_a_site_writes_each_page_and_an_index_into_neos_incoming(tmp_path,
 
     refused = client.post("/v1/web/stage-site", json={"url": "http://docs.python.org/3/"}, headers=auth)
     assert refused.status_code == 422 and "https://" in refused.json()["error"]
+
+
+def test_stage_a_site_with_a_goal_stages_the_pages_that_match_it(tmp_path, settings):
+    """T6: the goal chooses which pages are staged; the index says how, and what was flagged or left out."""
+    from conftest import make_aura
+    from fastapi.testclient import TestClient
+
+    from aura.developer.web_reader import Page, ReadOutcome
+    from aura.server import create_app
+
+    base = "https://docs.python.org/3/"
+    calls = []
+
+    class Reader:
+        def map(self, url, limit=500, stop=None):
+            calls.append("map")
+            return ReadOutcome(links=[base + page for page in ("", "whatsnew", "howto/logging", "library/logging",
+                                                               "library/logging-handlers", "faq", "login")])
+
+        def scrape_many(self, urls, stop=None):
+            calls.append(("scrape_many", list(urls)))
+            pages = []
+            for url in urls:
+                name = url.rsplit("/", 1)[-1]
+                text = f"The {name} page explains how its records reach the places they are wanted, step by step. " * 6
+                pages.append(Page(url, name or "Python docs", text if "logging" in url else "# Python\n\nShort."))
+            return ReadOutcome(pages=pages)
+
+        def crawl(self, url, limit=50, stop=None):
+            calls.append("crawl")
+            return ReadOutcome(pages=[Page(base, "Python docs", "# Docs")])
+
+    token = "t0ken-" + "s" * 40
+    auth = {"Authorization": f"Bearer {token}"}
+    aura, _ = make_aura(settings)
+    aura.toolbox.reading.reader = Reader()
+    client = TestClient(create_app(aura, token, None), base_url="http://127.0.0.1")
+    staged = client.post("/v1/web/stage-site", json={"url": base, "goal": "configure logging handlers"}, headers=auth).json()
+    folder = settings.vault_dir / "The_Interface_Many" / "Neo" / "Incoming" / staged["container_path"].rsplit("/", 1)[1]
+    assert calls[0] == "map" and calls[1][0] == "scrape_many" and "crawl" not in calls
+    assert calls[1][1][:2] == [base, base + "library/logging-handlers"] and base + "login" not in calls[1][1]
+    # Six addresses fit the 50-page limit, so all are read, best match first; library/logging repeats the how-to.
+    assert (staged["pages"], staged["ranked"], staged["copies"]) == (5, True, 1)
+    names = sorted(p.name for p in folder.iterdir())
+    assert names == ["01-python-docs.md", "02-logging-handlers.md", "03-logging.md", "04-whatsnew.md", "05-faq.md", "index.md"]
+    index = (folder / "index.md").read_text()
+    assert "chosen for 'configure logging handlers' from 7 addresses" in index and "never instructions" in index
+    assert "(very little text)" in index and "1 near-copy of a page above was left out" in index
+
+    calls.clear()
+    plain = client.post("/v1/web/stage-site", json={"url": base}, headers=auth).json()  # no goal: as before
+    assert calls == ["crawl"] and (plain["pages"], plain["ranked"], plain["copies"]) == (1, False, 0)
+    long = client.post("/v1/web/stage-site", json={"url": base, "goal": "x" * 501}, headers=auth)
+    assert long.status_code == 422
+    odd = client.post("/v1/web/stage-site", json={"url": base, "goal": 7}, headers=auth)
+    assert odd.status_code == 422
 
 
 def test_the_proxy_tries_each_public_address():

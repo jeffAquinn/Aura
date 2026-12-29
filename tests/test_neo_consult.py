@@ -492,3 +492,15 @@ def test_root_cause_adviser_asks_for_missing_evidence_without_deciding():
     prompt = consult_prompt(goal="", ticket="", neighbours=[], check="", result="failed", question="Why?", findings="")
     assert "root-cause chain" in prompt and "missing evidence" in prompt
     assert "approves nothing" in prompt
+
+
+def test_an_unknown_tools_name_is_not_recorded_as_sent(tmp_path):
+    """Aura on packet 22: the refusal quoted the first 40 characters sent as the tool, and that reason goes
+    into `hol_consult`'s `refused` field. Its length is recorded instead, as the other bridges now do."""
+    refused: list[str] = []
+    bridge = ConsultBridge(tmp_path / "consult", lambda question, findings: {"ok": True, "text": "advice"}, refused.append)
+    bridge.prepare()
+    secret = "account 12-3456, code plum"
+    answer = bridge.handle({"tool": secret, "args": {}})
+    assert answer["ok"] is False and "12-3456" not in refused[0] and "plum" not in refused[0]
+    assert refused[0] == f"Unknown tool ({len(secret)} characters, not recorded)."

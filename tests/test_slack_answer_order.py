@@ -140,6 +140,45 @@ def test_after_a_restart_the_card_is_shown_again_before_anything_answers_it(sett
     assert (settings.vault_dir / "Plans").is_dir() and posted[-1][1] == "Created it."
 
 
+# ── an answer counts only in the channel where its card was shown (Aura's ruling on packet 11, 2026-12-26) ──
+
+
+@pytest.mark.parametrize("word, allows", [("allow", True), ("ok", True), ("deny", False), ("no", False)])
+def test_an_answer_word_written_in_another_channel_than_the_cards_decides_nothing(settings, tmp_path, word, allows):
+    # The card is shown where it was asked, and is shown again only there. A word written after it in
+    # another channel was taken as its answer all the same: an "ok" to something else, said where the
+    # card had never been.
+    import dataclasses
+
+    from aura.connections.remote import ELSEWHERE_SHOWN
+
+    aura, remote, posted, dm = plans_folder(settings, tmp_path, AIMessage("Created it."))
+    remote.handle(dm("Make a Plans folder."))
+    card = aura.approval_id
+    assert posted[-1][0] == "D1" and posted[-1][1].endswith(ASKS) and aura.pending_origin()[1]["channel"] == "D1"
+    remote.handle(dataclasses.replace(dm(word), channel="C9", place="#general"))  # written after the card, somewhere else
+    assert posted[-1][0] == "C9" and posted[-1][1] == ELSEWHERE_SHOWN and "create folder" not in posted[-1][1]
+    assert still_pending(aura, settings) and aura.approval_id == card  # nothing was decided, and nothing ran
+    remote.handle(dataclasses.replace(dm(word), channel="D1", thread_ts="1766700000.000100"))  # the card's channel, in a thread
+    assert not aura.awaiting_approval and aura.toolbox.state.approval(card)["state"] != "pending"
+    assert (settings.vault_dir / "Plans").is_dir() == allows and (posted[-1][1] == "Created it.") == allows
+    assert ("Denied by User" in posted[-1][1]) != allows
+
+
+def test_a_message_in_another_channel_is_told_where_the_card_waits_and_not_of_a_request_above(settings, tmp_path):
+    import dataclasses
+
+    from aura.connections.remote import ELSEWHERE, ELSEWHERE_SHOWN
+
+    aura, remote, posted, dm = plans_folder(settings, tmp_path, AIMessage("Created it."))
+    remote.handle(dm("Make a Plans folder."))
+    remote.handle(dataclasses.replace(dm("what's the weather?"), channel="C9", place="#general"))
+    assert posted[-1][0] == "C9" and posted[-1][1] == ELSEWHERE_SHOWN and "above" not in ELSEWHERE_SHOWN
+    assert ELSEWHERE_SHOWN != ELSEWHERE and "where I asked it" in ELSEWHERE_SHOWN and still_pending(aura, settings)
+    remote.handle(dm("ok"))  # in the card's channel, as before
+    assert (settings.vault_dir / "Plans").is_dir() and posted[-1][1] == "Created it."
+
+
 @pytest.mark.parametrize("gone", ["the post failed", "no ts came back", "an empty ts came back"])
 def test_a_card_slack_isnt_known_to_have_shown_is_shown_again_and_not_answered(settings, tmp_path, gone):
     aura, remote, posted, dm = plans_folder(settings, tmp_path, AIMessage("Created it."))

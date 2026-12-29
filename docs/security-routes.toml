@@ -249,6 +249,7 @@ coverage = "uncovered"
 "POST /v1/hol/terminals/{terminal_id}/return" = "handoff"
 "POST /v1/hol/terminals/{terminal_id}/send-back" = "handoff"
 "POST /v1/web/sites/requests/{request_id}" = "grant"
+"POST /v1/web/searches/requests/{request_id}" = "grant"
 "POST /v1/hol/terminals/{terminal_id}/override" = "grant"
 "POST /v1/hol/kept/{session_id}/decide" = "grant"
 "POST /v1/hol/kept/{session_id}/discard" = "write"
@@ -550,6 +551,7 @@ partly = "Covered: a skill run stages only its declared inputs under the hold ch
 "unslop" = "launch"
 "vault_integrity" = "launch"
 "wayfinder" = "launch"
+"web_browsing" = "launch"
 
 [surface.web]
 authority = "search policy and site grants"
@@ -562,6 +564,7 @@ coverage = "uncovered"
 partly = "Covered: a search query and a page address are on the outbound ledger for the conversation that sent them (tests/test_lineage_outbound.py); a held conversation makes no tool call. Reads made through Neo's and Trinity's web bridge run as the session and are on the ledger too. Not covered: the site staged for Neo is the user's own action and is not recorded."
 [surface.web.http]
 "GET /v1/web/sites" = "response"
+"GET /v1/web/searches" = "response"
 "POST /v1/web/stage-site" = "network"
 "DELETE /v1/web/sites/{host}" = "stop"
 [surface.web.tools]
@@ -575,6 +578,7 @@ partly = "Covered: a search query and a page address are on the outbound ledger 
 [surface.web.mcp]
 "web_mcp.read_page" = "network"
 "web_mcp.map_site" = "network"
+"web_mcp.web_search" = "network"
 
 [surface.computer]
 authority = "computer grant and target app scope"
