@@ -21,7 +21,12 @@ from langchain_core.tools import BaseTool, InjectedToolCallId, tool
 
 from aura.audit import AuditLog
 from aura.connections.actions import MAX_CHARS, untrusted
-from aura.tools.egress import EgressGate, HiddenCharacters, PermissionDenied
+from aura.tools.egress import (
+    EgressGate,
+    HiddenCharacters,
+    PermissionDenied,
+    SearchRequests,
+)
 
 FALLBACK_NOTICE = "I'm using my fallback search mode to find that for you."
 MAX_RESULTS = 5
@@ -158,6 +163,8 @@ class WebSearch:
         self._duckduckgo = duckduckgo
         self.audit = audit
         self.gate = gate or EgressGate(record=audit.record)
+        # Searches an agent's session asks for, each on its own card in the app (search under Claude Code, T1).
+        self.requests = SearchRequests(self.gate, lambda: self.destinations, record=audit.record)
 
     def set_key(self, tavily_api_key: str | None) -> None:
         """A Tavily key saved (or removed) in Settings → Keys takes effect at once."""
@@ -198,6 +205,24 @@ class WebSearch:
                 f"Web search is unavailable right now ({reason}; DuckDuckGo failed: {e}).", "none", False
             )
         return self._answered(query, found, "duckduckgo")
+
+    def search_asked(self, query: object, *, who: str, timeout: float, stop,
+                     held: Callable[[], bool] = lambda: False) -> SearchResults:  # fmt: skip
+        """A search for an agent with no chat card: the user answers its card in the app, and an Allow runs
+        this one search through the same gate, records and cleaning as the chat's. Raises PermissionDenied,
+        with nothing sent, for anything else (`SearchRequests.ask`). `held`: does a hold reach the asker now?
+        Asked again once the card is answered: a card can wait two minutes, and a hold placed meanwhile
+        stops the search the Allow would have sent (the security review)."""
+        granted = self.requests.ask(query, who, timeout, stop)
+        try:
+            why = "run ended after allow" if stop.is_set() else "hold after allow" if held() else ""
+        except Exception:  # a hold that can't be read is a hold  # noqa: BLE001
+            why = "hold after allow"
+        if why:  # allowed, and then not to be sent: the grant is given back unused, and a row says so
+            self.requests.unsent(granted, who, query, why)
+            raise PermissionDenied(("The run ended before the search." if why.startswith("run") else
+                                    "A hold is on, so the search wasn't made.") + " Nothing left this Mac.")
+        return self.search(query, tool_call_id=granted)
 
     def _answered(self, query: str, found: object, backend: str) -> SearchResults:
         """A service's answer, cleaned and shown, and what became of the search recorded: which service

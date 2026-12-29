@@ -164,6 +164,120 @@ SITE_READS = {"read_page": "read this one page", "map_site": "list up to 500 of 
               "crawl_site": "read up to 50 pages under this address"}
 
 
+# ── a search asked for by an agent with no chat card (search under Claude Code, T1) ───────────────────────
+
+SEARCH_QUERY_CHARS = 300  # a query longer than the card shows whole is refused, never cut (Aura's ruling)
+SEARCH_WHO_CHARS = 40
+SEARCH_PRIVATE_NOTE = "This session holds your private data: check the query contains none of it."
+NOTHING_LEFT = " Nothing left this Mac."
+
+
+class SearchRequests:
+    """Searches an agent's session asks for, each waiting for the user's own answer on a card in the app.
+
+    Apart from the site requests on purpose (Aura's ruling, 2026-12-28): allowing a site request approves its
+    host for good, and what it shows is cut to 300 characters. A search is one query, shown whole, allowed
+    once. Allow makes a single-use grant for that request and that query, exactly as the chat's card does
+    (`EgressGate`); it approves no site, and there is no way to allow searches in general. No answer, Deny, or
+    the run ending: refused, and nothing is sent. The row of a request and of a refusal keeps the query's
+    length; the query itself is recorded where the chat records it, at the grant and its use."""
+
+    def __init__(self, gate: EgressGate, destinations: Callable[[], str], record: Callable[..., None] = lambda *a, **k: None):
+        self.gate, self._destinations, self._record = gate, destinations, record
+        self._lock = threading.Lock()
+        self._decided = threading.Condition(self._lock)
+        self._requests: dict[str, dict] = {}
+        self._answers: dict[str, bool] = {}
+
+    @staticmethod
+    def shown(query: object) -> str:
+        """The query as a card can show it, whole and exactly, or PermissionDenied saying why not."""
+        if not isinstance(query, str) or not query.strip():
+            raise PermissionDenied("There is no query to search for." + NOTHING_LEFT)
+        if len(query) > SEARCH_QUERY_CHARS:  # first: nothing longer is looked through (the code review)
+            raise PermissionDenied(f"The query is longer than the card can show ({len(query):,} characters; at most "
+                                   f"{SEARCH_QUERY_CHARS}). Ask for a shorter one." + NOTHING_LEFT)  # fmt: skip
+        if hidden := hidden_characters(query):  # a line break is one of these: a query is one line
+            raise PermissionDenied(f"The query has characters the card can't show ({', '.join(hidden[:5])}); a query is "
+                                   "one line of plain text." + NOTHING_LEFT)  # fmt: skip
+        return query
+
+    def ask(self, query: object, who: str, timeout: float, stop) -> str:
+        """The name of a single-use grant for this query, once the user allowed it on its card. PermissionDenied
+        otherwise, with the reason in a sentence: a query that can't be shown, a run that has ended, a Deny, or
+        no answer in `timeout` seconds. Only an Allow of this request makes the grant."""
+        import time
+        import uuid
+
+        query = self.shown(query)
+        if stop.is_set():
+            raise PermissionDenied("The run ended before the search." + NOTHING_LEFT)
+        who = " ".join(str(who).split())[:SEARCH_WHO_CHARS]
+        request_id = uuid.uuid4().hex[:12]
+        goes_to = self._destinations()  # what the card says: an Allow is for this, and for nothing else
+        with self._lock:
+            self._requests[request_id] = {"id": request_id, "who": who, "query": query,
+                                          "destinations": goes_to, "note": SEARCH_PRIVATE_NOTE}  # fmt: skip
+        deadline = time.monotonic() + timeout
+        try:
+            # Inside the try: a row that can't be written must not leave the request on screen with nobody
+            # waiting on it (the code review). Then nothing was asked, and the error is the caller's to say.
+            self._record("search_requested", who=who, chars=len(query))
+            with self._decided:
+                while request_id not in self._answers and not stop.is_set():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    self._decided.wait(min(left, 0.25))
+                # In the one hold of the lock that reads the answer: an answer given a moment after the wait
+                # ended was taken as given and then dropped (the security review). Now it is refused as late.
+                answer = self._answers.pop(request_id, None)
+                self._requests.pop(request_id, None)
+        finally:
+            with self._lock:
+                self._requests.pop(request_id, None)
+                self._answers.pop(request_id, None)
+        if answer is not True:
+            why = "denied" if answer is False else "run ended" if stop.is_set() else "no answer"
+            self._record("search_denied", who=who, chars=len(query), why=why)
+            raise PermissionDenied({"denied": "The user didn't allow this search.", "run ended": "The run ended before the search.",
+                                    "no answer": "The user didn't answer the search's card in time."}[why] + NOTHING_LEFT)  # fmt: skip
+        if self._destinations() != goes_to:
+            # A search key saved or removed while the card waited: the Allow was for the service the card
+            # named, and the search would now go elsewhere (Aura's architect review). Asked again, the card is right.
+            self._record("search_denied", who=who, chars=len(query), why="destinations changed")
+            raise PermissionDenied("Where the search goes changed while its card waited, so it wasn't made. Ask again: "
+                                   "the card will say where it goes now." + NOTHING_LEFT)  # fmt: skip
+        name = f"search-request:{request_id}"
+        try:
+            self.gate.grant(name, name, query)
+        except BaseException:  # the grant is kept before its row is written: one whose row failed is taken back
+            self.gate.revoke(name)
+            raise
+        return name
+
+    def unsent(self, granted: str, who: str, query: str, why: str) -> None:
+        """An allowed search that is not made after all (a hold, or the run ending, after the Allow): its grant
+        is given back, and a row says so. Without it the log held an approved query and no word of its end,
+        which reads as sent (Aura's architect review)."""
+        self.gate.revoke(granted)
+        self._record("search_denied", who=" ".join(str(who).split())[:SEARCH_WHO_CHARS], chars=len(query), why=why)
+
+    def pending(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._requests.values()]
+
+    def decide(self, request_id: str, allow: bool) -> bool:
+        """The user's answer to a waiting search. False if it's no longer waiting. Nothing is approved here:
+        the asking side makes the one grant when it sees the Allow."""
+        with self._decided:
+            if request_id not in self._requests or request_id in self._answers:
+                return False
+            self._answers[request_id] = bool(allow)
+            self._decided.notify_all()
+        return True
+
+
 def describe_site(tool: str, url: str, host: str, private: bool = False, goal: str = "") -> str:
     """The approval card for a first read from a host: the warning, the exact host, and what's read
     (and, as for a search, a warning when the turn read private data: the address could carry it).

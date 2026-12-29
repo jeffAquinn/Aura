@@ -17,6 +17,7 @@ The table covers the approval surface, every HTTP grant in [the security invento
 | `POST /v1/hol/terminals/{terminal_id}/belief` | [hol_terminal_belief](../src/aura/server.py) | session / grant |
 | `POST /v1/hol/terminals/{terminal_id}/skills` | [hol_terminal_add_skill](../src/aura/server.py) | session / grant |
 | `POST /v1/web/sites/requests/{request_id}` | [web_site_decide](../src/aura/server.py) | approval / grant |
+| `POST /v1/web/searches/requests/{request_id}` | [web_search_decide](../src/aura/server.py) | approval / grant |
 | `POST /v1/hol/terminals/{terminal_id}/override` | [hol_terminal_override](../src/aura/server.py) | approval / grant |
 | `POST /v1/hol/kept/{session_id}/decide` | [decide_kept_hol](../src/aura/server.py) | approval / grant |
 | `POST /v1/hol/kept/{session_id}/discard` | [discard_kept_hol](../src/aura/server.py) | approval / write |

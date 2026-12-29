@@ -167,6 +167,28 @@ public sealed record ApprovedSites
     public required IReadOnlyList<JsonElement> Pending { get; init; }
 }
 
+/// <summary>GET /v1/web/searches: the web searches a session of Aura's is waiting to make
+/// (contract/v1/: searches-none, search-waiting). Each needs the person's own answer; none is remembered.</summary>
+public sealed record WaitingSearches
+{
+    public required IReadOnlyList<SearchRequest> Pending { get; init; }
+}
+
+/// <summary>One search that waits. A client shows the query whole and unchanged, with the note, and
+/// answers under the request's id. With no answer from the person, the answer is `allow` false.</summary>
+public sealed record SearchRequest
+{
+    public required string Id { get; init; }
+    /// <summary>Who asks, in the server's words.</summary>
+    public required string Who { get; init; }
+    /// <summary>The query exactly as it would be sent.</summary>
+    public required string Query { get; init; }
+    /// <summary>Where it would go, in the server's words.</summary>
+    public required string Destinations { get; init; }
+    /// <summary>The line every such card carries, in the server's words.</summary>
+    public required string Note { get; init; }
+}
+
 /// <summary>GET /v1/messages: what came in from the connections, and the newest one's number.</summary>
 public sealed record RemoteMessages
 {

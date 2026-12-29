@@ -114,6 +114,7 @@ def _host_named(url: str) -> str:
     return host if HOST_NAME.match(host) else ""
 
 
+MAX_SEARCH_ASKS = MAX_REFUSALS_SHOWN  # searches one turn may ask for and not be allowed, before no more are asked
 MAX_SITE_ASKS = MAX_REFUSALS_SHOWN  # sites one turn may ask for and not be allowed, before no more are asked
 
 
@@ -505,6 +506,7 @@ class WebReader:
 
 # ── The bridge for Neo, his crew and Trinity (spec T5/T6) ────────────────────────────────────
 
+OFFERS = "offers"  # the file in the run's responses folder that names the tools it has beyond the two reads
 BRIDGE_TOOLS = ("read_page", "map_site")  # no crawl from inside a turn: Phase 4's Stage a site does that
 SITE_WAIT = 120.0  # seconds a new site's request waits for the user; no answer is a Deny
 BRIDGE_WORKERS = 4
@@ -527,8 +529,13 @@ class WebBridge(ComputerBridge):
     request waits for the user."""
 
     def __init__(self, reading, mailbox, who: str, on_action: Callable[[dict], None], stop: threading.Event,
-                 wait: float = SITE_WAIT):
+                 wait: float = SITE_WAIT, search=None):
         self.reading, self.mailbox, self.who, self.on_action, self.wait = reading, mailbox, who, on_action, wait
+        # Search under Claude Code (T5; Aura's ruling, 2026-12-28): the session's searches go through this
+        # `WebSearch`, each on its own card. None: this run has no search, and the tool's name is unknown to
+        # it. Only Trinity's bridge is made with one (HolAgent.web_bridge): Neo may follow, the crew never.
+        self.search = search
+        self.held: Callable[[], bool] = lambda: False  # does a hold reach this session? Set by its maker
         self.run_stop = stop  # the run's Stop: a waiting request is refused at once
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -562,6 +569,74 @@ class WebBridge(ComputerBridge):
 
     _unallowed = 0  # this turn's site requests the user didn't allow (a Deny, a Stop, or no answer)
     _asking = 0  # and those waiting on the user's answer now
+    _searches_unallowed = 0  # the same two counts for this turn's searches
+    _searches_asking = 0
+
+    def start(self) -> None:
+        super().start()
+        self.offer()
+
+    def offer(self) -> None:
+        """Tell the container's tool server which tools this run has beyond the two reads: it lists `web_search`
+        only on this word (web_mcp.offered). Written into the folder the container can only read."""
+        try:
+            self._write_response(OFFERS, {"tools": ["web_search"] if self.search is not None else []})
+        except OSError:
+            log.exception("couldn't write the web tools this run is offered: it has the two reads only")
+
+    def _search(self, args: dict) -> dict:
+        """One search for the session, on the user's own card (search under Claude Code, T5). Refused with no
+        card: a query that can't be shown whole, a run that ended, a hold, and a turn that already asked for
+        MAX_SEARCH_ASKS searches the user didn't allow. The record of a search keeps its query's length: the
+        query itself is at the grant and its use, where the chat's search records it."""
+        from aura.tools.egress import NOTHING_LEFT, PermissionDenied, SearchRequests
+
+        query = args.get("query")
+        asked = query if isinstance(query, str) else ""  # `_refuse` records its length, never its text
+        sent = f"({len(asked):,} characters, not recorded)" if asked else ""
+        try:
+            query = SearchRequests.shown(query)
+        except PermissionDenied as e:
+            # The session is told why in full, the labels of the characters included. The record keeps fixed
+            # words: those labels are chosen by the session, a few code points of its query (the security review).
+            self._refused({"tool": "web_search", "url": sent, "host": "", "allowed": False,
+                           "reason": "The query can't be shown whole on a card."}, "query")
+            return {"ok": False, "error": str(e)}
+        if self.stopped():
+            return self._refuse("web_search", asked, "", "The run ended before the search." + NOTHING_LEFT, "run ended")
+        try:
+            held = bool(self.held())
+        except Exception:  # a hold that can't be read is a hold  # noqa: BLE001
+            held = True
+        if held:
+            return self._refuse("web_search", asked, "", "A hold is on, so no search is asked for." + NOTHING_LEFT, "hold")
+        with self._refusal_guard():
+            taken = self._searches_unallowed + self._searches_asking < MAX_SEARCH_ASKS
+            ended = self._searches_unallowed >= MAX_SEARCH_ASKS
+            self._searches_asking += taken
+        if not taken and not ended:
+            return self._refuse("web_search", asked, "", "Other searches are waiting for the user's answer. Ask for this "
+                                                         "one again once they are answered.", "searches waiting")
+        if not taken:
+            return self._refuse("web_search", asked, "", f"{MAX_SEARCH_ASKS} searches weren't allowed this turn, so no more "
+                                                         "are asked for. Go on with what you have, or tell the user what "
+                                                         "you wanted to look up.", "searches not asked")
+        allowed = False
+        try:
+            results = self.search.search_asked(query, who=self.who, timeout=self.wait, stop=_Either(self), held=self.held)
+            allowed = True
+        except PermissionDenied as e:
+            return self._refuse("web_search", asked, "", str(e), "not allowed")
+        except OSError:  # a row of the search couldn't be written: no search without its record
+            log.exception("a search's record couldn't be written, so the search wasn't made")
+            return self._refuse("web_search", asked, "", "Aura couldn't record the search, so it wasn't made." + NOTHING_LEFT,
+                                "not recorded")
+        finally:
+            with self._refusal_guard():
+                self._searches_asking -= 1
+                self._searches_unallowed += not allowed
+        self.on_action({"tool": "web_search", "url": sent, "host": "", "allowed": True})
+        return {"ok": True, "text": results.text}
 
     def _settle(self, wait: float = 2.0) -> None:
         """Wait for the requests in hand to end, `wait` seconds at most: one waiting on the user's card is
@@ -592,6 +667,8 @@ class WebBridge(ComputerBridge):
         tool = str(request.get("tool") or "")
         args = request.get("args") if isinstance(request.get("args"), dict) else {}
         url = str(args.get("url") or "")[:2_000]
+        if tool == "web_search" and self.search is not None:
+            return self._search(args)
         if tool not in BRIDGE_TOOLS:  # its name is the agent's own words: the record keeps its length (packet 22)
             sent = f"({len(tool):,} characters, not recorded)" if tool else ""
             # Nor what came as its address: no tool is going to read it, so it is only more of the agent's words.

@@ -246,6 +246,9 @@ public protocol AuraTransport: ComputerChannel {
     /// are waiting to read; the user's answer to one (Deny unless `allow`); removing an approval.
     func webSites() async throws -> WebSites
     func decideSite(_ requestID: String, allow: Bool) async throws
+    /// The searches Aura's session is waiting to make, and the user's answer to one (Deny unless `allow`).
+    func webSearches() async throws -> WebSearches
+    func decideSearch(_ requestID: String, allow: Bool) async throws
     func removeSite(_ host: String) async throws
     /// HOL Phase 4: crawl up to 50 pages under `url` into Neo's Incoming folder, as a staged source.
     /// With a `goal`, the pages whose addresses match it best are the ones staged ("" for none).
@@ -473,6 +476,8 @@ extension AuraTransport {
     public func addHOLSkill(_ id: String, name: String) async throws -> NeoOrchestrationState? { throw AuraClientError.badResponse }
     public func webSites() async throws -> WebSites { WebSites(hosts: [], pending: []) }
     public func decideSite(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
+    public func webSearches() async throws -> WebSearches { WebSearches(pending: []) }
+    public func decideSearch(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
     public func removeSite(_ host: String) async throws { throw AuraClientError.badResponse }
     public func stageSite(_ url: String, goal: String) async throws -> StagedSite { throw AuraClientError.badResponse }
     public func sandboxPulls() async throws -> [SandboxPullRequest] { [] }
@@ -960,6 +965,14 @@ public final class AuraClient: AuraTransport {
 
     public func decideSite(_ requestID: String, allow: Bool) async throws {
         _ = try await send(request("/v1/web/sites/requests/\(requestID)", body: ["allow": allow]))
+    }
+
+    public func webSearches() async throws -> WebSearches {
+        try Self.decoder.decode(WebSearches.self, from: await send(request("/v1/web/searches")))
+    }
+
+    public func decideSearch(_ requestID: String, allow: Bool) async throws {
+        _ = try await send(request("/v1/web/searches/requests/\(requestID)", body: ["allow": allow]))
     }
 
     public func sandboxPulls() async throws -> [SandboxPullRequest] {

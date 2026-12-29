@@ -32,6 +32,7 @@ SOURCE = Path(__file__).read_text()
 # Every example in contract/v1/, by name. The folder holds exactly these, and each is held by one
 # exchange below.
 EXAMPLES = {"sites-none", "sites-one", "site-request-gone", "site-removed", "messages-none", "messages-one",
+            "searches-none", "search-waiting", "search-denied", "search-allowed", "search-request-gone",
             "connection-chat-refused", "connection-chat-not-ready", "changes-list", "change-one", "change-unknown",
             "change-undo-newer", "change-flag", "change-undo", "change-edit", "change-edit-stale",
             "health", "chat-capacity", "conversation", "conversation-new", "chats-list", "chat-messages", "chat-messages-unknown",
@@ -447,6 +448,63 @@ def test_the_conversation_and_the_saved_chats(settings, tmp_path):
 # ── settings, the approved sites, the remote messages, and an agent's changes (W2, T3) ──────
 
 
+def the_searches_a_session_asks_for(server, auth) -> None:
+    """A search asked for by Aura's session under Claude Code (search under Claude Code, T2). Each waits for the
+    person's own answer on a card; Allow lets that one query go, once, and approves no site."""
+    import threading
+    import time
+
+    from test_web import HITS, Spy
+
+    from aura.tools.egress import SEARCH_PRIVATE_NOTE, PermissionDenied
+
+    search = server.aura.toolbox.search
+    search._tavily, search._duckduckgo = None, Spy(HITS)
+    server.exchange("searches-none", "The searches a session of Aura's is waiting to make. Here there are none.",
+                    "GET", "/v1/web/searches")
+
+    def asked(query: str) -> tuple[threading.Thread, dict]:
+        out: dict = {}
+
+        def run() -> None:
+            try:
+                out["result"] = search.search_asked(query, who="Trinity", timeout=5.0, stop=threading.Event())
+            except PermissionDenied as e:
+                out["refused"] = str(e)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        deadline = time.monotonic() + 3
+        while not search.requests.pending() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return thread, out
+
+    thread, out = asked("Qt 6 deployment guide")
+    waiting = server.exchange("search-waiting", "One search waits: who asks (`who`), the query exactly as it would be sent, where it would go, "
+        "and the line every such card carries (`note`), all in the server's words. A client shows the query whole and "
+        "unchanged, with the note, and answers under the request's `id`. Nothing is sent until the person allows it. "
+        "The answer a client gives when the person gives none is `allow` false.", "GET", "/v1/web/searches",
+        varies={"pending.id": contract.ID},
+        client={"default": "deny", "bound": "an answer names the request by its id", "remembered": "never: each search asks"})
+    request = waiting.json()["pending"][0]
+    assert request["note"] == SEARCH_PRIVATE_NOTE and request["query"] == "Qt 6 deployment guide"
+    server.exchange("search-denied", "Deny: the search is refused and nothing is sent. The answer says only that it "
+                    "was taken.", "POST", f"/v1/web/searches/requests/{request['id']}", {"allow": False},
+                    written="/v1/web/searches/requests/<id>")
+    thread.join(5)
+    assert "refused" in out and search._duckduckgo.queries == []
+    thread, out = asked("Qt 6 deployment guide")
+    again = server.client.get("/v1/web/searches", headers=auth).json()["pending"][0]
+    server.exchange("search-allowed", "Allow: that one query goes to the search service, once. No site is approved by "
+                    "it, and the next search asks again.", "POST", f"/v1/web/searches/requests/{again['id']}", {"allow": True},
+                    written="/v1/web/searches/requests/<id>")
+    thread.join(5)
+    assert "result" in out and search._duckduckgo.queries == ["Qt 6 deployment guide"]
+    server.exchange("search-request-gone", "An answer to a search that no longer waits is refused: it was answered, "
+                    "stopped, or it timed out.", "POST", "/v1/web/searches/requests/nope", {"allow": True})
+    assert server.client.get("/v1/web/sites", headers=auth).json() == {"hosts": [], "pending": []}  # no site was approved
+
+
 def test_the_approved_sites_the_remote_messages_and_the_chat_switch(settings, tmp_path):
     server = serve(settings, tmp_path)
     auth = {"Authorization": f"Bearer {TOKEN}"}
@@ -461,6 +519,7 @@ def test_the_approved_sites_the_remote_messages_and_the_chat_switch(settings, tm
     server.exchange("site-removed", "The person takes back a site's approval. It is safe to repeat.",
                     "DELETE", "/v1/web/sites/example.com")
     assert server.client.get("/v1/web/sites", headers=auth).json() == {"hosts": [], "pending": []}
+    the_searches_a_session_asks_for(server, auth)
     server.exchange("messages-none", "The messages that came in from the connections (Slack, Discord) since the server "
                     "started. `latest` is the newest one's number. With `after` a client asks for those newer than a number, "
                     "and with `wait` (seconds, 25 at most) the server holds the answer until one comes.", "GET", "/v1/messages")
@@ -853,6 +912,10 @@ def test_a_card_whose_default_became_allow_fails():
     ("chat-delete", "the conversation it leaves", lambda e: e["response"]["body"]["messages"].append({"role": "user", "text": "x"})),
     ("sites-one", "which site is approved", lambda e: e["response"]["body"]["hosts"].append("other.example")),
     ("site-request-gone", "the status", lambda e: e["response"].update(status=200)),
+    ("search-waiting", "the query as shown", lambda e: e["response"]["body"]["pending"][0].update(query="Qt 6")),
+    ("search-waiting", "the private line", lambda e: e["response"]["body"]["pending"][0].update(note="")),
+    ("search-waiting", "the default answer", lambda e: e["client"].update(default="allow")),
+    ("search-request-gone", "the status", lambda e: e["response"].update(status=200)),
     ("messages-one", "who wrote a message", lambda e: e["response"]["body"]["messages"][0].update(author="Aura")),
     ("messages-one", "a time's type", lambda e: e["response"]["body"]["messages"][0].update(at="<time>")),
     ("connection-chat-refused", "the refusal's words", lambda e: e["response"]["body"].update(error="No.")),

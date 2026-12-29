@@ -3384,6 +3384,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     except Exception as error:  # noqa: BLE001 - tidying never keeps the server from starting
         aura.toolbox.audit.record("hol_orphan_sessions_not_cleared", error_type=type(error).__name__)
     hol_agent.reading = aura.toolbox.reading  # Neo and Trinity read pages through it (spec T5/T6)
+    hol_agent.search = aura.toolbox.search  # Trinity's session searches through it, each search on a card
     # S2's per-call sandboxes, when Docker Sandboxes is installed (docker-sandboxes-s3.md). Neo's tool stays
     # off unless settings.sandbox_tool is on; a journal left by an earlier run is recovered either way, on
     # its own thread, after the folders above were pruned (a folder holding a journal is never pruned).
@@ -3864,6 +3865,20 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def web_site_decide(request_id: str, body: SiteDecisionIn) -> Response:
         sites = aura.toolbox.reading.sites if aura.toolbox.reading is not None else None
         if sites is None or not sites.decide(request_id, body.allow):
+            return _error(409, "That request is no longer waiting: it was answered, stopped, or timed out.")
+        return JSONResponse({"ok": True})
+
+    # ── Searches a session asks for (search under Claude Code, T1) ────────────────────────────
+    @app.get("/v1/web/searches")
+    def web_searches() -> Response:
+        """The searches an agent's session is waiting to make: who asks, the exact query, where it would go,
+        and the line every such card carries. Each needs its own answer; none is remembered."""
+        return JSONResponse({"pending": aura.toolbox.search.requests.pending()})
+
+    @app.post("/v1/web/searches/requests/{request_id}")
+    def web_search_decide(request_id: str, body: SiteDecisionIn) -> Response:
+        """The user's answer to one waiting search. Allow lets that one query go, once; it approves no site."""
+        if not aura.toolbox.search.requests.decide(request_id, body.allow):
             return _error(409, "That request is no longer waiting: it was answered, stopped, or timed out.")
         return JSONResponse({"ok": True})
 

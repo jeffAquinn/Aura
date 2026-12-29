@@ -21,6 +21,7 @@ public sealed class FolderTests
         "error-busy", "error-invalid-body", "error-no-token", "error-not-json", "error-wrong-host", "health",
         "messages-none", "messages-one", "models-change", "models-change-refused", "models-list", "models-sync-refused",
         "permissions-change", "permissions-floor-refused", "permissions-list", "plan-card", "plan-step-card",
+        "search-allowed", "search-denied", "search-request-gone", "search-waiting", "searches-none",
         "site-removed", "site-request-gone", "sites-none", "sites-one", "status", "stop-nothing-running", "stop-running",
     ];
 

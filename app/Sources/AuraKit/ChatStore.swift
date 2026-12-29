@@ -179,6 +179,24 @@ public final class ChatStore {
 
     public func mirrorSiteRequests(_ requests: [SiteRequest]) { siteRequests = requests }
 
+    /// The user's answer to a search Aura's session asked to make: true sends that one query, once.
+    @ObservationIgnored public var onDecideSearch: (@MainActor (String, Bool) async -> Bool)?
+    /// Searches waiting for the user, mirrored from the HOL store. Each shows a card here.
+    public private(set) var searchRequests: [SearchRequest] = []
+    public private(set) var decidingSearch: String?
+
+    public func mirrorSearchRequests(_ requests: [SearchRequest]) { searchRequests = requests }
+
+    /// Allow or Deny one waiting search. Deny is the default answer, and no answer in time is a Deny.
+    public func decideSearch(_ requestID: String, allow: Bool) {
+        guard decidingSearch == nil, let decide = onDecideSearch else { return }
+        decidingSearch = requestID
+        Task { @MainActor [weak self] in
+            _ = await decide(requestID, allow)
+            self?.decidingSearch = nil
+        }
+    }
+
     /// S5: the user's answer to one of Neo's image pull cards; the host sends it to the HOL store.
     @ObservationIgnored public var onDecidePull: (@MainActor (String, Bool, String?) async -> Bool)?
     /// Neo's image pulls waiting for the user, mirrored from the HOL store. Each shows a card here.

@@ -27,6 +27,8 @@ public sealed class AnswerTests
         ["chat-messages"] = Wire.Read<ChatMessages>,
         ["sites-none"] = Wire.Read<ApprovedSites>,
         ["sites-one"] = Wire.Read<ApprovedSites>,
+        ["searches-none"] = Wire.Read<WaitingSearches>,
+        ["search-waiting"] = Wire.Read<WaitingSearches>,
         ["messages-none"] = Wire.Read<RemoteMessages>,
         ["messages-one"] = Wire.Read<RemoteMessages>,
         ["changes-list"] = Wire.Read<ChangeList>,
@@ -52,6 +54,8 @@ public sealed class AnswerTests
         ["custom-server-removed"] = "the app reads nothing from this answer: a 2xx is all it needs",
         ["conversation-new"] = "the answer has no body: the status is all there is",
         ["site-removed"] = "the app reads nothing from this answer: a 2xx is all it needs",
+        ["search-allowed"] = "the app reads nothing from this answer: a 2xx is all it needs",
+        ["search-denied"] = "the app reads nothing from this answer: a 2xx is all it needs",
         ["change-flag"] = "the app reads nothing from this answer: a 2xx is all it needs",
     };
 

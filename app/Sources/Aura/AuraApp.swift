@@ -66,6 +66,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let hol else { return false }
             return await hol.decideSite(requestID, allow: allow)
         }
+        hol.onSearchRequestsChange = { [weak self] requests in  // a search Aura's session asks to make
+            self?.store.mirrorSearchRequests(requests)
+        }
+        store.onDecideSearch = { [weak hol] requestID, allow in
+            guard let hol else { return false }
+            return await hol.decideSearch(requestID, allow: allow)
+        }
         hol.onPullRequestsChange = { [weak self] requests in  // S5: Neo's image pull cards
             self?.store.mirrorPullRequests(requests)
         }

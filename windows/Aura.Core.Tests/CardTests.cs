@@ -329,6 +329,19 @@ public sealed class CardTests
         Same(Contract.Named("site-removed").Request, App.RemoveSite("example.com"), "site-removed");
         Same(Contract.Named("site-request-gone").Request, App.AnswerSiteRequest("nope", true), "site-request-gone");
         Assert.IsTrue(JsonNode.DeepEquals(JsonNode.Parse("{\"allow\": false}"), JsonNode.Parse(App.AnswerSiteRequest("r-1", false).Body!)));
+        // A search a session asks to make: its own route, answered under the request's own id.
+        foreach (var name in new[] { "searches-none", "search-waiting" })
+        {
+            Same(Contract.Named(name).Request, App.Get(Contract.Named(name).Path), name);
+        }
+        Same(With("search-denied"), App.AnswerSearchRequest("c-0ffee", false), "search-denied");
+        Same(With("search-allowed"), App.AnswerSearchRequest("c-0ffee", true), "search-allowed");
+        Same(Contract.Named("search-request-gone").Request, App.AnswerSearchRequest("nope", true), "search-request-gone");
+        Assert.IsFalse(App.AnswerSearchRequest("r-1", true).Path.Contains("/sites/"), "a search is never answered on the site route");
+        var waits = Wire.Read<WaitingSearches>(Contract.Filled(Contract.Named("search-waiting").Body)).Pending;
+        Assert.IsTrue(waits is [{ Id.Length: > 0, Who: "Trinity", Query: "Qt 6 deployment guide", Destinations.Length: > 0, Note.Length: > 20 }]);
+        Assert.AreEqual("deny", Contract.Named("search-waiting").Client!.Value.GetProperty("default").GetString());
+        Assert.AreEqual(0, Wire.Read<WaitingSearches>(Contract.Filled(Contract.Named("searches-none").Body)).Pending.Count);
         Same(Contract.Named("connection-chat-refused").Request, App.SwitchChat("google", true, "aura-chat"), "connection-chat-refused");
         Same(Contract.Named("connection-chat-not-ready").Request, App.SwitchChat("slack", true, "aura-chat"), "connection-chat-not-ready");
         // The channel is always sent, off as well as on: given none, the server would put its usual one in the person's place.
@@ -366,6 +379,7 @@ public sealed class CardTests
             Assert.ThrowsExactly<ArgumentException>(() => App.UndoChange(bad), bad);
             Assert.ThrowsExactly<ArgumentException>(() => App.EditChange(bad, "x", null), bad);
             Assert.ThrowsExactly<ArgumentException>(() => App.AnswerSiteRequest(bad, false), bad);
+            Assert.ThrowsExactly<ArgumentException>(() => App.AnswerSearchRequest(bad, false), bad);
             Assert.ThrowsExactly<ArgumentException>(() => App.SwitchChat(bad, true, "aura-chat"), bad);
         }
         foreach (var bad in new[] { "", " ", ".", "..", "example..com", ".example.com", "example.com.", "example.com/x", "a b.com", "../stop", "example.com?x", new string('a', 64) + ".com" })

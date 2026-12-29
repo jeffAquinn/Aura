@@ -1374,6 +1374,14 @@ tools/__init__.py	from_settings	"project_sandbox_failed"	error	str(error)[:200]
 tools/egress.py	approve	"site_approved"		
 tools/egress.py	approve	"site_approved"	by	by
 tools/egress.py	approve	"site_approved"	host	host
+tools/egress.py	ask	"search_denied"		
+tools/egress.py	ask	"search_denied"	chars	len(query)
+tools/egress.py	ask	"search_denied"	who	who
+tools/egress.py	ask	"search_denied"	why	"destinations changed"
+tools/egress.py	ask	"search_denied"	why	why
+tools/egress.py	ask	"search_requested"		
+tools/egress.py	ask	"search_requested"	chars	len(query)
+tools/egress.py	ask	"search_requested"	who	who
 tools/egress.py	ask	"site_denied"		
 tools/egress.py	ask	"site_denied"	host	host
 tools/egress.py	ask	"site_denied"	who	who[:40]
@@ -1390,6 +1398,10 @@ tools/egress.py	grant	"egress_granted"	query	query
 tools/egress.py	grant	"egress_granted"	tool	"web_search"
 tools/egress.py	remove	"site_removed"		
 tools/egress.py	remove	"site_removed"	host	host.strip().lower()
+tools/egress.py	unsent	"search_denied"		
+tools/egress.py	unsent	"search_denied"	chars	len(query)
+tools/egress.py	unsent	"search_denied"	who	" ".join(str(who).split())[:SEARCH_WHO_CHARS]
+tools/egress.py	unsent	"search_denied"	why	why
 tools/plans.py	_note_self_correction	"path_self_corrected"		
 tools/plans.py	_note_self_correction	"path_self_corrected"	attempts	step.attempts
 tools/plans.py	_note_self_correction	"path_self_corrected"	criteria_passed	plan.criteria_passed

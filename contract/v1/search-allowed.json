@@ -1,0 +1,22 @@
+{
+  "name": "search-allowed",
+  "about": "Allow: that one query goes to the search service, once. No site is approved by it, and the next search asks again.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/web/searches/requests/<id>",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "allow": true
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "ok": true
+    }
+  }
+}

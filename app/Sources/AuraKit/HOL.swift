@@ -971,6 +971,27 @@ public struct SiteRequest: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// A web search Aura's session asked to make, waiting for the user (no answer is a Deny). Every search
+/// asks: none is remembered. `query` is shown whole and unchanged; `note` is the server's line for the card.
+public struct SearchRequest: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let who: String
+    public let query: String
+    public let destinations: String
+    public let note: String
+
+    public init(id: String, who: String, query: String, destinations: String, note: String) {
+        self.id = id; self.who = who; self.query = query; self.destinations = destinations; self.note = note
+    }
+}
+
+/// The searches waiting for the user's answer (`GET /v1/web/searches`).
+public struct WebSearches: Codable, Sendable, Equatable {
+    public let pending: [SearchRequest]
+
+    public init(pending: [SearchRequest]) { self.pending = pending }
+}
+
 /// The Web Reader's sites: the hosts the user approved, and the requests waiting for an answer.
 public struct WebSites: Codable, Sendable, Equatable {
     public let hosts: [String]
@@ -1609,6 +1630,8 @@ public final class HOLStore {
     /// Sites Neo or Trinity asked to read, waiting for the user (polled while a session runs).
     @ObservationIgnored public var onSiteRequestsChange: ([SiteRequest]) -> Void = { _ in }
     public private(set) var siteRequests: [SiteRequest] = []
+    @ObservationIgnored public var onSearchRequestsChange: ([SearchRequest]) -> Void = { _ in }
+    public private(set) var searchRequests: [SearchRequest] = []
     /// S5: Neo's image pulls waiting for the user's card (polled with the sites while a session runs).
     @ObservationIgnored public var onPullRequestsChange: ([SandboxPullRequest]) -> Void = { _ in }
     public private(set) var pullRequests: [SandboxPullRequest] = []
@@ -2611,12 +2634,14 @@ public final class HOLStore {
                 tick += 1
                 if tick % 3 == 0 {  // about once a second
                     await self.refreshSiteRequests()
+                    await self.refreshSearchRequests()
                     await self.refreshPullRequests()
                 }
                 if tick % 3 == 1 { await self.refreshPlan() }  // a plan appears when Trinity's turn ends
                 if Self.sandboxReadDue(tick: tick) { self.pollSandbox() }  // S6: about every 5 seconds
             }
             await self?.publishSiteRequests([])  // the session ended: nothing of it waits
+            await self?.publishSearchRequests([])
             await self?.publishPullRequests([])
         }
     }
@@ -2632,6 +2657,34 @@ public final class HOLStore {
         guard requests != siteRequests else { return }
         siteRequests = requests
         onSiteRequestsChange(requests)
+    }
+
+    /// The searches Aura's session is waiting to make. Polled with the sites, for the same reason.
+    public func refreshSearchRequests() async {
+        guard let transport = transport() else { return }
+        if let searches = try? await transport.webSearches() { publishSearchRequests(searches.pending) }
+    }
+
+    private func publishSearchRequests(_ requests: [SearchRequest]) {
+        guard requests != searchRequests else { return }
+        searchRequests = requests
+        onSearchRequestsChange(requests)
+    }
+
+    /// The user's answer to a search: Allow sends that one query, once; Deny sends nothing. Nothing is
+    /// remembered either way. A refused answer (late, or already answered) shows what still waits.
+    @discardableResult
+    public func decideSearch(_ requestID: String, allow: Bool) async -> Bool {
+        guard let transport = transport() else { return false }
+        do {
+            try await transport.decideSearch(requestID, allow: allow)
+            publishSearchRequests(searchRequests.filter { $0.id != requestID })
+            return true
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            await refreshSearchRequests()
+            return false
+        }
     }
 
     /// S5: Neo's image pull cards waiting for the user. Polled on their own, as the sites are: a card

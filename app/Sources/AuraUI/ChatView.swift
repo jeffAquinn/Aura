@@ -154,6 +154,9 @@ public struct ChatView: View {
             ForEach(store.siteRequests) { request in
                 SiteRequestCard(store: store, request: request).transition(.opacity)
             }
+            ForEach(store.searchRequests) { request in
+                SearchRequestCard(store: store, request: request).transition(.opacity)
+            }
             ForEach(store.pullRequests) { request in
                 PullRequestCard(store: store, request: request).transition(.opacity)
             }
@@ -1546,6 +1549,77 @@ struct DropNoticeLine: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 4)
+    }
+}
+
+/// A web search Aura's session asks to make. Every search asks, with the query shown whole and exactly
+/// as it would be sent; Allow sends that one query, once, and approves no site. Deny is the default.
+struct SearchRequestCard: View {
+    let store: ChatStore
+    let request: SearchRequest
+    @Environment(\.chatText) private var chat
+
+    /// What the card says an Allow does, with where the query goes in the server's words.
+    static func explains(_ request: SearchRequest) -> String {
+        "Aura makes the search for \(DisplayNames.text(request.who)) and passes on the results as text. Allow sends this "
+            + "one query to \(request.destinations), once. Nothing is remembered: the next search asks again."
+    }
+
+    /// The line about private data that every search card carries: the server's words, and a fixed line of
+    /// the app's own where the server sent none. A card is never drawn without it.
+    static func privateLine(_ request: SearchRequest) -> String {
+        let sent = request.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sent.isEmpty ? "This session holds your private data: check the query contains none of it." : sent
+    }
+
+    /// How long the query is, since a space at either end can't be seen.
+    static func length(_ request: SearchRequest) -> String {
+        "This exact query, \(request.query.unicodeScalars.count) characters."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label {  // verbatim: a name is shown as it came, never read as formatting
+                Text(verbatim: "\(DisplayNames.text(request.who)) wants to search the web")
+            } icon: {
+                Image(systemName: "magnifyingglass")
+            }
+            .font(chat.font(0.86, weight: .semibold))
+            Text(verbatim: Self.explains(request))
+                .font(chat.font(0.78))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: request.query)  // whole and unchanged: what the user allows is what is sent
+                .font(chat.font(0.8).monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Text(verbatim: Self.length(request))  // spaces at an end don't show: the count does, as on the chat's card
+                .font(chat.font(0.72))
+                .foregroundStyle(.secondary)
+            Label {  // on every such card: the server's line, or this one if it sent none (Aura's review)
+                Text(verbatim: Self.privateLine(request))
+            } icon: {
+                Image(systemName: "exclamationmark.triangle")
+            }
+            .font(chat.font(0.78, weight: .medium))
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Allow This Search") { store.decideSearch(request.id, allow: true) }
+                Button("Deny") { store.decideSearch(request.id, allow: false) }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+            }
+            .disabled(store.decidingSearch != nil)
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 14), color: Color.orange, intensity: 0.75)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: "\(DisplayNames.text(request.who)) asks to search the web for: \(request.query). Deny is the default."))
     }
 }
 

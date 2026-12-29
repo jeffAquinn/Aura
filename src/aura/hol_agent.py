@@ -516,6 +516,9 @@ class HolAgent:
         # The Web Reader (tools/web.py WebReading), set by the server: Neo and Trinity read pages
         # through it, for hosts the user approves. None: no web tools in their runs.
         self.reading = None
+        # The web search (tools/web.py WebSearch), set by the server: Trinity's session searches through it,
+        # each search on the user's own card (search under Claude Code, T5). None: no search in any run.
+        self.search = None
         self.savepoint: Callable[[str], object] | None = None  # The ONE begins with a save point (server.py)
         # S2's per-call sandboxes (microvm_call.SandboxCalls), set by the server when `sbx` is found, and
         # the memory estimate a call is admitted on (docker-sandboxes-s3.md). None: no sandbox tool.
@@ -2815,8 +2818,11 @@ class HolAgent:
             return None
         from aura.developer.web_reader import WebBridge
 
+        # Search is Trinity's alone for now (Aura's ruling, 2026-12-28): Neo may follow, the crew never.
         web = WebBridge(self.reading, (run_dir or self._run_dir(session)) / WEB_MAILBOX, who=who,
-                        on_action=lambda row: self._web_action(session, who, row, report), stop=stop or session.stop)
+                        on_action=lambda row: self._web_action(session, who, row, report), stop=stop or session.stop,
+                        search=self.search if who == "Trinity" else None)
+        web.held = lambda: self._session_held(self.vault, session.root.name)  # a hold: no search is asked for
         web.holder = self._session_holder(session.root.name)  # T4j: its reads are the session's
         web.on_refusals = partial(self._bridge_refusals, session, "web", who, report)
         web.start()
@@ -2851,7 +2857,7 @@ class HolAgent:
         """Every web read Neo or Trinity asks for, allowed or refused: audited, logged and shown."""
         if row.get("allowed"):
             part = "".join(f" ({key} {row[key]!r})" for key in ("find", "start") if row.get(key))
-            report(f"{who} → {row['tool']} {row['url']}{part}")
+            report(f"{who} → {row['tool']} {row['url']}{part}")  # for a search, `url` is its query's length
         else:
             # A refusal's row holds the address's length; its host, where it has one, is what the user can use.
             report(f"Refused: {who} → {row['tool']} {row.get('host') or row['url']}: {row['reason']}")

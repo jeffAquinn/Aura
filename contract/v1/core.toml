@@ -42,6 +42,8 @@
 "GET /v1/web/sites" = ["sites-none", "sites-one"]
 "POST /v1/web/sites/requests/{request_id}" = ["site-request-gone"]
 "DELETE /v1/web/sites/{host}" = ["site-removed"]
+"GET /v1/web/searches" = ["search-waiting", "searches-none"]
+"POST /v1/web/searches/requests/{request_id}" = ["search-allowed", "search-denied", "search-request-gone"]
 "GET /v1/messages" = ["messages-none", "messages-one"]
 "PUT /v1/connections/{connection_id}/chat" = ["connection-chat-not-ready", "connection-chat-refused"]
 "GET /v1/changes" = ["changes-list"]
