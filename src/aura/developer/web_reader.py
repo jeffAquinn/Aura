@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
 import re
 import subprocess
@@ -174,6 +175,18 @@ def site_said(status: int | None) -> str | None:
     return f"{status} ({SITE_SAID.get(status) or ('the site\'s own error' if status >= 500 else 'an error')})"
 
 
+log = logging.getLogger(__name__)
+
+
+def _unwritten(address: object) -> str:
+    """What a row keeps of an address that was refused: how long it was, as the bridge's refusal does."""
+    return f"{len(address):,} characters, not recorded" if isinstance(address, str) else "not text, not recorded"
+
+# Why a read failed, as its `web_read` row keeps it (packet 33). Fixed words: `error` is for the person and can
+# hold the reader's own output, which can quote the page; the row never does.
+WHY = ("address refused", "not started", "timed out", "the reader failed", "nothing came back", "the run broke")
+
+
 @dataclass
 class ReadOutcome:
     pages: list[Page] = field(default_factory=list)
@@ -183,6 +196,7 @@ class ReadOutcome:
     warnings: str = ""
     error: str | None = None
     stopped: bool = False
+    why: str = ""  # a failed read's cause, one of WHY: what the audit row keeps in place of `error`'s text
     ranked: tuple[int, int] | None = None  # a goal-directed read: (addresses on the map, pages chosen)
     unranked: str = ""  # why a read asked for with a goal wasn't chosen by it
 
@@ -314,6 +328,21 @@ class WebReader:
                 "--read-only", "--tmpfs", "/tmp:rw,size=256m,uid=1000,gid=1000",
                 IMAGE, "--browser", "never", *command]  # fmt: skip
 
+    def _unstarted(self, outcome: ReadOutcome, kind: str, url: str, error: str, why: str) -> ReadOutcome:
+        """A read that never started, recorded: before, it left no row, and nothing said it had been asked for
+        (packet 33). Where the address itself was refused, `url` is its length in words and never its text: such
+        an address can hold a password or hidden characters (the code review; Aura's review). A row that can't
+        be written is logged and the refusal still returned: the caller is owed its answer. The row of a read
+        that ran (`_read`) lets that error out, as before: there the read happened, and it must not go unrecorded
+        in silence."""
+        outcome.error, outcome.why = error, why
+        try:
+            self.audit.record("web_read", read=kind, url=url, pages=0, links=0, allowed=[], denied=[], error=True,
+                              site_errors=0, site_statuses=[], stopped=False, seconds=0.0, why=why)  # fmt: skip
+        except OSError:
+            log.exception("couldn't record a read that did not start")
+        return outcome
+
     # ── the three reads ─────────────────────────────────────────────────────────────────────
 
     def scrape(self, url: str, stop: threading.Event | None = None) -> ReadOutcome:
@@ -341,9 +370,8 @@ class WebReader:
             hosts = {host_of(url) for url in wanted}
             if len(hosts) != 1:
                 raise WebReaderError("The pages of one read must all be on the same site.")
-        except WebReaderError as e:
-            outcome.error = str(e)
-            return outcome
+        except WebReaderError as e:  # refused whole: recorded as asked for, with none of its addresses
+            return self._unstarted(outcome, "scrape_many", "", str(e), "address refused")
         wanted = wanted[:CRAWL_LIMIT]
         return self._read("scrape_many", wanted[0], ["scrape", *wanted, "--timeout", str(PAGE_TIMEOUT_MS),
                                                      "--concurrency", "4"], stop)  # fmt: skip
@@ -353,14 +381,17 @@ class WebReader:
         stop = stop or threading.Event()
         try:
             hosts = (host_of(url),)
+        except WebReaderError as e:  # an address that is refused is never written down (packet 22): only its length
+            return self._unstarted(outcome, kind, _unwritten(url), str(e), "address refused")
+        try:
             docker = self.ensure()
         except (WebReaderError, SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
-            outcome.error = str(e)
-            return outcome
+            return self._unstarted(outcome, kind, url, str(e), "not started")
         name = f"aura-dev-web-{uuid.uuid4().hex[:8]}"  # aura-dev-: swept by cleanup_aura_docker
         proxy: EgressProxy | None = None
         started = time.monotonic()
         egress: list[str] = []
+        ran = False  # set as the reader's run is about to be asked for: a failure before that is "not started"
         try:
             proxy = self.dev.start_proxy(docker, hosts, public_only=True)
             argv = self.argv(docker, name, hosts, proxy.ip, command, proxy.network)
@@ -371,6 +402,7 @@ class WebReader:
 
             # T4j: the address asked for goes to the site: on record before the reader starts.
             with lineage.sending(getattr(self, "records", None), lineage.current(), "web:reader") as sent:
+                ran = True
                 run = execute(argv, READ_TIMEOUT[kind], stop,
                               kill=lambda: subprocess.run([docker, "kill", name], capture_output=True, check=False))
                 if run.timed_out or run.stopped:
@@ -380,10 +412,12 @@ class WebReader:
             outcome.warnings = run.stderr.strip()[-2_000:]
             if run.timed_out:
                 outcome.error = f"The {kind} took longer than {READ_TIMEOUT[kind]:.0f} seconds and was stopped."
+                outcome.why = "timed out"
             elif run.exit_code not in (0, None) or (not outcome.pages and not outcome.links and not run.stopped):
                 outcome.error = run.stderr.strip()[-400:] or f"Nothing could be read from {url}."
+                outcome.why = "the reader failed" if run.exit_code not in (0, None) else "nothing came back"
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
-            outcome.error = str(e)
+            outcome.error, outcome.why = str(e), "the run broke" if ran else "not started"
         finally:
             try:
                 subprocess.run([docker, "rm", "-f", name], capture_output=True, check=False)
@@ -396,7 +430,8 @@ class WebReader:
                           allowed=outcome.allowed, denied=outcome.denied[:20], error=bool(outcome.error),
                           site_errors=sum(site_said(page.status) is not None for page in outcome.pages),
                           site_statuses=sorted({page.status for page in outcome.pages if site_said(page.status)}),
-                          stopped=outcome.stopped, seconds=round(time.monotonic() - started, 2))  # fmt: skip
+                          stopped=outcome.stopped, seconds=round(time.monotonic() - started, 2),
+                          why=outcome.why)  # fmt: skip
         return outcome
 
 

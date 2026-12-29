@@ -372,6 +372,20 @@ developer/web_reader.py	_read	"web_read"	site_errors	sum(site_said(page.status) 
 developer/web_reader.py	_read	"web_read"	site_statuses	sorted({page.status for page in outcome.pages if site_said(page.status)})
 developer/web_reader.py	_read	"web_read"	stopped	outcome.stopped
 developer/web_reader.py	_read	"web_read"	url	url
+developer/web_reader.py	_read	"web_read"	why	outcome.why
+developer/web_reader.py	_unstarted	"web_read"		
+developer/web_reader.py	_unstarted	"web_read"	allowed	[]
+developer/web_reader.py	_unstarted	"web_read"	denied	[]
+developer/web_reader.py	_unstarted	"web_read"	error	True
+developer/web_reader.py	_unstarted	"web_read"	links	0
+developer/web_reader.py	_unstarted	"web_read"	pages	0
+developer/web_reader.py	_unstarted	"web_read"	read	kind
+developer/web_reader.py	_unstarted	"web_read"	seconds	0.0
+developer/web_reader.py	_unstarted	"web_read"	site_errors	0
+developer/web_reader.py	_unstarted	"web_read"	site_statuses	[]
+developer/web_reader.py	_unstarted	"web_read"	stopped	False
+developer/web_reader.py	_unstarted	"web_read"	url	url
+developer/web_reader.py	_unstarted	"web_read"	why	why
 developer/workflow.py	_noted	event		
 developer/workflow.py	_noted	event	build	build
 developer/workflow.py	_noted	event	error	type(error).__name__
