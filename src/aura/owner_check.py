@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import fcntl
 import hashlib
 import hmac
 import json
@@ -265,18 +266,34 @@ def enrol(data_dir: Path, say: Say = print, ask: Ask | None = None, clock: Calla
     if not _put(Challenge("enrol", new.digest, new, clock), f"Now the new key ({new.fingerprint}) shows it is the app's.", say, ask):
         say("That answer isn't the new key's. Nothing was enrolled.")
         return False
-    _keep(data_dir, new)
+    # The questions above took minutes, and another run of this command may have enrolled a key in
+    # them. The answers were about the key read at the start, so with the folder held, read again:
+    # if it isn't that key any more, nothing is written.
+    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder = os.open(data_dir, os.O_DIRECTORY | os.O_RDONLY)
     try:
-        if old is None:
-            record("owner_key_enrolled", key=new.fingerprint, by="user")
-        else:
-            record("owner_key_replaced", key=new.fingerprint, was=old.fingerprint, by="user")
-    except BaseException:
-        # No key is enrolled, and none replaced, without its line in the audit log: put back what was.
-        if old is None:
-            (data_dir / FILE).unlink(missing_ok=True)
-        else:
-            _keep(data_dir, old)
-        raise
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        try:
+            unchanged = enrolled(data_dir) == old
+        except OwnerCheckError:
+            unchanged = False
+        if not unchanged:
+            say("The enrolled key changed while this was asked. Nothing was enrolled: run the command again.")
+            return False
+        try:
+            _keep(data_dir, new)  # inside: it can fail after the file is in place
+            if old is None:
+                record("owner_key_enrolled", key=new.fingerprint, by="user")
+            else:
+                record("owner_key_replaced", key=new.fingerprint, was=old.fingerprint, by="user")
+        except BaseException:
+            # No key is enrolled, and none replaced, without its line in the audit log: put back what was.
+            if old is None:
+                (data_dir / FILE).unlink(missing_ok=True)
+            else:
+                _keep(data_dir, old)
+            raise
+    finally:
+        os.close(folder)  # which lets the folder go
     say(f"Enrolled {new.fingerprint}. The app shows the same fingerprint beside its key.")
     return True

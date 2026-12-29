@@ -286,6 +286,59 @@ def test_no_key_is_enrolled_or_replaced_without_its_line_in_the_audit_log(tmp_pa
     assert owner_check.enrolled(tmp_path) == KEY and [path.name for path in tmp_path.iterdir()] == [owner_check.FILE]
 
 
+def test_a_key_that_was_kept_and_then_failed_is_put_back_and_never_left_unaudited(tmp_path, monkeypatch):
+    # The file is in place and then keeping it fails (its folder can't be synced): what was there before
+    # is there again, and nothing was audited because nothing was enrolled.
+    events = []
+    keep, failing = owner_check._keep, [True]
+
+    def kept_then_failed(data_dir, key):
+        keep(data_dir, key)
+        if failing[0]:
+            failing[0] = False  # once: putting the old key back works
+            raise OSError("the folder can't be synced")
+
+    monkeypatch.setattr(owner_check, "_keep", kept_then_failed)
+    terminal = Terminal(KEY.line, by())
+    with pytest.raises(OSError):
+        owner_check.enrol(tmp_path, terminal.say, terminal.ask, record=lambda event, **fields: events.append(event))
+    assert owner_check.enrolled(tmp_path) is None and list(tmp_path.iterdir()) == [] and events == []
+    terminal = Terminal(KEY.line, by())
+    assert owner_check.enrol(tmp_path, terminal.say, terminal.ask)
+    failing[0] = True
+    terminal = Terminal(OTHER.line, by(), by(N2, D2))
+    with pytest.raises(OSError):
+        owner_check.enrol(tmp_path, terminal.say, terminal.ask, record=lambda event, **fields: events.append(event))
+    assert owner_check.enrolled(tmp_path) == KEY and events == []
+
+
+def test_a_key_enrolled_while_another_run_waited_is_not_written_over(tmp_path):
+    # Two runs of enrol. This one started with no key enrolled and waited at its first question
+    # while the other enrolled the owner's key. Its own key answers for itself, and that is not the
+    # enrolled key's yes: nothing is replaced, and nothing is audited as a first enrolment.
+    events = []
+
+    def meanwhile(terminal):
+        owner_check._keep(tmp_path, KEY)
+        return OTHER.line
+
+    terminal = Terminal(meanwhile, by(N2, D2))
+    assert not owner_check.enrol(tmp_path, terminal.say, terminal.ask, record=lambda event, **fields: events.append(event))
+    assert owner_check.enrolled(tmp_path) == KEY and events == []
+    assert "changed while this was asked" in terminal.said[-1]
+    # The same for a replacement: the old key said yes to replacing itself, and by then another key was enrolled.
+    third = OwnerKey(N1 + 2)
+
+    def replaced_meanwhile(terminal):
+        owner_check._keep(tmp_path, third)
+        return sign(terminal.challenge)
+
+    terminal = Terminal(OTHER.line, replaced_meanwhile, by(N2, D2))
+    assert not owner_check.enrol(tmp_path, terminal.say, terminal.ask, record=lambda event, **fields: events.append(event))
+    assert owner_check.enrolled(tmp_path) == third and events == []
+    assert [path.name for path in tmp_path.iterdir()] == [owner_check.FILE]
+
+
 @pytest.mark.parametrize("damage", ["garbage", "empty", "another shape", "a bad key", "a link", "others may write", "a folder", "too large"])
 def test_a_record_that_cant_be_read_is_never_taken_for_no_key(tmp_path, damage):
     terminal = Terminal(KEY.line, by())

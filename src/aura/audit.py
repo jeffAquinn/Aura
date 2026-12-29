@@ -35,13 +35,14 @@ ALERTS = {"skill_flagged", "recursion_halted", "model_limit_halted", "skill_reje
           "path_blocked", "agent_audit_failed", "capabilities_not_published", "hol_agent_vault_drift",
           "continuous_audit_failed", "continuous_audit_own_failed", "continuous_audit_own_flagged", "connection_sign_in_failed", "dropped_file_refused",
           "wisdom_failed", "containment_stop",
+          "owner_key_replace_refused",  # off the Mac: the enrolled owner key didn't say yes to its replacement
           "permissions_unreadable"}  # fmt: skip  (the user's settings couldn't be read: every unfloored row asks)
 VAULT = {"deleted", "trashed", "scratch_swept", "scratch_sweep_left", "file_written", "folder_created", "generated_file_kept", "project_sandbox_seeded", "project_sandbox_failed",
          "project_sandbox_workflow_seeded", "dropped_file_granted", "dropped_file_read", "dropped_file_copied",
          "wisdom_retrieved"}
 KINDS = (("containers", ("container_", "sandbox_", "docker_", "developer_image_", "needs_image_", "hol_terminal_started",
                          "hol_terminal_stopped", "web_reader_image_")), ("egress", ("egress_", "search_", "web_read", "site_")),
-         ("vault", ("vault_",)), ("connections", ("connection_", "secret_", "slack_", "developer_connection", "mcp_")),
+         ("vault", ("vault_", "owner_key_")), ("connections", ("connection_", "secret_", "slack_", "developer_connection", "mcp_")),
          ("actions", ("approval", "code_run", "skill_", "module_", "resolution_", "agent_", "build_", "developer_run", "developer_model_", "hol_", "continuous_", "scout_",
                          "persona_", "voice_", "capabilities_", "local_model_", "local_provider_", "context_", "model_advice_", "model_reply_", "plan_",
                          "verification_", "correction_", "ledger_", "change_", "disk_cache_", "personal_data_", "path_",
