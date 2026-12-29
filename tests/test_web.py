@@ -127,11 +127,26 @@ def _online() -> bool:
         return False
 
 
+def _real_results_come_through_whole(hits) -> None:
+    """A real service's results after the cleaning (packet 32): they come through, and each is shown with its
+    own address on the line under its title. What a real answer looks like is only seen here."""
+    from aura.tools.web import _cleaned, shown_hits
+
+    kept, refused = _cleaned(hits)
+    # A real result may one day be refused rightly for its address: what matters is that most come through,
+    # and that each one kept is shown as it should be (Aura's review of packet 35).
+    assert kept and refused < len(hits), (refused, [h.url for h in hits])
+    text, shown = shown_hits("weather London", kept)
+    assert shown == len(kept) and all(f"\n    {h.url}\n" in text for h in kept)
+    assert all("\n" not in h.title and h.title == h.title.strip() for h in kept)
+
+
 @pytest.mark.live
 @pytest.mark.skipif(not _online(), reason="offline")
 def test_live_duckduckgo_returns_results():
     hits = duckduckgo_backend("weather London", 3)
     assert hits and all(h.url.startswith("http") for h in hits)
+    _real_results_come_through_whole(hits)
 
 
 @pytest.mark.live
@@ -141,6 +156,7 @@ def test_live_tavily_returns_results():
         pytest.skip("no Tavily key (add it in Aura's Settings → Keys)")
     hits = tavily_backend(key)("weather London", 3)
     assert hits and all(h.url.startswith("http") and h.content for h in hits)
+    _real_results_come_through_whole(hits)
 
 
 def test_results_are_labelled_as_untrusted_information(audit):

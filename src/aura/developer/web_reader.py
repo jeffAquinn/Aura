@@ -184,7 +184,42 @@ def _unwritten(address: object) -> str:
 
 # Why a read failed, as its `web_read` row keeps it (packet 33). Fixed words: `error` is for the person and can
 # hold the reader's own output, which can quote the page; the row never does.
-WHY = ("address refused", "not started", "timed out", "the reader failed", "nothing came back", "the run broke")
+WHY = ("address refused", "not started", "timed out", "the reader failed", "nothing came back", "the run broke",
+       "the site could not be reached", "the page could not be read")
+# The codes the pinned Firecrawl gives a failed read (read from its program, and one seen in a real answer,
+# 2026-12-28), as fixed words. Its `error` text beside the code can quote the site and is never used.
+FAILED_CODES = {"FETCH_FAILED": "the site could not be reached", "SCRAPE_TIMEOUT": "timed out",
+                "RENDER_FAILED": "the page could not be read", "DOCUMENT_PARSE_FAILED": "the page could not be read"}
+# What the person and the model read for those: Aura's own sentence, with the address asked for.
+WHY_SAID = {"the site could not be reached": "The site could not be reached at {url}.",
+            "timed out": "The page at {url} took too long and was not read.",
+            "the page could not be read": "The page at {url} came back in a form the reader could not read."}
+# What the reader tells a site it is. The pinned Firecrawl says it is Chrome on a Mac; a site that checks
+# refuses a client that says so and isn't (doc.qt.io answered 403 to that name and 200 to this one, 2026-12-28).
+# So the reader gives a name of its own: what it is and that a person asked, nothing about who. It does not
+# pretend to be a browser, and a site that turns readers away is still not read.
+USER_AGENT = "Aura-WebReader/1.0 (a personal reader; reads a page when its user asks)"
+
+
+def failed_why(stdout: str) -> str | None:
+    """Why a read that returned nothing failed, by Firecrawl's own code, or None when its answer has no code
+    this program knows. Every answer must be a failed one, and all must give the same reason: several pages
+    read at once come back in no fixed order, so one page's reason is never given for another (the code review)."""
+    try:
+        whole = json.loads(stdout)
+        answers = whole if isinstance(whole, list) else [whole]
+    except (ValueError, RecursionError):  # one answer a line, as a single scrape prints it
+        answers = []
+        for line in stdout.splitlines():
+            try:
+                answer = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            answers.extend(answer if isinstance(answer, list) else [answer])
+    whys = {FAILED_CODES.get(a.get("code")) if isinstance(a, dict) and a.get("success") is False
+            and isinstance(a.get("code"), str) else None for a in answers}  # fmt: skip
+    return whys.pop() if len(whys) == 1 and None not in whys else None
+
 
 
 @dataclass
@@ -252,18 +287,18 @@ def parse(command: str, stdout: str) -> tuple[list[Page], list[str]]:
         try:
             whole = json.loads(stdout)
             answers = whole if isinstance(whole, list) else [whole]
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             answers = []
             for line in stdout.splitlines():  # a line of something else beside the answers is passed over
                 try:
                     answer = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 answers.extend(answer if isinstance(answer, list) else [answer])
         return [page for answer in answers for page in _pages(answer)], []
     try:
         payload = json.loads(stdout.strip().splitlines()[-1] if command == "scrape" else stdout)
-    except (json.JSONDecodeError, IndexError):
+    except (ValueError, RecursionError, IndexError):  # ValueError: not JSON, or a number too long to read
         return [], []
     if not isinstance(payload, dict) or payload.get("success") is not True:
         return [], []
@@ -326,6 +361,7 @@ class WebReader:
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--memory", "1g", "--cpus", "2", "--pids-limit", "256",
                 "--read-only", "--tmpfs", "/tmp:rw,size=256m,uid=1000,gid=1000",
+                "-e", f"FIRECRAWL_LOCAL_USER_AGENT={USER_AGENT}",  # every command reads it: scrape, crawl, map (packet 35)
                 IMAGE, "--browser", "never", *command]  # fmt: skip
 
     def _unstarted(self, outcome: ReadOutcome, kind: str, url: str, error: str, why: str) -> ReadOutcome:
@@ -393,6 +429,7 @@ class WebReader:
         egress: list[str] = []
         ran = False  # set as the reader's run is about to be asked for: a failure before that is "not started"
         unexpected = False
+        coded: str | None = None
         try:
             proxy = self.dev.start_proxy(docker, hosts, public_only=True)
             argv = self.argv(docker, name, hosts, proxy.ip, command, proxy.network)
@@ -417,6 +454,8 @@ class WebReader:
             elif run.exit_code not in (0, None) or (not outcome.pages and not outcome.links and not run.stopped):
                 outcome.error = run.stderr.strip()[-400:] or f"Nothing could be read from {url}."
                 outcome.why = "the reader failed" if run.exit_code not in (0, None) else "nothing came back"
+                if not outcome.pages and not outcome.links and not run.stopped:
+                    coded = failed_why(run.stdout)  # Firecrawl's own code: used below, once the proxy has said its part
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             outcome.error, outcome.why = str(e), "the run broke" if ran else "not started"
         except Exception:
@@ -441,13 +480,21 @@ class WebReader:
                             self._recorded(kind, url, outcome, egress, started)
                         except Exception:
                             log.exception("couldn't record a read that broke")
-        self._recorded(kind, url, outcome, egress, started)
+        self._recorded(kind, url, outcome, egress, started, coded)
         return outcome
 
-    def _recorded(self, kind: str, url: str, outcome: ReadOutcome, egress: list[str], started: float) -> None:
-        """The read's row, with the hosts its proxy passed and refused."""
+    def _recorded(self, kind: str, url: str, outcome: ReadOutcome, egress: list[str], started: float,
+                  coded: str | None = None) -> None:  # fmt: skip
+        """The read's row, with the hosts its proxy passed and refused. `coded`: why Firecrawl says a read that
+        returned nothing failed (packet 35). It is taken only where Aura's own proxy is seen to have let the
+        host through and refused nothing: a host the proxy turned away also comes back as "could not fetch",
+        and that is not the site's doing (the code review); and a proxy whose log was lost says nothing either
+        way, which is not "refused nothing" (Aura's review). Nor for a read the person stopped. In each of
+        those the row and the person keep what they had before, and the refused hosts beside it."""
         outcome.allowed = sorted({line.split()[1] for line in egress if line.startswith("ALLOW") and len(line.split()) > 1})
         outcome.denied = sorted({line.split()[1] for line in egress if line.startswith("DENY") and len(line.split()) > 1})
+        if coded and outcome.allowed and not outcome.denied and not outcome.stopped:
+            outcome.error, outcome.why = WHY_SAID[coded].format(url=url), coded
         self.audit.record("web_read", read=kind, url=url, pages=len(outcome.pages), links=len(outcome.links),
                           allowed=outcome.allowed, denied=outcome.denied[:20], error=bool(outcome.error),
                           site_errors=sum(site_said(page.status) is not None for page in outcome.pages),
