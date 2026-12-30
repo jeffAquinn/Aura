@@ -48,7 +48,7 @@ internal static class Ui
 
     public const string IconSend = "\uE74A", IconStop = "\uE71A", IconCompose = "\uE70F", IconMore = "\uE712", IconList = "\uE8FD",
         IconModel = "\uE950", IconChat = "\uE8BD", IconOpen = "\uE73E", IconFolder = "\uE8B7", IconArchive = "\uE7B8", IconRestore = "\uE7A7", IconDelete = "\uE74D",
-        IconPerson = "\uE77B", IconCopy = "\uE8C8", IconOffline = "\uE945";
+        IconMemory = "\uE964", IconPerson = "\uE77B", IconCopy = "\uE8C8", IconOffline = "\uE945";
 
     public static Brush Accent => Paint("AccentFillColorDefaultBrush", SystemColors.HighlightBrush);
 

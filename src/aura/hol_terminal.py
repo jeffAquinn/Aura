@@ -25,6 +25,7 @@ from aura.tools.sandbox import (
     SandboxUnavailable,
     container_limits,
     find_docker,
+    rootless,
 )
 
 PREFIX = "aura-hol-"
@@ -61,11 +62,16 @@ class HolTerminal:
         self._terminals: dict[str, Terminal] = {}
         self._lock = threading.RLock()
 
-    def argv(self, docker: str, name: str) -> list[str]:
-        """The complete, fixed Docker invocation; commands never become Docker arguments."""
+    def argv(self, docker: str, name: str, rootless: bool = False) -> list[str]:
+        """The complete, fixed Docker invocation; commands never become Docker arguments.
+
+        `rootless`: the daemon is rootless Docker (`sandbox.rootless`). The container then runs as its
+        own root, which on the host is the user the daemon runs as (the server's) with no capability:
+        the only id in the container that owns the Vault mount. To a daemon run by root the server's
+        own uid and gid are passed, as always."""
         if not self.vault_dir.is_dir() or self.vault_dir.is_symlink():
             raise HolTerminalError("Aura_Vault is unavailable or unsafe.")
-        user = f"{os.getuid()}:{os.getgid()}"
+        user = "0:0" if rootless else f"{os.getuid()}:{os.getgid()}"
         return [
             docker, "run", "--rm", "-i", "--name", name,
             "--network", "none",
@@ -88,7 +94,8 @@ class HolTerminal:
             terminal_id = uuid.uuid4().hex[:12]
             name = f"{PREFIX}{terminal_id}"
             try:
-                process = subprocess.Popen(self.argv(docker, name), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                argv = self.argv(docker, name, rootless(docker))
+                process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                            stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
             except OSError as e:
                 raise HolTerminalError(f"Could not start the HOL container: {e}") from e

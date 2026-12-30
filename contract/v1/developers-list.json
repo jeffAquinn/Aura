@@ -1,0 +1,157 @@
+{
+  "name": "developers-list",
+  "about": "The two Developers (Claude Code and Codex): whether each can run and why not, its last account check, and the model and effort it runs on for the chat and for Create.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/developer",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "engines": [
+        {
+          "name": "claude",
+          "label": "Claude Code",
+          "vendor": "Anthropic",
+          "caps_cost": false,
+          "problem": "Sign in with your Claude plan in Settings → Keys (run `claude setup-token` in Terminal).",
+          "check_state": null,
+          "check_message": null,
+          "checked_at": null,
+          "model": "claude-opus-5-5",
+          "model_label": "Opus 5.5",
+          "effort": "medium",
+          "models": [
+            {
+              "id": "claude-opus-5-5",
+              "label": "Opus 5.5",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            {
+              "id": "claude-sonnet-5-5",
+              "label": "Sonnet 5.5",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            {
+              "id": "claude-haiku-5-5",
+              "label": "Haiku 5.5",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            {
+              "id": "claude-fable-5-2",
+              "label": "Fable 5.2",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ],
+          "create": {
+            "model": "claude-opus-5-5",
+            "model_label": "Opus 5.5",
+            "effort": "medium"
+          }
+        },
+        {
+          "name": "codex",
+          "label": "Codex",
+          "vendor": "OpenAI",
+          "caps_cost": false,
+          "problem": "Sign in to Codex first (run `codex login` in Terminal).",
+          "check_state": null,
+          "check_message": null,
+          "checked_at": null,
+          "model": "gpt-5.3-codex",
+          "model_label": "gpt-5.3-codex",
+          "effort": "medium",
+          "models": [
+            {
+              "id": "gpt-5.3-codex",
+              "label": "gpt-5.3-codex",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            },
+            {
+              "id": "gpt-5.2-codex",
+              "label": "gpt-5.2-codex",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            },
+            {
+              "id": "gpt-5.1-codex-max",
+              "label": "gpt-5.1-codex-max",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            },
+            {
+              "id": "gpt-5.2",
+              "label": "gpt-5.2",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            },
+            {
+              "id": "gpt-5.1-codex-mini",
+              "label": "gpt-5.1-codex-mini",
+              "efforts": [
+                "medium",
+                "high"
+              ]
+            }
+          ],
+          "create": {
+            "model": "gpt-5.3-codex",
+            "model_label": "gpt-5.3-codex",
+            "effort": "medium"
+          }
+        }
+      ],
+      "builds": [],
+      "budget_usd": 2.0,
+      "repair_rounds": 2,
+      "timeout_minutes": 10,
+      "recovery": []
+    }
+  }
+}

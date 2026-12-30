@@ -1,0 +1,81 @@
+{
+  "name": "developer-check-not-signed-in",
+  "about": "An account check of a Developer that isn't signed in answers 200 with why in `problem` and `check_message`: only a status of 409 is a refusal.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/developer/claude/check",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "name": "claude",
+      "label": "Claude Code",
+      "vendor": "Anthropic",
+      "caps_cost": false,
+      "problem": "Sign in with your Claude plan in Settings → Keys (run `claude setup-token` in Terminal).",
+      "check_state": "unavailable",
+      "check_message": "Sign in with your Claude plan in Settings → Keys (run `claude setup-token` in Terminal).",
+      "checked_at": "<time>",
+      "model": "claude-fable-5-2",
+      "model_label": "Fable 5.2",
+      "effort": "low",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "label": "Opus 5.5",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "label": "Sonnet 5.5",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "label": "Haiku 5.5",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "claude-fable-5-2",
+          "label": "Fable 5.2",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        }
+      ],
+      "create": {
+        "model": "claude-opus-5-5",
+        "model_label": "Opus 5.5",
+        "effort": "medium"
+      }
+    }
+  }
+}

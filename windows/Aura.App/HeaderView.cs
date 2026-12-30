@@ -24,7 +24,7 @@ internal sealed class HeaderView : Border
     /// <summary>One entry of the ⋯ menu: its name and what it opens. A null entry is a dividing line.</summary>
     public sealed record Entry(string Name, Action Open);
 
-    public HeaderView(ConversationStore conversation, ChatsStore chats, Action showChats, IReadOnlyList<Entry?> more)
+    public HeaderView(ConversationStore conversation, ChatsStore chats, Action showChats, IReadOnlyList<Entry?> more, Func<Task<string>> unload)
     {
         this.conversation = conversation;
         Padding = new Thickness(16, 10, 16, 10);
@@ -69,6 +69,20 @@ internal sealed class HeaderView : Border
         all.Children.Add(title);
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        // The Mac's first header control: free the memory the models hold. What happened is said in its tooltip's place.
+        const string Frees = "Unload the models in memory to free it. Nothing else changes; the next message loads its model again.";
+        Button? free = null;
+        free = Ui.HeaderIcon(Ui.IconMemory, Frees, async () =>
+        {
+            free!.IsEnabled = false;
+            var said = await unload();
+            free.IsEnabled = true;
+            var tip = new ToolTip { Content = said, PlacementTarget = free, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, IsOpen = true };
+            await Task.Delay(TimeSpan.FromSeconds(4));
+            tip.IsOpen = false;
+        });
+        free.Margin = new Thickness(0, 0, 6, 0);
+        controls.Children.Add(free);
         var chatsMenu = new ChatsMenu(chats, conversation, showChats);
         Button? chatsButton = null;
         chatsButton = Ui.HeaderIcon(Ui.IconCompose, "New chat, or manage recent chats", () => chatsMenu.Show(chatsButton!));

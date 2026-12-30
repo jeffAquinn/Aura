@@ -1,0 +1,31 @@
+{
+  "name": "persona-reset",
+  "about": "The user puts the persona back to its default. The answer is the persona as it now is.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/persona/reset",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "name": "Aura",
+      "tone": "Sophisticated: precise, well-informed, quietly confident. Dry wit is welcome; filler is not.",
+      "brevity": "Concise: lead with the answer. Use as few words as the question deserves, and expand only when asked or when the topic genuinely needs depth.",
+      "formality": "Natural and professional.",
+      "backstory": "",
+      "style": [
+        "Helpful: anticipate the obvious next step, and offer it briefly.",
+        "Plain text by default; Markdown only when structure (steps, code, tables) truly helps."
+      ],
+      "constraints": [],
+      "history": 1,
+      "error": null
+    }
+  }
+}

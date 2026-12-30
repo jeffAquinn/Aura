@@ -412,6 +412,66 @@ public sealed record Models
     public required string? StartupModelProblem { get; init; }
 }
 
+/// <summary>The models that were unloaded to free memory, by name.</summary>
+public sealed record UnloadedModels
+{
+    public required IReadOnlyList<string> Unloaded { get; init; }
+}
+
+/// <summary>The two Developers (Claude Code and Codex), and the build settings the Workshop shows.</summary>
+public sealed record Developers
+{
+    public required IReadOnlyList<DeveloperEngine> Engines { get; init; }
+}
+
+/// <summary>One Developer: whether it can run (Problem is why not), the person's last account
+/// check, and the model and effort it runs on for the chat and, in Create, for the HOL Terminal.</summary>
+public sealed record DeveloperEngine
+{
+    public required string Name { get; init; }
+    public required string Label { get; init; }
+    public required string Vendor { get; init; }
+    /// <summary>Whether the engine itself enforces a dollar limit.</summary>
+    public required bool CapsCost { get; init; }
+    public required string? Problem { get; init; }
+    public required string? CheckState { get; init; }
+    public required string? CheckMessage { get; init; }
+    public required string? CheckedAt { get; init; }
+    public required string Model { get; init; }
+    public required string ModelLabel { get; init; }
+    public required string Effort { get; init; }
+    public required IReadOnlyList<DeveloperModel> Models { get; init; }
+    public required DeveloperChoice Create { get; init; }
+}
+
+public sealed record DeveloperModel
+{
+    public required string Id { get; init; }
+    public required string Label { get; init; }
+    public required IReadOnlyList<string> Efforts { get; init; }
+}
+
+public sealed record DeveloperChoice
+{
+    public required string Model { get; init; }
+    public required string ModelLabel { get; init; }
+    public required string Effort { get; init; }
+}
+
+/// <summary>Who Aura is to the person: her name, tone and constraints, and how often they changed.</summary>
+public sealed record Persona
+{
+    public required string Name { get; init; }
+    public required string Tone { get; init; }
+    public required string Brevity { get; init; }
+    public required string Formality { get; init; }
+    public required string Backstory { get; init; }
+    public required IReadOnlyList<string> Style { get; init; }
+    public required IReadOnlyList<string> Constraints { get; init; }
+    public required int History { get; init; }
+    public required string? Error { get; init; }
+}
+
 public sealed record ModelChoice
 {
     public required string Provider { get; init; }

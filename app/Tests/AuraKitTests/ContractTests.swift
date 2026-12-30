@@ -81,6 +81,13 @@ struct ContractTests {
         "custom-server-approved": { try decoder.decode(ConnectionReview.self, from: $0) },
         "models-list": { try decoder.decode(ModelCatalog.self, from: $0) },
         "models-change": { try decoder.decode(ModelCatalog.self, from: $0) },
+        "coding-engine-change": { try decoder.decode(ModelCatalog.self, from: $0) },
+        "models-unload": { try decoder.decode(Unloaded.self, from: $0) },
+        "developers-list": { try decoder.decode(DeveloperInfo.self, from: $0) },
+        "developer-model": { try decoder.decode(EngineInfo.self, from: $0) },
+        "developer-check-not-signed-in": { try decoder.decode(EngineInfo.self, from: $0) },
+        "persona": { try decoder.decode(PersonaInfo.self, from: $0) },
+        "persona-reset": { try decoder.decode(PersonaInfo.self, from: $0) },
         // The app reads the waiting card from the conversation's answer, with this type; the route by itself has the same card.
         "approval-waiting": { try decoder.decode(Waiting.self, from: $0) },
         "approval-none-waiting": { try decoder.decode(Waiting.self, from: $0) },
@@ -111,6 +118,8 @@ struct ContractTests {
     /// What `AuraClient.chatMessages` reads of the answer.
     struct ChatMessages: Decodable { let messages: [ConversationInfo.Message] }
     struct Waiting: Decodable { let pending: PendingApproval? }
+    /// What `AuraClient.unloadModels` reads of the answer.
+    struct Unloaded: Decodable { let unloaded: [String] }
     /// What `AuraClient.stopTurn` reads of the answer.
     struct Stopped: Decodable { let stopped: Bool }
     static let unread = [

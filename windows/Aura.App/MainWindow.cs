@@ -149,7 +149,12 @@ internal sealed class MainWindow : Window
             new("Changes", () => Open("Changes", () => new ChangesView(server), 1040, 680)),
             null,
             new("Restart Aura Server", Restart),
-        ]);
+        ], async () =>
+        {
+            var (freed, trouble) = await server.Read<UnloadedModels>(server.Asks.UnloadModels);
+            _ = Watch();
+            return freed is null ? trouble ?? "Aura is offline." : freed.Unloaded.Count == 0 ? "No model was in memory." : $"Unloaded {string.Join(", ", freed.Unloaded)}.";
+        });
         DockPanel.SetDock(header, Dock.Top);
         all.Children.Add(header);
 

@@ -354,6 +354,27 @@ public sealed class CardTests
     }
 
     [TestMethod]
+    public void TheRequestsForTheDevelopersTheCodingEngineThePersonaAndUnloadingAreTheOnesRecorded()
+    {
+        Same(Contract.Named("developers-list").Request, App.Get("/v1/developer"), "developers-list");
+        Same(Contract.Named("developer-model").Request, App.ChooseDeveloperModel("claude", "claude-fable-5-2", "low", "chat"), "developer-model");
+        Same(Contract.Named("developer-check-not-signed-in").Request, App.CheckDeveloper("claude"), "developer-check-not-signed-in");
+        Same(Contract.Named("coding-engine-change").Request, App.ChooseCodingEngine("codex"), "coding-engine-change");
+        Same(Contract.Named("persona").Request, App.Get("/v1/persona"), "persona");
+        Same(Contract.Named("persona-reset").Request, App.ResetPersona(), "persona-reset");
+        Same(Contract.Named("models-unload").Request, App.UnloadModels(), "models-unload");
+        // Only the two Developers are ever written into a path, and only the two scopes into a body.
+        foreach (var engine in new[] { "", "other", "..", "claude/model" })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => App.CheckDeveloper(engine), engine);
+            Assert.ThrowsExactly<ArgumentException>(() => App.ChooseCodingEngine(engine), engine);
+            Assert.ThrowsExactly<ArgumentException>(() => App.ChooseDeveloperModel(engine, "m", "low", "chat"), engine);
+        }
+        Assert.ThrowsExactly<ArgumentException>(() => App.ChooseDeveloperModel("claude", "m", "low", "build"));
+        Assert.ThrowsExactly<ArgumentException>(() => App.ChooseDeveloperModel("claude", "", "low", "chat"));
+    }
+
+    [TestMethod]
     public void TheRequestsForTheSitesTheMessagesAndTheChangesAreTheOnesRecorded()
     {
         static JsonElement With(string name) => JsonDocument.Parse(Contract.Named(name).Request.GetRawText().Replace("<id>", "c-0ffee")).RootElement;

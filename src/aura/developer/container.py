@@ -40,6 +40,7 @@ from aura.tools.sandbox import (
     container_limits,
     find_docker,
     inspect_image,
+    rootless,
     retire_old_images,
 )
 from aura.tools.vault import BUILD_OUTPUT
@@ -258,18 +259,31 @@ REPORT_SCRIPT = CHECK_SCRIPT.replace(
     f'head -c {REPORT_LIMIT + 1} {REPORT_PATH} 2>/dev/null; exit $code')  # fmt: skip
 
 
+def docker_env() -> dict[str, str]:
+    """What a `docker run` of the Developer's is given: where to find docker and the CLI's own
+    settings, and nothing else of the server's. Which kind of daemon it reaches (`rootless`) is asked
+    with the same, so the answer comes from the daemon that then runs the container."""
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "")}
+
+
 def check_argv(docker: str, name: str, workspace: Path, command: str, image: str = IMAGE, *,
-               script: str = CHECK_SCRIPT, extra: tuple[str, ...] = ()) -> list[str]:  # fmt: skip
+               script: str = CHECK_SCRIPT, extra: tuple[str, ...] = (), rootless: bool = False) -> list[str]:  # fmt: skip
     """The container an agreed check runs in: Neo's image, but no engine, no credentials and no
     network at all. The workspace is mounted read-only at /src, so the check can't change what it
     measures; it runs in /work, a copy held in the container's memory and gone with the container,
     so a check may write files (third live run, 2026-12-07: one that wrote beside its script
-    could never pass on a read-only /work)."""
+    could never pass on a read-only /work).
+
+    `rootless`: the daemon is rootless Docker (`sandbox.rootless`). The image's user, 1000, is there a
+    spare id that can't read a workspace only the server's user may read; the container's root is the
+    server's user, with every capability dropped, so the check runs as that."""
+    owner = "0" if rootless else "1000"
     return [docker, "run", "--rm", "--name", name, "--network", "none",
+            *(["--user", "0:0"] if rootless else []),
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--memory", "2g", "--cpus", "2", "--pids-limit", "256",
             "--read-only", "--tmpfs", "/tmp:rw,size=256m", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
-            "-v", f"{workspace}:/src:ro", "--tmpfs", "/work:rw,exec,size=768m,uid=1000,gid=1000", "-w", "/work",
+            "-v", f"{workspace}:/src:ro", "--tmpfs", f"/work:rw,exec,size=768m,uid={owner},gid={owner}", "-w", "/work",
             image, "sh", "-c", script, "aura-check", command, *extra]  # fmt: skip
 
 
@@ -281,7 +295,7 @@ def run_report(docker: str, workspace: Path, command: str, timeout: float,
     the audit log's: the container's start and end are written even when the run is stopped."""
     name = f"{REPORT_CONTAINER}{uuid.uuid4().hex[:8]}"
     marker = f"aura-report-{uuid.uuid4().hex}"
-    argv = check_argv(docker, name, workspace, command, script=REPORT_SCRIPT, extra=(marker,))
+    argv = check_argv(docker, name, workspace, command, script=REPORT_SCRIPT, extra=(marker,), rootless=rootless(docker, docker_env()))
     started = time.monotonic()
 
     def spent() -> float:
@@ -293,7 +307,7 @@ def run_report(docker: str, workspace: Path, command: str, timeout: float,
         # One stream, read as it comes and cut off at a cap: code in the container can reach this
         # pipe directly (/proc/1/fd), so the script's own limits aren't the host's.
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "")})  # fmt: skip
+                                env=docker_env())  # fmt: skip
         data, over = bytearray(), threading.Event()
 
         def read() -> None:
@@ -345,7 +359,7 @@ def execute_check(argv: list[str], timeout: float, stop: threading.Event, kill: 
     """Run `argv`, keeping the end of its combined output; `kill` ends it on a timeout or Stop."""
     started = time.monotonic()
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "")})
+                            env=docker_env())
     tail: list[str] = []
     size = 0
 
@@ -658,7 +672,8 @@ class DevContainer:
             proxy = self._start_proxy(docker, engine.hosts)
             limits = named_network(container_limits(self.argv(docker, name, engine, workspace, run_dir, [],
                                                               workspace_read_only, extra_read_only_mount,
-                                                              proxy_ip=proxy.ip, network=proxy.network)))
+                                                              proxy_ip=proxy.ip, network=proxy.network,
+                                                              rootless=rootless(docker, docker_env()))))
             self.audit.record("container_started", container=name, kind="developer", engine=engine.name,
                               allowed_hosts=list(engine.hosts),
                               workspace="read-only" if workspace_read_only else "read-write", **limits)  # fmt: skip
@@ -796,7 +811,7 @@ class DevContainer:
         self.audit.record("container_started", container=name, kind="check", network="none", workspace="throwaway copy",
                           **({"needs_image": image} if needs else {}))
         try:
-            outcome = execute_check(check_argv(docker, name, workspace, command, image), timeout, stop,
+            outcome = execute_check(check_argv(docker, name, workspace, command, image, rootless=rootless(docker, docker_env())), timeout, stop,
                                     kill=lambda: subprocess.run([docker, "kill", name], capture_output=True, check=False))
         except (OSError, subprocess.SubprocessError) as e:
             outcome = CheckOutcome("interrupted", None, str(e))
@@ -809,11 +824,14 @@ class DevContainer:
     def argv(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path,
              command: list[str], workspace_read_only: bool = False,
              extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "",
-             stdin: bool = False, network: str = "") -> list[str]:  # fmt: skip
+             stdin: bool = False, network: str = "", rootless: bool = False) -> list[str]:  # fmt: skip
         """The isolated `docker run` for an engine (the leak test runs plain commands in it too).
         `proxy_ip` is this run's own allowlist; without one the vendor hosts reach nothing. `network`
         is the checked Developer network's full ID (`_network`), never its name. `stdin` adds `-i`,
-        for the prompt (Engine.command)."""
+        for the prompt (Engine.command). `rootless`: the daemon is rootless Docker (`sandbox.rootless`),
+        where the image's user can't write the workspace: the container runs as its root, which is the
+        server's own user with every capability dropped, and keeps the image user's home."""
+        owner = "0" if rootless else "1000"
         if engine.hosts and not proxy_ip:
             raise SandboxUnavailable("a Developer run needs its own egress allowlist")
         if not NETWORK_ID.fullmatch(network):
@@ -823,9 +841,10 @@ class DevContainer:
         ]
         return [docker, "run", *(["-i"] if stdin else []), "--rm", "--name", name, "--network", network,
                 *[a for h in engine.hosts for a in ("--add-host", f"{h}:{proxy_ip}")],
+                *(["--user", "0:0", "-e", "HOME=/home/node"] if rootless else []),
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--memory", "4g", "--cpus", "4", "--pids-limit", "512",
-                "--read-only", "--tmpfs", "/tmp:rw,size=512m", "--tmpfs", "/home/node:rw,size=512m,uid=1000,gid=1000",
+                "--read-only", "--tmpfs", "/tmp:rw,size=512m", "--tmpfs", f"/home/node:rw,size=512m,uid={owner},gid={owner}",
                 "-v", f"{workspace}:/work" + (":ro" if workspace_read_only else ""),
                 *intake_mount,
                 *[a for host, inside in engine.mounts(run_dir) for a in ("-v", f"{host}:{inside}")],
@@ -842,8 +861,9 @@ class DevContainer:
                     network: str = "") -> RunOutcome:  # fmt: skip
         outcome = RunOutcome()
         argv = self.argv(docker, name, engine, workspace, run_dir, engine.command(budget_usd),
-                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip, stdin=True, network=network)
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", ""),
+                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip, stdin=True, network=network,
+                         rootless=rootless(docker, docker_env()))
+        env = {**docker_env(),
                **engine.env_values(self.secrets)}  # fmt: skip
         # UTF-8 whatever the server's locale, as a prompt in argv always was. A prompt that can't be
         # encoded fails here, in the caller, as it did in argv, not unseen in the feeding thread.

@@ -291,6 +291,21 @@ public sealed class LinkTests
         {
             Assert.AreEqual(LinkFault.TimedOut, Refusal(() => link.Send(Asks.Get("/v1/status"))).Fault);
         }
+        // A route that works before it answers has a longer limit of its own: an answer later than an
+        // ordinary one's limit is still read there, and nowhere else.
+        using var late = new Network(async (_, cancel) =>
+        {
+            await Task.Delay(400, cancel);
+            return Network.Said(200, "{}"u8.ToArray(), "application/json");
+        });
+        using (var link = Over(late, answerMs: 60))
+        {
+            Assert.AreEqual(LinkFault.TimedOut, Refusal(() => link.Send(Asks.Get("/v1/developer"))).Fault);
+            Assert.AreEqual(200, link.Send(Asks.CheckDeveloper("claude")).GetAwaiter().GetResult().Status);
+        }
+        Assert.AreEqual(TimeSpan.FromMinutes(45), CoreRoutes.Longer("POST", "/v1/developer/codex/check"));
+        Assert.IsNull(CoreRoutes.Longer("POST", "/v1/developer/other/../check"));
+        Assert.IsNull(CoreRoutes.Longer("GET", "/v1/status"));
         // An answer one byte longer than an answer may be, and one exactly as long.
         var piece = new byte[1024 * 1024];
         Array.Fill(piece, (byte)' ');

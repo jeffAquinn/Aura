@@ -20,6 +20,9 @@
 #            Nothing outside the Mac app may rely on one. Attaching files (it takes paths of the
 #            server's machine) and staging a site (it serves Create) are here by Aura's ruling of
 #            2026-12-26.
+#            Routes leave this list for core as the Windows app comes to need them (the user's
+#            decision, 2026-12-30): the two Developers and their models, the coding engine, the
+#            persona and unloading the models came first.
 #
 # [never] is the other direction: stems no route's path may hold. Placing or releasing a hold and
 # enrolling an owner are done by the owner at the machine, never over this interface.
@@ -65,6 +68,13 @@
 "GET /v1/models" = ["models-list"]
 "PUT /v1/models" = ["models-change-refused", "models-change"]
 "POST /v1/models/sync-cloud" = ["models-sync-refused"]
+"PUT /v1/models/coding-engine" = ["coding-engine-change"]
+"POST /v1/models/unload" = ["models-unload"]
+"GET /v1/developer" = ["developers-list"]
+"PUT /v1/developer/{engine}/model" = ["developer-model", "developer-model-refused", "developer-unknown"]
+"POST /v1/developer/{engine}/check" = ["developer-check-not-signed-in", "developer-check-unknown"]
+"GET /v1/persona" = ["persona"]
+"POST /v1/persona/reset" = ["persona-reset"]
 
 [held]
 why = "It carries a key or a token. On Windows those go through the app's pipe (the design's section 5), which is not proved yet."
@@ -113,9 +123,6 @@ routes = [
     "GET /v1/corrections",
     "POST /v1/corrections",
     "POST /v1/corrections/{correction_id}",
-    "GET /v1/developer",
-    "POST /v1/developer/{engine}/check",
-    "PUT /v1/developer/{engine}/model",
     "GET /v1/disk-caches",
     "POST /v1/disk-caches/clear",
     "GET /v1/download-progress",
@@ -156,7 +163,6 @@ routes = [
     "POST /v1/hol/terminals/{terminal_id}/skills",
     "POST /v1/hol/terminals/{terminal_id}/stop",
     "POST /v1/hol/{name}/start",
-    "PUT /v1/models/coding-engine",
     "POST /v1/models/delete",
     "GET /v1/models/local",
     "POST /v1/models/prepare",
@@ -165,11 +171,8 @@ routes = [
     "PUT /v1/models/settings",
     "PUT /v1/models/sleep",
     "POST /v1/models/startup/prepare",
-    "POST /v1/models/unload",
     "POST /v1/modules",
     "POST /v1/moments",
-    "GET /v1/persona",
-    "POST /v1/persona/reset",
     "GET /v1/plans/active",
     "POST /v1/plans/gap",
     "POST /v1/plans/stop",

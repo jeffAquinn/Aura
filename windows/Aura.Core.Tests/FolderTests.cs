@@ -18,6 +18,8 @@ public sealed class FolderTests
         "connections-list", "conversation", "conversation-new",
         "custom-server-add", "custom-server-add-refused", "custom-server-approved", "custom-server-removed", "custom-server-unknown",
         "custom-servers-none", "custom-servers-one", "custom-servers-review",
+        "coding-engine-change", "developer-check-not-signed-in", "developer-check-unknown", "developer-model",
+        "developer-model-refused", "developer-unknown", "developers-list", "models-unload", "persona", "persona-reset",
         "error-busy", "error-invalid-body", "error-no-token", "error-not-json", "error-wrong-host", "health",
         "messages-none", "messages-one", "models-change", "models-change-refused", "models-list", "models-sync-refused",
         "permissions-change", "permissions-floor-refused", "permissions-list", "plan-card", "plan-step-card",

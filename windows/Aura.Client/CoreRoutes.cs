@@ -18,6 +18,8 @@ public static class CoreRoutes
         "GET /v1/connections", "GET /v1/connections/{connection_id}", "POST /v1/connections/{connection_id}/check",
         "POST /v1/connections/{connection_id}/connect", "POST /v1/connections/{connection_id}/disconnect", "GET /v1/mcp", "POST /v1/mcp",
         "DELETE /v1/mcp/{server_id}", "POST /v1/mcp/{server_id}/decide", "GET /v1/models", "PUT /v1/models", "POST /v1/models/sync-cloud",
+        "PUT /v1/models/coding-engine", "POST /v1/models/unload", "GET /v1/developer", "PUT /v1/developer/{engine}/model",
+        "POST /v1/developer/{engine}/check", "GET /v1/persona", "POST /v1/persona/reset",
     ];
 
     /// <summary>The one route that takes a query, and the only names it takes there.</summary>
@@ -27,11 +29,28 @@ public static class CoreRoutes
     /// one part of the path, of letters, digits, `.`, `_` and `-`, that is neither `.` nor `..`.
     /// Nothing is decoded: a path with a `%`, a backslash, an empty part or any other character is
     /// no route.</summary>
-    public static bool Allows(string method, string path)
+    public static bool Allows(string method, string path) => Route(method, path) is not null;
+
+    /// <summary>The routes whose answer may take longer than an ordinary one, and how long each may
+    /// take. The server does real work before it answers these, and says how long that can be: an
+    /// account check runs one answer through a Developer's container (ninety seconds there), and the
+    /// first one on a machine builds the container's images before that (up to twenty minutes each
+    /// for the two). The server refuses a second check while one runs, so giving up early would
+    /// leave the person with "busy" and no result (code review, 2026-12-30).</summary>
+    private static readonly IReadOnlyDictionary<string, TimeSpan> Slow = new Dictionary<string, TimeSpan>
+    {
+        ["POST /v1/developer/{engine}/check"] = TimeSpan.FromMinutes(45),
+    };
+
+    /// <summary>How long this request's answer may take where that is longer than an ordinary one's, or nothing.</summary>
+    public static TimeSpan? Longer(string method, string path) => Route(method, path) is { } route && Slow.TryGetValue(route, out var limit) ? limit : null;
+
+    /// <summary>The core route this method and path are, as the list writes it, or nothing.</summary>
+    private static string? Route(string method, string path)
     {
         if (string.IsNullOrEmpty(method) || string.IsNullOrEmpty(path) || path[0] != '/')
         {
-            return false;
+            return null;
         }
         var (plain, query) = path.IndexOf('?') is >= 0 and var at ? (path[..at], path[(at + 1)..]) : (path, null);
         var parts = plain.Split('/');
@@ -45,10 +64,10 @@ public static class CoreRoutes
             }
             if (shape.Zip(parts).All(pair => pair.First.StartsWith('{') ? Names(pair.Second) : pair.First == pair.Second))
             {
-                return query is null || (route == Queried && Asks(query));
+                return query is null || (route == Queried && Asks(query)) ? route : null;
             }
         }
-        return false;
+        return null;
     }
 
     private static bool Names(string part) =>

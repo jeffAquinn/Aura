@@ -1,0 +1,62 @@
+{
+  "name": "coding-engine-change",
+  "about": "The user picks which Developer takes code-change requests. The answer is the models list as it now is.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/models/coding-engine",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "engine": "codex"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "roles": {
+        "startup": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "coding": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "chat": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "deep_research": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "web_search": {
+          "provider": "ollama",
+          "model": "example-model"
+        }
+      },
+      "role_labels": {
+        "startup": "startup",
+        "coding": "coding",
+        "chat": "chat",
+        "deep_research": "deep research",
+        "web_search": "web search"
+      },
+      "coding_engine": "codex",
+      "ollama_models": "<names>",
+      "llamacpp_models": "<names>",
+      "mlx_models": "<names>",
+      "omlx_models": "<names>",
+      "anthropic_models": "<names>",
+      "anthropic_key_set": false,
+      "sleep_mode": {
+        "enabled": false,
+        "model": "example-model"
+      },
+      "startup_model_problem": null
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "developer-check-unknown",
+  "about": "A check names one of the two Developers.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/developer/other/check",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "unknown developer 'other' (choose: claude, codex)"
+    }
+  }
+}

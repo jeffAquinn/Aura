@@ -163,6 +163,31 @@ class RunResult:
     container: str
 
 
+def rootless(docker: str, env: dict[str, str] | None = None) -> bool:
+    """Whether the Docker daemon this `docker` reaches now runs without root (rootless Docker, as on
+    the Windows PC's distro).
+
+    There the container's root is the user the daemon runs as, and every other id in a container is
+    one of that user's spare ids, which owns nothing on the host: a container started as the server's
+    own uid can't write a folder the server owns. Asked of the daemon before each container, never
+    remembered: the CLI chooses its daemon at every call (its context can change under a running
+    server), and a daemon run by root must never be handed a container to run as root (security
+    review, 2026-12-30). `env` is the environment the container itself is started with (none: the
+    server's own): the CLI picks its daemon from DOCKER_HOST and DOCKER_CONTEXT, so a question asked
+    with another environment could be answered by another daemon than the one that runs the container
+    (code review, 2026-12-30). Anything but the daemon's own list naming it is a no."""
+    try:
+        info = subprocess.run([docker, "info", "--format", "{{json .SecurityOptions}}"], capture_output=True, text=True,
+                              timeout=15, check=False, env=env)
+        if getattr(info, "returncode", 1) != 0:
+            return False
+        options = json.loads(info.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+        return False
+    return isinstance(options, list) and any(
+        isinstance(option, str) and (option == "name=rootless" or option.startswith("name=rootless,")) for option in options)
+
+
 def find_docker() -> str:
     for c in (shutil.which("docker"), *DOCKER_CANDIDATES):
         if c and Path(c).expanduser().exists():

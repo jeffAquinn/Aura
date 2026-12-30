@@ -82,6 +82,25 @@ public sealed class Requests(string token)
         : new("PUT", "/v1/models", Headers(body: true),
             JsonSerializer.Serialize(new { roles = roles.ToDictionary(role => role.Key, role => new { provider = role.Value.Provider, model = role.Value.Model }) }));
 
+    /// <summary>Which Developer takes code-change requests: claude or codex.</summary>
+    public Request ChooseCodingEngine(string engine) => new("PUT", "/v1/models/coding-engine", Headers(body: true), JsonSerializer.Serialize(new { engine = Engine(engine) }));
+
+    /// <summary>Unload every local model held in memory. Roles and settings stay.</summary>
+    public Request UnloadModels() => Post("/v1/models/unload", new { });
+
+    /// <summary>The model and effort one Developer runs on: scope "chat" for the chat box, "create" for the HOL Terminal.</summary>
+    public Request ChooseDeveloperModel(string engine, string model, string effort, string scope) =>
+        scope is not ("chat" or "create") || model is not { Length: >= 1 and <= 64 } || effort is not { Length: >= 1 and <= 16 }
+            ? throw new ArgumentException("A Developer's model is chosen by its id and an effort, for the chat or for Create.")
+            : new("PUT", $"/v1/developer/{Engine(engine)}/model", Headers(body: true), JsonSerializer.Serialize(new { model, effort, scope }));
+
+    /// <summary>Ask one Developer's account to answer once, in an empty container. It can take two minutes.</summary>
+    public Request CheckDeveloper(string engine) => Post($"/v1/developer/{Engine(engine)}/check", new { });
+
+    public Request ResetPersona() => Post("/v1/persona/reset", new { });
+
+    private static string Engine(string engine) => engine is "claude" or "codex" ? engine : throw new ArgumentException("A Developer is claude or codex.", nameof(engine));
+
     /// <summary>Give one capability a setting. The server takes only a choice the row offers, and
     /// answers with what changed and the list as it now is.</summary>
     public Request ChangePermission(string capability, string setting) => capability.Length == 0 || setting is not ("off" or "ask" or "allowed")

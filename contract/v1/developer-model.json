@@ -1,0 +1,85 @@
+{
+  "name": "developer-model",
+  "about": "The user picks the model and effort one Developer runs on. The answer is that Developer as it now is.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/developer/claude/model",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": "claude-fable-5-2",
+      "effort": "low",
+      "scope": "chat"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "name": "claude",
+      "label": "Claude Code",
+      "vendor": "Anthropic",
+      "caps_cost": false,
+      "problem": "Sign in with your Claude plan in Settings → Keys (run `claude setup-token` in Terminal).",
+      "check_state": null,
+      "check_message": null,
+      "checked_at": null,
+      "model": "claude-fable-5-2",
+      "model_label": "Fable 5.2",
+      "effort": "low",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "label": "Opus 5.5",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "label": "Sonnet 5.5",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "label": "Haiku 5.5",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "claude-fable-5-2",
+          "label": "Fable 5.2",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        }
+      ],
+      "create": {
+        "model": "claude-opus-5-5",
+        "model_label": "Opus 5.5",
+        "effort": "medium"
+      }
+    }
+  }
+}

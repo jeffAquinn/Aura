@@ -47,6 +47,13 @@ public sealed class AnswerTests
         ["custom-server-approved"] = Wire.Read<ServerReview>,
         ["models-list"] = Wire.Read<Models>,
         ["models-change"] = Wire.Read<Models>,
+        ["coding-engine-change"] = Wire.Read<Models>,
+        ["models-unload"] = Wire.Read<UnloadedModels>,
+        ["developers-list"] = Wire.Read<Developers>,
+        ["developer-model"] = Wire.Read<DeveloperEngine>,
+        ["developer-check-not-signed-in"] = Wire.Read<DeveloperEngine>,
+        ["persona"] = Wire.Read<Persona>,
+        ["persona-reset"] = Wire.Read<Persona>,
     };
 
     private static readonly Dictionary<string, string> NotRead = new()
@@ -68,6 +75,7 @@ public sealed class AnswerTests
         ["custom-server-approved"] = ["created", "error", "kind", "origin", "progress"],
         ["custom-servers-review"] = ["reviews[].created", "reviews[].error", "reviews[].kind", "reviews[].origin", "reviews[].progress"],
         ["custom-servers-one"] = ["servers[].approved_at"],
+        ["developers-list"] = ["budget_usd", "builds", "recovery", "repair_rounds", "timeout_minutes"],  // the Workshop's, which Windows doesn't have yet
         ["stop-nothing-running"] = ["turn"],
         ["stop-running"] = ["turn"],
         ["health"] = ["active_turn", "interrupted_at_start", "last_failure", "recoverable", "recovery_note"],

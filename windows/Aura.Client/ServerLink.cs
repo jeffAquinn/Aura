@@ -143,7 +143,8 @@ public sealed class ServerLink : IDisposable
         StillOpen();
         using var message = Message(request);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel, gone.Token);
-        limit.CancelAfter(answerLimit);
+        // A route that does real work before it answers has its own, longer limit; every request has one.
+        limit.CancelAfter(CoreRoutes.Longer(request.Method, request.Path) is { } longer && longer > answerLimit ? longer : answerLimit);
         try
         {
             using var response = await http.SendAsync(message, limit.Token);

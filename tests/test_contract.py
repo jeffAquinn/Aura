@@ -45,7 +45,9 @@ EXAMPLES = {"sites-none", "sites-one", "site-request-gone", "site-removed", "mes
             "connection-disconnect",
             "custom-servers-none", "custom-server-add", "custom-server-add-refused", "custom-servers-review", "custom-server-approved",
             "custom-servers-one", "custom-server-unknown", "custom-server-removed",
-            "models-list", "models-change", "models-change-refused", "models-sync-refused"}
+            "models-list", "models-change", "models-change-refused", "models-sync-refused",
+            "developers-list", "developer-model", "developer-model-refused", "developer-unknown", "developer-check-not-signed-in",
+            "developer-check-unknown", "coding-engine-change", "persona", "persona-reset", "models-unload"}
 MODEL = "example-model"  # the examples' model, by a name no default will ever change
 # What a client does with a card. The answer it gives when the person gives none is Deny, and every
 # answer names the card it answers by the card's own `approval_id`, so it can never approve another
@@ -675,6 +677,48 @@ def test_the_cloud_model_the_list_a_change_and_the_refusals(settings, tmp_path):
                     "PUT", "/v1/models", {"roles": {role: choice for role, choice in roles.items() if role != "chat"}})
     server.exchange("models-sync-refused", "The list of cloud models is refreshed only when asked, and only with an Anthropic key.",
                     "POST", "/v1/models/sync-cloud", {})
+
+
+def test_the_developers_the_coding_engine_the_persona_and_freeing_memory(settings, tmp_path, monkeypatch):
+    class Unloads:
+        def __init__(self, *_):
+            pass
+
+        def warm(self) -> bool:
+            return True
+
+    # Never the machine's own Ollama: a test must not unload the models of whoever runs it.
+    monkeypatch.setattr("aura.server.loaded_ollama_models", lambda _settings: [MODEL])
+    monkeypatch.setattr("aura.server.ModelKeeper", Unloads)
+    server = serve(settings, tmp_path)
+    developer = server.aura.toolbox.developer
+    # Whether Docker runs, and whether Codex is signed in, differ by machine. The examples show a
+    # machine where Docker answers and neither Developer is signed in.
+    developer.container.problem = lambda: None
+    developer.engines["codex"].home = tmp_path / "codex"
+    listed = server.exchange("developers-list", "The two Developers (Claude Code and Codex): whether each can run and why not, its "
+                             "last account check, and the model and effort it runs on for the chat and for Create.",
+                             "GET", "/v1/developer")
+    claude = next(engine for engine in listed.json()["engines"] if engine["name"] == "claude")
+    model = claude["models"][-1]
+    server.exchange("developer-model", "The user picks the model and effort one Developer runs on. The answer is that Developer "
+                    "as it now is.", "PUT", "/v1/developer/claude/model", {"model": model["id"], "effort": model["efforts"][0], "scope": "chat"})
+    server.exchange("developer-model-refused", "A model the Developer doesn't offer is refused, and nothing changes.",
+                    "PUT", "/v1/developer/claude/model", {"model": "no-such-model", "effort": "medium", "scope": "chat"})
+    server.exchange("developer-unknown", "There are two Developers, by name.", "PUT", "/v1/developer/other/model",
+                    {"model": model["id"], "effort": model["efforts"][0], "scope": "chat"})
+    server.exchange("developer-check-not-signed-in", "An account check of a Developer that isn't signed in answers 200 with why "
+                    "in `problem` and `check_message`: only a status of 409 is a refusal.", "POST", "/v1/developer/claude/check", {},
+                    varies={"body.checked_at": contract.TIME})
+    server.exchange("developer-check-unknown", "A check names one of the two Developers.", "POST", "/v1/developer/other/check", {})
+    server.exchange("coding-engine-change", "The user picks which Developer takes code-change requests. The answer is the "
+                    "models list as it now is.", "PUT", "/v1/models/coding-engine", {"engine": "codex"})
+    server.exchange("persona", "Who Aura is to the user: her name, tone and constraints, and how often they were changed.",
+                    "GET", "/v1/persona")
+    server.exchange("persona-reset", "The user puts the persona back to its default. The answer is the persona as it now is.",
+                    "POST", "/v1/persona/reset", {})
+    server.exchange("models-unload", "The user frees memory: every local model held in memory is unloaded, and named. Roles "
+                    "and settings stay; the next message loads its model again.", "POST", "/v1/models/unload", {})
 
 
 # ── the folder, and what may be in it ───────────────────────────────────────────────────────

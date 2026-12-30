@@ -1,0 +1,22 @@
+{
+  "name": "models-unload",
+  "about": "The user frees memory: every local model held in memory is unloaded, and named. Roles and settings stay; the next message loads its model again.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/models/unload",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "unloaded": [
+        "example-model"
+      ]
+    }
+  }
+}

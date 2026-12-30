@@ -360,3 +360,107 @@ def test_outside_review_neo_and_the_crew_keep_their_full_tools():
     allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
     assert {"Edit", "Write", "Bash", "Agent"} <= set(allowed)
     assert all("tools" not in agent for agent in agents.values())  # the crew inherit all of Neo's tools
+
+
+def test_under_rootless_docker_the_developers_containers_run_as_their_root_and_differ_in_nothing_else(tmp_path):
+    """Rootless Docker maps a container's root to the user the daemon runs as, and uid 1000 to a spare id
+    that owns nothing: the image's own user can't write the workspace or read a private one (shown by
+    hand on the PC, 2026-12-30). There the container runs as its root, with every capability dropped."""
+    from aura.audit import AuditLog
+    from aura.developer.container import NETWORK_ID, DevContainer
+    from aura.developer.engines import Codex
+    from aura.secrets import Secrets
+    from aura.tools.sandbox import Sandbox
+
+    def rest(argv: list[str], added: list[str]) -> list[str]:
+        at = argv.index("--user")
+        assert argv[at:at + len(added)] == added
+        return [a for a in argv[:at] + argv[at + len(added):] if "uid=" not in a]
+
+    usual, root = check_argv("docker", "aura-check-1", tmp_path, "true"), check_argv("docker", "aura-check-1", tmp_path, "true", rootless=True)
+    assert "--user" not in usual and "/work:rw,exec,size=768m,uid=1000,gid=1000" in usual
+    assert "/work:rw,exec,size=768m,uid=0,gid=0" in root
+    assert rest(root, ["--user", "0:0"]) == [a for a in usual if "uid=" not in a]
+
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
+    network = "a" * 64
+    assert NETWORK_ID.fullmatch(network)
+
+    def run(**more) -> list[str]:
+        return box.argv("docker", "aura-dev-x", Codex(), tmp_path, tmp_path, ["true"], proxy_ip="172.30.99.2", network=network, **more)
+
+    usual, root = run(), run(rootless=True)
+    assert "--user" not in usual and "/home/node:rw,size=512m,uid=1000,gid=1000" in usual
+    assert "/home/node:rw,size=512m,uid=0,gid=0" in root
+    # The image's user has this home; root's own is on the read-only disk.
+    assert rest(root, ["--user", "0:0", "-e", "HOME=/home/node"]) == [a for a in usual if "uid=" not in a]
+    assert "--cap-drop ALL --security-opt no-new-privileges" in " ".join(root)
+
+
+@pytest.mark.live
+def test_live_the_developers_containers_can_write_the_workspace_and_read_a_private_one(tmp_path):
+    """With the real daemon, whichever kind it is: an engine's container writes /work, and the file is
+    the server's own on the host; a check reads a workspace only the server's user may read. No
+    account is used. Under rootless Docker both failed before the containers ran as their root."""
+    import os
+    import uuid
+
+    from test_governor import _docker_up
+
+    from aura.audit import AuditLog
+    from aura.developer.container import DevContainer
+    from aura.developer.engines import Codex
+    from aura.secrets import Secrets
+    from aura.tools.sandbox import Sandbox, rootless
+
+    if not _docker_up():
+        pytest.skip("Docker isn't running")
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
+    docker = box.ensure(lambda s: None)
+    work = tmp_path / "work"
+    work.mkdir(mode=0o700)
+    (work / "a.txt").write_text("kept\n", encoding="utf-8")
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **{k: v for k, v in os.environ.items() if k.startswith("DOCKER_")}}
+    engine = Codex()
+    proxy = box._start_proxy(docker, engine.hosts)
+    try:
+        argv = box.argv(docker, f"aura-dev-probe-{uuid.uuid4().hex[:6]}", engine, work, tmp_path,
+                        ["sh", "-c", "echo made > /work/b.txt && touch $HOME/c && grep Cap /proc/self/status"],
+                        proxy_ip=proxy.ip, network=proxy.network, rootless=rootless(docker))
+        ran = subprocess.run(argv, capture_output=True, text=True, timeout=180, env=env)
+    finally:
+        box._stop_proxy(docker, proxy)
+    assert ran.returncode == 0, ran.stderr
+    assert (work / "b.txt").read_text(encoding="utf-8") == "made\n" and (work / "b.txt").stat().st_uid == os.getuid()
+    caps = dict(line.split(":\t") for line in ran.stdout.splitlines())
+    assert set(caps.values()) == {"0000000000000000"}, caps  # whoever it runs as, it holds no capability
+    check = subprocess.run(check_argv(docker, f"aura-check-{uuid.uuid4().hex[:8]}", work, "cat a.txt && echo more > new.txt",
+                                      rootless=rootless(docker)), capture_output=True, text=True, timeout=180, env=env)
+    assert check.returncode == 0 and "kept" in check.stdout, check.stdout + check.stderr
+    assert not (work / "new.txt").exists()  # a check writes its own copy, never the workspace
+
+
+def test_the_developers_containers_ask_the_daemon_with_the_environment_they_are_started_with(tmp_path, monkeypatch):
+    """A question asked with the server's whole environment and a container started with PATH and HOME
+    alone could reach two daemons (DOCKER_HOST set, the CLI's context another): the rootless one says
+    yes and the one run by root gets `--user 0:0` (code review, 2026-12-30)."""
+    import inspect
+
+    asked, started = [], []
+    monkeypatch.setenv("DOCKER_HOST", "unix:///run/user/1000/docker.sock")
+    monkeypatch.setattr(dc, "rootless", lambda docker, env=None: asked.append(env) or False)
+
+    def start(argv, **given):
+        started.append(given.get("env"))
+        raise OSError("no docker here")
+
+    monkeypatch.setattr(dc.subprocess, "Popen", start)
+    monkeypatch.setattr(dc.subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 0, "", ""))  # the tidying up
+    with pytest.raises(OSError, match="no docker here"):
+        dc.run_report("docker", tmp_path, "true", 5)
+    assert asked == [dc.docker_env()] and started[0] == dc.docker_env() and set(dc.docker_env()) == {"PATH", "HOME"}
+    # Every place the Developer asks, it asks that way.
+    source = inspect.getsource(dc)
+    assert source.count("rootless(docker, docker_env())") == 4 and "rootless(docker)" not in source

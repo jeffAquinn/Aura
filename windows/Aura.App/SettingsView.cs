@@ -8,8 +8,8 @@ namespace Aura.Desktop;
 /// <summary>Settings, as the Mac app's: one scrolling form, a section for each thing. Appearance
 /// and Your Profile are kept on this PC alone. Web sites, Connections, Permissions and Models show
 /// what the server holds and open the window that changes it. Keys go to Windows Credential
-/// Manager. The Mac's Voice, Aura Audio, Persona and Claude Code &amp; Codex sections aren't here
-/// yet: the Windows client has no route for them.</summary>
+/// Manager. The Mac's Voice and Aura Audio sections aren't here yet: the Windows app doesn't
+/// speak or listen.</summary>
 internal sealed class SettingsView : ScrollViewer
 {
     /// <summary>The windows a section opens.</summary>
@@ -21,6 +21,9 @@ internal sealed class SettingsView : ScrollViewer
     private readonly StackPanel appearance = new();
     private readonly StackPanel profile = new();
     private readonly StackPanel models = new();
+    private readonly StackPanel persona = new();
+    private readonly StackPanel developers = new();
+    private bool checking;
     private readonly StackPanel sites = new();
     private readonly StackPanel connections = new();
     private readonly StackPanel permissions = new();
@@ -33,7 +36,9 @@ internal sealed class SettingsView : ScrollViewer
         Content = all;
         all.Children.Add(Ui.Section("Appearance", appearance));
         all.Children.Add(Ui.Section("Your Profile", profile));
+        all.Children.Add(Ui.Section("Persona", persona));
         all.Children.Add(Ui.Section("Models", models));
+        all.Children.Add(Ui.Section("Claude Code & Codex", developers));
         all.Children.Add(Ui.Section("Web sites", sites));
         all.Children.Add(Ui.Section("Connections", connections));
         all.Children.Add(Ui.Section("Permissions", permissions));
@@ -44,7 +49,7 @@ internal sealed class SettingsView : ScrollViewer
         all.Children.Add(Ui.Section("Aura's server", about));
         Appearance();
         Profile();
-        Loading(models, sites, connections, permissions, about);
+        Loading(persona, models, developers, sites, connections, permissions, about);
         Loaded += async (_, _) => await Load();
     }
 
@@ -57,7 +62,105 @@ internal sealed class SettingsView : ScrollViewer
         }
     }
 
-    public async Task Load() => await Task.WhenAll(Models(), Sites(), Connections(), Permissions(), About());
+    public async Task Load() => await Task.WhenAll(Persona(), Models(), Developers(), Sites(), Connections(), Permissions(), About());
+
+    private async Task Persona(Func<Request>? ask = null)
+    {
+        var (who, trouble) = await server.Read<Persona>(ask ?? (() => server.Asks.Get("/v1/persona")));
+        persona.Children.Clear();
+        if (who is null)
+        {
+            persona.Children.Add(Ui.Warn(trouble ?? "Aura is offline."));
+            return;
+        }
+        persona.Children.Add(Ui.Row("Name", Ui.Text(who.Name, 13, dim: true)));
+        if (who.Tone.Length > 0)
+        {
+            var tone = Ui.Note(who.Tone);
+            tone.MaxHeight = 54;
+            tone.TextTrimming = TextTrimming.CharacterEllipsis;
+            tone.ToolTip = who.Tone;
+            persona.Children.Add(tone);
+        }
+        foreach (var constraint in who.Constraints)
+        {
+            persona.Children.Add(Ui.Text($"✓  {constraint}", 12.5));
+        }
+        if (who.Error is { Length: > 0 } error)
+        {
+            persona.Children.Add(Ui.Warn(error));
+        }
+        var reset = Ui.Small("Reset to default", async () =>
+        {
+            if (MessageBox.Show(Window.GetWindow(this), $"Reset {who.Name}'s persona to the default?", "Aura", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) == MessageBoxResult.OK)
+            {
+                await Persona(server.Asks.ResetPersona);
+            }
+        });
+        reset.IsEnabled = who.History > 0;
+        persona.Children.Add(Ui.Row(who.History == 1 ? "1 change so far" : $"{who.History} changes so far", reset));
+        persona.Children.Add(Ui.Note($"Ask {who.Name} to change its tone, brevity or style; you approve each change."));
+    }
+
+    private async Task Developers(DeveloperEngine? checkedNow = null, string? trouble = null)
+    {
+        var (listed, why) = await server.Read<Developers>(() => server.Asks.Get("/v1/developer"));
+        developers.Children.Clear();
+        developers.Children.Add(Ui.Note("Coding requests use your connected Claude Code or Codex account in Aura's isolated Developer container. Cloud chat models are not used here."));
+        if (listed is null)
+        {
+            developers.Children.Add(Ui.Warn(why ?? "Aura is offline."));
+            return;
+        }
+        foreach (var engine in listed.Engines)
+        {
+            developers.Children.Add(Ui.Rule());
+            var check = Ui.Small(checking ? "Checking…" : "Check account", async () =>
+            {
+                checking = true;
+                await Developers();
+                var (answer, failed) = await server.Read<DeveloperEngine>(() => server.Asks.CheckDeveloper(engine.Name));
+                checking = false;
+                await Developers(answer, answer is null ? failed : null);
+            });
+            check.IsEnabled = !checking && engine.Problem is null;
+            developers.Children.Add(Ui.Row(engine.Label, check, engine.Name == "claude" ? "your Claude plan" : "your ChatGPT plan"));
+            if (engine.Problem is { Length: > 0 } problem)
+            {
+                developers.Children.Add(Ui.Warn(Here(problem)));
+            }
+            else if (engine.CheckMessage is { Length: > 0 } message)
+            {
+                var said = Ui.Text((engine.CheckState == "verified" ? "✓  " : "⚠  ") + message, 12.5);
+                said.Foreground = engine.CheckState == "verified" ? Ui.Go : Ui.Wait;
+                developers.Children.Add(said);
+            }
+            else
+            {
+                developers.Children.Add(Ui.Note("Configured; run Check account to verify current plan access."));
+            }
+        }
+        if (checking)
+        {
+            developers.Children.Add(Ui.Note("The first check on this PC builds Aura's Developer container first, which can take several minutes."));
+        }
+        if (trouble is not null)
+        {
+            developers.Children.Add(Ui.Warn(trouble));
+        }
+    }
+
+    /// <summary>The server's advice is written for the Mac. The same advice for this PC, where the
+    /// server's words are the ones known; anything else is shown as it came.</summary>
+    public static string Here(string problem) => problem switch
+    {
+        "Start Docker Desktop." => "Docker isn't running in the WSL distro Aura's server runs in.",
+        "Docker isn't responding. Restart Docker Desktop." => "Docker isn't responding in the WSL distro Aura's server runs in.",
+        "Docker isn't installed." => "Docker isn't installed in the WSL distro Aura's server runs in.",
+        "Sign in with your Claude plan in Settings → Keys (run `claude setup-token` in Terminal)." => "Add your Claude sign-in token under Keys below (run \"claude setup-token\" in a terminal to get it).",
+        "Sign in to Codex first (run `codex login` in Terminal)." => "Sign in to Codex inside the WSL distro first (run \"codex login\" there).",
+        _ => problem,
+    };
 
     // Appearance: every control changes the chat at once.
 

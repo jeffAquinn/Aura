@@ -8,8 +8,9 @@ namespace Aura.Desktop;
 /// <summary>The Models window, as the Mac app's: pages down the left, the page at the right. Roles
 /// is which model each kind of request uses; a choice saves itself a moment after it is made, and
 /// every role is sent, as the server asks. Cloud is the Anthropic key and the Claude models the
-/// account may use. The Mac's Local and Model settings pages aren't here yet: the Windows client
-/// has no route for them.</summary>
+/// account may use. Of the Mac's Model settings page, the model and effort of Claude Code and
+/// Codex are on Roles; its Local page and each model's own settings aren't here yet: the Windows
+/// client has no route for them.</summary>
 internal sealed class ModelsView : DockPanel
 {
     private static readonly (string Id, string Name)[] Providers =
@@ -26,6 +27,8 @@ internal sealed class ModelsView : DockPanel
     private readonly DispatcherTimer soon = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly Dictionary<string, ModelChoice> chosen = [];
     private Models? models;
+    private Developers? developers;
+    private string? coding;
     private string? trouble;
     private bool busy;
     private bool unsent;
@@ -72,6 +75,7 @@ internal sealed class ModelsView : DockPanel
     {
         var (read, why) = await server.Read<Models>(() => server.Asks.Get("/v1/models"));
         (models, trouble) = (read ?? models, read is null ? why ?? "Aura is offline." : null);
+        developers = (await server.Read<Developers>(() => server.Asks.Get("/v1/developer"))).Value ?? developers;
         if (read is not null && !unsent && !busy)
         {
             Take(read);
@@ -161,13 +165,90 @@ internal sealed class ModelsView : DockPanel
         foot.Children.Add(saving);
         rows.Add(foot);
         page.Children.Add(Ui.Section("Roles", [.. rows]));
-        page.Children.Add(Ui.Section("Coding",
-            Ui.Row("Coding developer", Ui.Text(models.CodingEngine switch { "claude" => "Claude Code (your Claude plan)", "codex" => "Codex (your ChatGPT plan)", var other => other }, 13, dim: true),
-                "Code-change requests use this connected Developer account after Aura presents its approval card. They do not use an Anthropic cloud-chat model. Changing it from Windows isn't built yet.")));
+        page.Children.Add(Coding(models));
+        if (developers is not null)
+        {
+            page.Children.Add(Engines(developers));
+        }
         if (Providers.All(provider => Listed(models, provider.Id).Count == 0))
         {
             page.Children.Add(Ui.Warn("The server found no model. Install one inside the distro (for example: ollama pull qwen3:8b), then open this window again."));
         }
+    }
+
+    private StackPanel Coding(Models models)
+    {
+        var engine = new ComboBox { MinWidth = 240 };
+        engine.Items.Add(new ComboBoxItem { Content = "Claude Code (your Claude plan)", Tag = "claude" });
+        engine.Items.Add(new ComboBoxItem { Content = "Codex (your ChatGPT plan)", Tag = "codex" });
+        engine.SelectedIndex = models.CodingEngine == "codex" ? 1 : 0;
+        engine.SelectionChanged += async (_, _) =>
+        {
+            if (engine.SelectedItem is not ComboBoxItem { Tag: string name })
+            {
+                return;
+            }
+            var (saved, why) = await server.Read<Models>(() => server.Asks.ChooseCodingEngine(name));
+            (this.models, coding) = (saved ?? this.models, saved is null ? why ?? "Aura could not save the coding developer." : null);
+            Draw();
+        };
+        return Ui.Section("Coding",
+            Ui.Row("Coding developer", engine, "Code-change requests use this connected Developer account after Aura presents its approval card. They do not use an Anthropic cloud-chat model."),
+            coding is null ? null : Ui.Warn(coding));
+    }
+
+    private string? engineSaid;
+
+    /// <summary>The model and effort Claude Code and Codex run on for the chat. Saved on a pick.</summary>
+    private StackPanel Engines(Developers listed)
+    {
+        var rows = new List<UIElement?>();
+        foreach (var engine in listed.Engines)
+        {
+            var model = new ComboBox { MinWidth = 180, Margin = new Thickness(0, 0, 8, 0) };
+            foreach (var one in engine.Models)
+            {
+                model.Items.Add(new ComboBoxItem { Content = one.Label, Tag = one.Id });
+            }
+            model.SelectedIndex = engine.Models.ToList().FindIndex(one => one.Id == engine.Model);
+            var effort = new ComboBox { MinWidth = 110 };
+            foreach (var level in engine.Models.FirstOrDefault(one => one.Id == engine.Model)?.Efforts ?? [])
+            {
+                effort.Items.Add(new ComboBoxItem { Content = level, Tag = level });
+            }
+            effort.SelectedIndex = effort.Items.Cast<ComboBoxItem>().ToList().FindIndex(item => (string)item.Tag == engine.Effort);
+            async Task Pick(string id, string level)
+            {
+                // Neither box is live while a pick is sent: the other's pick would send what was shown before it.
+                model.IsEnabled = effort.IsEnabled = false;
+                var (saved, why) = await server.Read<DeveloperEngine>(() => server.Asks.ChooseDeveloperModel(engine.Name, id, level, "chat"));
+                engineSaid = saved is null ? why ?? "Aura could not save it." : $"{saved.Label} now runs on {saved.ModelLabel} · {saved.Effort}.";
+                await Load();
+            }
+            model.SelectionChanged += async (_, _) =>
+            {
+                if (model.SelectedItem is ComboBoxItem { Tag: string id } && engine.Models.FirstOrDefault(one => one.Id == id) is { } picked)
+                {
+                    // The same effort where the model offers it, else medium, else its first, as on the Mac.
+                    var level = picked.Efforts.Contains(engine.Effort) ? engine.Effort : picked.Efforts.Contains("medium") ? "medium" : picked.Efforts.FirstOrDefault() ?? engine.Effort;
+                    await Pick(id, level);
+                }
+            };
+            effort.SelectionChanged += async (_, _) =>
+            {
+                if (effort.SelectedItem is ComboBoxItem { Tag: string level })
+                {
+                    await Pick(engine.Model, level);
+                }
+            };
+            var picks = new StackPanel { Orientation = Orientation.Horizontal };
+            picks.Children.Add(model);
+            picks.Children.Add(effort);
+            rows.Add(Ui.Row(engine.Label, picks));
+        }
+        rows.Add(engineSaid is null ? null : Ui.Note(engineSaid));
+        rows.Add(Ui.Note("The jobs Aura gives Claude Code or Codex run on these. Create's model is chosen in the HOL Terminal. Each counts against your own plan."));
+        return Ui.Section("Claude Code and Codex (</>)", [.. rows]);
     }
 
     private StackPanel Role(Models models, string role)

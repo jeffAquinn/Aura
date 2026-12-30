@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -42,6 +43,51 @@ def test_container_argv_has_one_writable_host_mount_and_all_hardening_flags(tmp_
     assert "--privileged" not in command
     assert "--network host" not in command
     assert "readonly" not in command.split("target=/vault", 1)[1].split()[:1]
+
+
+def test_under_rootless_docker_the_container_runs_as_its_root_which_is_the_servers_own_user(tmp_path):
+    """Rootless Docker maps the container's root to the user the daemon runs as, and every other id to
+    one of that user's spare ids, which owns nothing. So the server's own uid, passed as it is to a
+    rootful daemon, can't write the Vault mount there (found on the PC, 2026-12-30)."""
+    manager = terminal(tmp_path)
+    usual, rootless = manager.argv("docker", "aura-hol-test"), manager.argv("docker", "aura-hol-test", rootless=True)
+    assert usual[usual.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    assert rootless[rootless.index("--user") + 1] == "0:0"
+    # Nothing else differs: the same limits, no capability, no way to gain one.
+    assert [arg for arg in usual if arg != f"{os.getuid()}:{os.getgid()}"] == [arg for arg in rootless if arg != "0:0"]
+    assert "--cap-drop ALL --security-opt no-new-privileges" in " ".join(rootless)
+
+
+def test_whether_docker_is_rootless_is_asked_of_the_daemon_each_time_and_anything_but_its_word_is_no(monkeypatch):
+    from aura.tools import sandbox
+
+    said: list = []
+    asked_with: list = []
+
+    def info(argv, **given):
+        assert argv[1:] == ["info", "--format", "{{json .SecurityOptions}}"]
+        asked_with.append(given["env"])
+        answer = said.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return subprocess.CompletedProcess(argv, answer[0], answer[1], "")
+
+    monkeypatch.setattr(sandbox.subprocess, "run", info)
+    rootless_daemon = (0, '["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]')
+    usual_daemon = (0, '["name=apparmor","name=seccomp,profile=builtin"]')
+    # Asked before every container: the same docker can reach another daemon the next time
+    # (its context changed), and a daemon run by root is never told to run a container as root.
+    said[:] = [rootless_daemon, usual_daemon, rootless_daemon]
+    assert [sandbox.rootless("docker") for _ in range(3)] == [True, False, True] and not said
+    # Asked with the environment the container is started with (none: the server's own), since
+    # DOCKER_HOST and DOCKER_CONTEXT there choose the daemon.
+    said[:] = [rootless_daemon]
+    assert sandbox.rootless("docker", {"PATH": "/bin", "HOME": "/home/x"}) and asked_with == [None, None, None, {"PATH": "/bin", "HOME": "/home/x"}]
+    # Only the daemon's own list, naming it exactly, is a yes.
+    said[:] = [(1, rootless_daemon[1]), subprocess.TimeoutExpired("docker", 15), OSError("gone"), (0, ""), (0, "name=rootless"),
+               (0, '["name=seccomp,profile=/opt/name=rootless.json"]'), (0, '["name=rootlesskit"]'), (0, '{"name=rootless": 1}'),
+               (0, '["name=rootless,extra"]')]
+    assert [sandbox.rootless("docker") for _ in range(9)] == [False] * 8 + [True]
 
 
 def test_terminal_output_uses_absolute_cursor_when_the_bounded_buffer_evicts(tmp_path):

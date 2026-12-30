@@ -1,0 +1,24 @@
+{
+  "name": "developer-model-refused",
+  "about": "A model the Developer doesn't offer is refused, and nothing changes.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/developer/claude/model",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": "no-such-model",
+      "effort": "medium",
+      "scope": "chat"
+    }
+  },
+  "response": {
+    "status": 422,
+    "content_type": "application/json",
+    "body": {
+      "error": "'no-such-model' isn't one of the models this Developer offers."
+    }
+  }
+}
