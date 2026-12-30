@@ -14,7 +14,7 @@ namespace Aura.Desktop;
 internal sealed class ChatView : Grid
 {
     /// <summary>The chat's text size, and the most lines the box shows before it scrolls (the Mac's 15).</summary>
-    private const double TextSize = 15;
+    private static double TextSize => Look.Now.TextSize;
     private const int MaxLines = 15;
 
     private readonly ConversationStore store;
@@ -44,6 +44,7 @@ internal sealed class ChatView : Grid
     private readonly TextBlock count = new() { FontSize = 11, FontFamily = Ui.Mono, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0), Visibility = Visibility.Collapsed };
     private readonly TextBlock noRoom = Ui.Text("", 12.5);
     private readonly TextBlock modelName = new() { FontSize = 11, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 0, 0) };
+    private Border composerBox = new();
     private readonly Button modelChip;
     private readonly Button structure;
     private readonly Button send;
@@ -100,6 +101,13 @@ internal sealed class ChatView : Grid
 
         // The view listens for as long as its store lives, shown or not.
         store.Changed += Changed;
+        // The look set in Settings shows at once, for as long as the view is on screen.
+        Loaded += (_, _) =>
+        {
+            Look.Changed -= Looks;
+            Look.Changed += Looks;
+        };
+        Unloaded += (_, _) => Look.Changed -= Looks;
         SizeChanged += (_, _) =>
         {
             if (cardScroll is not null)
@@ -128,8 +136,8 @@ internal sealed class ChatView : Grid
         // The text box draws nothing of its own: the rounded box around it is the field.
         var host = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ContentHost");
         input.Template = new ControlTemplate(typeof(TextBox)) { VisualTree = host };
-        input.Foreground = Ui.Primary;
-        input.CaretBrush = Ui.Primary;
+        input.Foreground = Look.Now.Text(mine: true);
+        input.CaretBrush = Look.Now.Text(mine: true);
         System.Windows.Automation.AutomationProperties.SetName(input, "Ask Aura");
         input.PreviewKeyDown += (_, key) =>
         {
@@ -181,10 +189,12 @@ internal sealed class ChatView : Grid
             Margin = new Thickness(12),
             Padding = new Thickness(8, 6, 6, 6),
             CornerRadius = new CornerRadius(18),
-            Background = Ui.UserBubble,
+            Background = Look.Now.Bubble(mine: true),
             BorderBrush = Ui.Line,
             BorderThickness = new Thickness(1),
         };
+        composerBox = box;
+        (input.FontFamily, placeholder.FontFamily) = (Look.Now.Family, Look.Now.Family);
         // In a narrower panel the text needs the room; Shift+Enter still works.
         box.SizeChanged += (_, _) => structure.Visibility = box.ActualWidth >= 400 ? Visibility.Visible : Visibility.Collapsed;
         box.MouseLeftButtonDown += (_, _) => input.Focus();
@@ -393,6 +403,19 @@ internal sealed class ChatView : Grid
 
     private bool CanSend => !store.Running && store.Waiting is null && !store.Unsure && Draft.Length > 0 && (Limit is not { } limit || input.Text.Length <= limit);
 
+    /// <summary>Settings changed how the chat looks: every line is drawn again, and the box takes the new size.</summary>
+    private void Looks()
+    {
+        var look = Look.Now;
+        (input.FontSize, input.FontFamily, input.MaxHeight) = (look.TextSize, look.Family, look.TextSize * 1.35 * MaxLines + 12);
+        (placeholder.FontSize, placeholder.FontFamily) = (look.TextSize, look.Family);
+        composerBox.Background = look.Bubble(mine: true);
+        (input.Foreground, input.CaretBrush) = (look.Text(mine: true), look.Text(mine: true));  // what is typed reads on the box as it does on the bubble
+        lines.Children.Clear();
+        shown.Clear();
+        Draw();
+    }
+
     private async void Say()
     {
         if (!CanSend)
@@ -565,7 +588,8 @@ internal sealed class ChatView : Grid
     /// plain lines.</summary>
     private static (FrameworkElement Box, TextBlock Text) Bubble(Shown line)
     {
-        var text = new TextBlock { Text = line.Text.TrimEnd(), TextWrapping = TextWrapping.Wrap, FontSize = TextSize };  // a model often ends on blank lines
+        var look = Look.Now;
+        var text = new TextBlock { Text = line.Text.TrimEnd(), TextWrapping = TextWrapping.Wrap, FontSize = TextSize, FontFamily = look.Family };  // a model often ends on blank lines
         var copy = new MenuItem { Header = "Copy Message" };
         copy.Click += (_, _) => Ui.Copy(text.Text);
         var menu = new ContextMenu { Items = { copy } };
@@ -573,7 +597,7 @@ internal sealed class ChatView : Grid
         {
             text.FontSize = line.Kind == "trouble" ? TextSize * 0.92 : 12.5;
             text.Foreground = line.Kind == "trouble" ? Ui.Wait : Ui.Dim;
-            text.Margin = new Thickness(38, line.Kind == "trouble" ? 6 : 1, 8, line.Kind == "trouble" ? 6 : 1);
+            text.Margin = new Thickness(look.AvatarPoints + 8, line.Kind == "trouble" ? 6 : 1, 8, line.Kind == "trouble" ? 6 : 1);
             text.ContextMenu = menu;
             return (text, text);
         }
@@ -581,15 +605,17 @@ internal sealed class ChatView : Grid
         var bubble = new Border
         {
             Child = text,
-            Padding = new Thickness(14, 9, 14, 9),
+            Padding = new Thickness(look.Padding, Math.Max(6, look.Padding - 5), look.Padding, Math.Max(6, look.Padding - 5)),
             CornerRadius = new CornerRadius(16),
-            Background = mine ? Ui.UserBubble : Ui.AuraBubble,
-            BorderBrush = Ui.Line,
-            BorderThickness = new Thickness(1),
+            Background = look.Bubble(mine),  // no outline, as on the Mac
             ContextMenu = menu,
         };
+        if (look.OwnText(mine) is { } colour)
+        {
+            text.Foreground = colour;  // otherwise the theme's own, which follows light and dark
+        }
         var row = new DockPanel { Margin = new Thickness(0, 5, 0, 5), HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left, LastChildFill = true };
-        var portrait = Ui.Portrait(28, aura: !mine);
+        var portrait = Ui.Portrait(look.AvatarPoints, aura: !mine);
         portrait.Margin = new Thickness(0, 0, 8, 0);
         DockPanel.SetDock(portrait, Dock.Left);
         row.Children.Add(portrait);

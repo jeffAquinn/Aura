@@ -240,6 +240,17 @@ internal static class Ui
                 VerticalAlignment = VerticalAlignment.Center,
             };
         }
+        if (!aura && Look.Now.Picture() is { } own)
+        {
+            return new Border
+            {
+                Width = size,
+                Height = size,
+                CornerRadius = new CornerRadius(size / 2),
+                Background = new ImageBrush(own) { Stretch = Stretch.UniformToFill },
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+        }
         var mark = aura
             ? new TextBlock { Text = "✦", FontSize = size * 0.56, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Brushes.White }
             : Glyph(IconPerson, size * 0.5);
@@ -256,6 +267,111 @@ internal static class Ui
             Child = mark,
             VerticalAlignment = VerticalAlignment.Center,
         };
+    }
+
+    /// <summary>A section of a form, as the Mac's grouped forms: a small heading over a rounded card.</summary>
+    public static StackPanel Section(string title, params UIElement?[] body)
+    {
+        var inside = new StackPanel();
+        foreach (var one in body)
+        {
+            if (one is not null)
+            {
+                inside.Children.Add(one);
+            }
+        }
+        var all = new StackPanel { Margin = new Thickness(0, 0, 0, 18) };
+        var head = Text(title, 12.5, dim: true, bold: true);
+        head.Margin = new Thickness(4, 0, 0, 6);
+        all.Children.Add(head);
+        all.Children.Add(new Border { Child = inside, Padding = new Thickness(14, 10, 14, 12), CornerRadius = new CornerRadius(10), Background = Surface, BorderBrush = Line, BorderThickness = new Thickness(1) });
+        return all;
+    }
+
+    /// <summary>The card's inner panel, to add rows to later.</summary>
+    public static StackPanel Body(StackPanel section) => (StackPanel)((Border)section.Children[1]).Child;
+
+    /// <summary>One row of a form: what it is at the left, its control at the right, and a note under both.</summary>
+    public static FrameworkElement Row(string label, UIElement? control, string? note = null)
+    {
+        var line = new DockPanel { LastChildFill = true };
+        if (control is FrameworkElement right)
+        {
+            right.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(right, Dock.Right);
+            line.Children.Add(right);
+        }
+        var name = Text(label, 13.5);
+        name.VerticalAlignment = VerticalAlignment.Center;
+        name.Margin = new Thickness(0, 0, 12, 0);
+        line.Children.Add(name);
+        var all = new StackPanel { Margin = new Thickness(0, 5, 0, 5) };
+        all.Children.Add(line);
+        if (note is { Length: > 0 })
+        {
+            all.Children.Add(Note(note));
+        }
+        return all;
+    }
+
+    public static TextBlock Note(string text)
+    {
+        var note = Text(text, 12, dim: true);
+        note.Margin = new Thickness(0, 3, 0, 3);
+        return note;
+    }
+
+    /// <summary>A line that says something needs the person's attention.</summary>
+    public static TextBlock Warn(string text)
+    {
+        var note = Text(text, 12.5);
+        note.Foreground = Wait;
+        note.Margin = new Thickness(0, 3, 0, 3);
+        return note;
+    }
+
+    /// <summary>A small button for a row of a form.</summary>
+    public static Button Small(string text, Action pressed)
+    {
+        var button = new Button { Content = text, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(6, 0, 0, 0), FontSize = 12.5 };
+        button.Click += (_, _) => pressed();
+        return button;
+    }
+
+    /// <summary>A thin line between two rows of one card.</summary>
+    public static Border Rule() => new() { Height = 1, Background = Line, Margin = new Thickness(0, 6, 0, 6) };
+
+    /// <summary>A slider with its value written beside it, as the Mac's. The change is told once the
+    /// person lets go or steps it with the keys, not at every point on the way.</summary>
+    public static FrameworkElement Slide(double least, double most, double step, double now, Func<double, string> written, Action<double> changed)
+    {
+        var value = Text(written(now), 12, dim: true);
+        value.Width = 46;
+        value.TextAlignment = TextAlignment.Right;
+        value.VerticalAlignment = VerticalAlignment.Center;
+        var slider = new Slider { Minimum = least, Maximum = most, TickFrequency = step, IsSnapToTickEnabled = true, SmallChange = step, LargeChange = step, Value = now, Width = 170, VerticalAlignment = VerticalAlignment.Center };
+        var told = now;
+        void Tell()
+        {
+            if (slider.Value != told)
+            {
+                told = slider.Value;
+                changed(told);
+            }
+        }
+        slider.ValueChanged += (_, _) =>
+        {
+            value.Text = written(slider.Value);
+            if (!slider.IsMouseCaptureWithin)
+            {
+                Tell();
+            }
+        };
+        slider.LostMouseCapture += (_, _) => Tell();
+        var all = new StackPanel { Orientation = Orientation.Horizontal };
+        all.Children.Add(slider);
+        all.Children.Add(value);
+        return all;
     }
 
     /// <summary>Text the person can select and copy, and can't change.</summary>

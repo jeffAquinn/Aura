@@ -51,6 +51,15 @@ public sealed class Requests(string token)
     public Request SwitchChat(string connectionId, bool enabled, string channel) =>
         new("PUT", $"/v1/connections/{Named(connectionId)}/chat", Headers(body: true), JsonSerializer.Serialize(new { enabled, channel = Channel(channel) }));
 
+    /// <summary>Ask a connection whether its sign-in still works. The answer is the connection as it then is.</summary>
+    public Request CheckConnection(string connectionId) => Post($"/v1/connections/{Named(connectionId)}/check", new { });
+
+    /// <summary>Sign Aura out of a connection.</summary>
+    public Request Disconnect(string connectionId) => Post($"/v1/connections/{Named(connectionId)}/disconnect", new { });
+
+    /// <summary>Ask Anthropic, with the key the server holds, which cloud models the account may use.</summary>
+    public Request SyncCloudModels() => Post("/v1/models/sync-cloud", new { });
+
     public Request Change(string id) => Get($"/v1/changes/{Named(id)}");
 
     public Request FlagChange(string id, string note) => Post($"/v1/changes/{Named(id)}/flag", new { note });

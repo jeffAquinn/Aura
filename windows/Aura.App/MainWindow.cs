@@ -129,18 +129,25 @@ internal sealed class MainWindow : Window
     {
         var all = new DockPanel();
         // Items here have no "…" at the end, including ones added later (the user, 2026-12-21).
+        // The Mac's order and words. Its other items (Setup help, Workshop, HOL Terminal, Workstation,
+        // Onion of Understanding, Moments, Read Aloud, Observer, Audit Log) join as each is built: an
+        // item that would open nothing isn't shown.
+        void Models() => Open("Models", () => new ModelsView(server, keys), 900, 640);
+        void Connections() => Open("Connections", () => new ConnectionsView(server), 900, 700);
+        void Permissions() => Open("Permissions", () => new PermissionsView(server), 720, 760);
+        void OwnerCheck() => Open("Owner check", () => new OwnerCheckView(new HelloKey()), 760, 680, again: false);
+        void Settings() => Open("Settings", () => new SettingsView(server, keys, new(Models, Connections, Permissions, OwnerCheck)), 470, 760, again: false);
         header = new HeaderView(conversation, chats, () => Explore("Chats"),
         [
-            new("Permissions", () => Open("Permissions", () => new PermissionsView(server), 720, 640)),
-            new("Models", () => Open("Models", () => new ModelsView(server), 760, 520)),
-            new("Keys", () => Open("Keys", () => new KeysView(keys), 720, 520, again: false)),
+            new("Settings", Settings),
+            new("Models", Models),
             null,
-            new("Changes", () => Open("Changes", () => new ChangesView(server), 1040, 680)),
-            new("Sites", () => Open("Sites", () => new SitesView(server), 640, 520)),
-            new("Owner check and lost-key recovery", () => Open("Owner check", () => new OwnerCheckView(new HelloKey()), 760, 680, again: false)),
-            new("Status and settings", () => Open("Status and settings", () => new MoreView(server), 820, 620)),
+            new("Connections", Connections),
+            new("Permissions", Permissions),
             null,
             new("Vault in Explorer", () => Explore()),
+            new("Changes", () => Open("Changes", () => new ChangesView(server), 1040, 680)),
+            null,
             new("Restart Aura Server", Restart),
         ]);
         DockPanel.SetDock(header, Dock.Top);
@@ -159,7 +166,7 @@ internal sealed class MainWindow : Window
         {
             _ = chats.Load();
             _ = Watch();  // the header's "Working" ends with the turn, not at the next look
-        }, () => Open("Models", () => new ModelsView(server), 760, 520));
+        }, Models);
         all.Children.Add(chat);
         root.Children.Clear();
         root.Children.Add(all);
@@ -183,12 +190,14 @@ internal sealed class MainWindow : Window
             open.Activate();
             return;
         }
-        var window = new Window { Title = $"Aura · {name}", Owner = this, Icon = Icon, Width = width, Height = height, MinWidth = 420, MinHeight = 320, WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = make() };
+        var window = new Window { Title = $"Aura {name}", Owner = this, Icon = Icon, Width = width, Height = Math.Min(height, SystemParameters.WorkArea.Height - 40), MinWidth = 420, MinHeight = 360, WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = make() };
         window.Closed += (_, _) =>
         {
             panels.Remove(name);
             _ = chat?.Refresh();
         };
+        // What another window changed (a site, a permission, the models) shows when Settings comes forward again.
+        window.Activated += (_, _) => _ = (window.Content as SettingsView)?.Load();
         panels[name] = window;
         window.Show();
     }

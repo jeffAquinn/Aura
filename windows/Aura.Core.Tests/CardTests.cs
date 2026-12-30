@@ -341,6 +341,19 @@ public sealed class CardTests
     }
 
     [TestMethod]
+    public void TheRequestsThatCheckAndLeaveAConnectionAndSyncTheCloudModelsAreTheOnesRecorded()
+    {
+        Same(Contract.Named("connection-check-refused").Request, App.CheckConnection("google"), "connection-check-refused");
+        Same(Contract.Named("connection-disconnect").Request, App.Disconnect("google"), "connection-disconnect");
+        Same(Contract.Named("models-sync-refused").Request, App.SyncCloudModels(), "models-sync-refused");
+        foreach (var id in new[] { "", "..", "google/check", "a b" })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => App.CheckConnection(id), id);
+            Assert.ThrowsExactly<ArgumentException>(() => App.Disconnect(id), id);
+        }
+    }
+
+    [TestMethod]
     public void TheRequestsForTheSitesTheMessagesAndTheChangesAreTheOnesRecorded()
     {
         static JsonElement With(string name) => JsonDocument.Parse(Contract.Named(name).Request.GetRawText().Replace("<id>", "c-0ffee")).RootElement;
