@@ -232,6 +232,21 @@ test = "tests/test_lineage_plans.py::test_a_hold_that_reaches_a_plans_conversati
 "replan" = "write"
 "review_step" = "grant"
 
+[surface.creations]
+authority = "the conversation's own model, for the record of what the user is making; the server for what shipped"
+input = "a project's name, mode, decided and next sentences; a works sentence and the file or cycle that shows it"
+disclosure = "the record, in the prompt of a chat or Create session about that project, and in the panel"
+cancel = "before storing, and before the record is put into a prompt"
+trace = "creation to every chat and session that wrote it or was shown it"
+stop = "nothing runs: a record"
+coverage = "covered"
+hold = "CreationStore.held, CreationStore.shown and CreationStore.keep: a creation a hold reaches is shown to no model, takes no entry, and is told of in no new chat; whoever is shown it is linked from it, so a hold reaches what they write next"
+test = "tests/test_creations.py::test_a_hold_on_one_chat_keeps_the_creation_out_of_another_and_reaches_what_that_one_wrote; tests/test_keep_journey.py::test_a_held_project_takes_no_new_entry_through_the_tool"
+[surface.creations.http]
+"GET /v1/creations/current" = "response"
+[surface.creations.tools]
+"keep_journey" = "write"
+
 [surface.approval]
 authority = "user or delegated decision under existing limits"
 input = "pending request, approved diff or stop"

@@ -21,7 +21,7 @@ import json
 import re
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -384,6 +384,24 @@ class StateStore:
         with self.tx() as db:
             return db.execute(f"UPDATE records SET state = ?, updated = ? WHERE kind = ? AND id = ? AND state IN ({marks})",
                               (to_state, now(), kind, record_id, *allowed)).rowcount == 1  # fmt: skip
+
+    def change_record(self, kind: str, record_id: str,
+                      change: Callable[[str, dict[str, Any]], tuple[str, dict[str, Any]]]) -> tuple[str, dict[str, Any]]:
+        """Read a record, change it and write it back in one transaction, so two writers can't erase
+        each other's part of it. `change` is given (state, data) and returns what to store. When it
+        raises, nothing is written and the error passes on. KeyError when there is no such record.
+
+        `tx()` begins a transaction every time it is entered, so `record` and `put_record` can't be
+        used inside one another: the read and the write here are plain SQL in a single `tx()`.
+        `change` runs with the store's lock held: it must not read a file or wait on anything."""
+        with self.tx() as db:
+            row = db.execute("SELECT state, data FROM records WHERE kind = ? AND id = ?", (kind, record_id)).fetchone()
+            if row is None:
+                raise KeyError(record_id)
+            state, data = change(row["state"], json.loads(row["data"]))
+            db.execute("UPDATE records SET state = ?, data = ?, updated = ? WHERE kind = ? AND id = ?",
+                       (state, json.dumps(data, ensure_ascii=False, default=str), now(), kind, record_id))
+            return state, data
 
     def replace_record(self, kind: str, record_id: str, state: str, data: dict[str, Any], version: int) -> bool:
         """Compare-and-set on a whole record: write `data` (whose "version" is `version` + 1) only if

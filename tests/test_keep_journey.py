@@ -1,0 +1,268 @@
+"""Stage J, ticket J2: keep_journey, Aura's one tool for the record of what the user is making
+(src/aura/tools/journey.py). Synthetic data only."""
+
+from __future__ import annotations
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from test_lineage import app, owner, sha  # noqa: F401
+
+from aura import creations as cr
+from aura import lineage as lin
+from aura.audit import AuditLog
+from aura.capabilities import BY_NAME
+from aura.creations import CreationStore
+from aura.lineage import holder
+from aura.state import StateStore
+from aura.tools import NEEDS_APPROVAL
+from aura.tools.journey import NO_CONVERSATION, NONE_YET, journey_tools
+
+CHAT = holder("thread", "chat-1")
+
+
+class Flags:
+    private = False
+    cloud = False
+
+
+@pytest.fixture
+def kit(tmp_path):
+    store = CreationStore(StateStore(tmp_path / "state.sqlite"), AuditLog(tmp_path / "audit.jsonl"))
+    flags = Flags()
+    (tool,) = journey_tools(store, tmp_path / "vault", None, lambda messages: flags.private, lambda: flags.cloud)
+    return store, flags, lambda **args: tool.func(state={"messages": []}, **args)
+
+
+def test_it_asks_on_no_card_and_reads_nothing_private():
+    row = BY_NAME["keep_journey"]
+    assert "keep_journey" not in NEEDS_APPROVAL and row.floor == "none" and row.egress == "none" and not row.private
+
+
+def test_the_first_answer_begins_a_project_and_later_calls_add_to_it(kit):
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        assert call(decided=["Five rooms"]) == NONE_YET  # nothing to add to, and no name to begin one
+        said = call(begin="Dungeon", mode="make")
+        assert "'Dungeon'" in said and "Mode: make" in said
+        said = call(decided=["Seen from above", "Five rooms"], next="Does losing send you to the start?")
+    game = store.of_chat("chat-1")
+    assert (game.name, game.mode, game.chats) == ("Dungeon", "make", ["chat-1"])
+    assert "  1. Seen from above" in said and "  2. Five rooms" in said and "Next: Does losing" in said
+
+
+def test_a_decision_is_replaced_or_taken_back_by_its_number(kit):
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="Dungeon", decided=["Seen from above", "Five rooms"])
+        said = call(replace={"1": "A small window with pictures"}, take_back=[2])
+        assert "  1. A small window with pictures" in said and "Five rooms" not in said
+        assert "no decision number 7" in call(replace={"7": "x"})
+        assert "decision numbers" in call(replace={"first": "x"})
+        assert 'mode is "make" or "learn"' in call(mode="teach")
+    game = store.of_chat("chat-1")
+    assert [w["text"] for w in game.decided[0].was] == ["Seen from above"]
+    assert [e.text for e in game.taken_back] == ["Five rooms"]
+
+
+def test_another_conversation_picks_a_project_up_by_its_name(kit):
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="The farm book", mode="learn", decided=["For ages 8 to 12"])
+    with lin.acting_for(holder("thread", "chat-2")):
+        said = call(project="the farm BOOK", decided=["Ten chapters"])
+    book = store.named("The farm book")
+    assert book.chats == ["chat-1", "chat-2"] and "Mode: learn" in said and "  2. Ten chapters" in said
+    assert len(store.all()) == 1
+
+
+def test_a_conversation_about_one_project_isnt_moved_to_another_unless_it_says_switch(kit):
+    store, _, call = kit
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Dungeon")
+    with lin.acting_for(CHAT):
+        call(begin="The farm book")
+        assert "already about the project 'The farm book'" in call(project="Dungeon", decided=["Five rooms"])
+        assert store.named("Dungeon").decided == []
+        assert "'Dungeon'" in call(project="Dungeon", decided=["Five rooms"], switch=True)
+        assert store.of_chat("chat-1").name == "Dungeon"
+
+
+def test_a_second_project_in_a_chat_never_writes_over_the_first(kit):
+    # Code review, 2026-12-31: "A new name begins one", and with a project already there the call
+    # renamed it and added the new project's mode and decisions to it.
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="Dungeon", mode="make", decided=["Five rooms"])
+        said = call(begin="The farm book", mode="learn", decided=["For ages 8 to 12"])
+        assert "already has a project" in said and "`switch`" in said
+        game = store.of_chat("chat-1")
+        assert (game.name, game.mode, [e.text for e in game.decided]) == ("Dungeon", "make", ["Five rooms"])
+        assert len(store.all()) == 1
+        call(begin="The farm book", mode="learn", decided=["For ages 8 to 12"], switch=True)
+    assert store.of_chat("chat-1").name == "The farm book" and store.named("Dungeon").mode == "make"
+    assert [e.text for e in store.named("Dungeon").decided] == ["Five rooms"]  # the first is kept as it was
+
+
+def test_a_project_is_renamed_only_by_rename_and_a_name_in_use_begins_nothing(kit):
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="Dungeon")
+        assert "'Dungeon Crawl'" in call(rename="Dungeon Crawl")
+        assert store.of_chat("chat-1").name == "Dungeon Crawl" and len(store.all()) == 1
+        assert "not both" in call(begin="A", project="B")
+    with lin.acting_for(holder("thread", "chat-2")):
+        assert "already a project called 'dungeon crawl'" in call(begin="dungeon crawl")
+    assert len(store.all()) == 1
+
+
+def test_a_name_that_misses_begins_nothing_and_says_which_names_there_are(kit):
+    # Code review, 2026-12-31: a near miss silently began a second, empty project, and the record the
+    # user meant was never found again.
+    store, _, call = kit
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Build wc.py; done when it counts words")
+    with lin.acting_for(CHAT):
+        said = call(project="Build wc.py", decided=["It counts hyphenated words as one"])
+    assert "No project is called 'Build wc.py'" in said and '"Build wc.py; done when it counts words"' in said
+    assert len(store.all()) == 1 and store.of_chat("chat-1") is None and store.all()[0].decided == []
+
+
+def test_the_answer_to_a_miss_never_lists_a_name_that_stays_on_this_mac(kit):
+    # Aura's finding 1 on packet 39: on a local model the list held such names, and the answer stays in
+    # the chat's history, which may go to another model.
+    _, flags, call = kit
+    flags.private = True
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="About the clinic letter")
+    flags.private = False
+    with lin.acting_for(holder("thread", "chat-3")):
+        call(begin="Dungeon")
+    for cloud in (False, True):
+        flags.cloud = cloud
+        with lin.acting_for(CHAT):
+            said = call(project="The clinic book")
+        assert "clinic letter" not in said and '"Dungeon"' in said
+
+
+def test_outside_a_conversation_it_keeps_nothing(kit):
+    store, _, call = kit
+    assert call(begin="Dungeon") == NO_CONVERSATION
+    with lin.acting_for(holder("plan", "p-1")):
+        assert call(begin="Dungeon") == NO_CONVERSATION
+    assert store.all() == []
+
+
+def test_what_is_written_after_a_private_read_stays_on_this_mac(kit):
+    # Aura's condition on ruling B, and ruling D. Fails if `local` is no longer set from `private`.
+    store, flags, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="The farm book", decided=["For ages 8 to 12"])
+        flags.private = True
+        call(decided=["The clinic letter goes in chapter nine"], next="Name the doctor?")
+        flags.private, flags.cloud = False, True
+        said = call(mode="learn")
+    book = store.of_chat("chat-1")
+    assert [e.local for e in book.decided] == [False, True] and book.next_local
+    assert "clinic letter" not in said and "Name the doctor" not in said  # the answer to a cloud model leaves them out
+    assert "1 more are on record" in said and "  1. For ages 8 to 12" in said
+    flags.cloud = False
+    with lin.acting_for(CHAT):
+        # Nor to a local one: the answer stays in the history, which may go to another model later.
+        assert "clinic letter" not in call(mode="learn")
+
+
+def test_the_brain_counts_the_turn_and_any_earlier_private_read_of_the_conversation(app):  # noqa: F811
+    # Code review, 2026-12-31: a private read with no plan running leaves the conversation's mark at
+    # "read", not "tainted", and a new message begins a new turn. "Put the diagnosis in chapter nine",
+    # one turn after the mail was read, was written unmarked and went into Trinity's prompt.
+    _, aura = app
+    box = aura.toolbox
+    read = [HumanMessage("what does my mail say"), AIMessage("", tool_calls=[{"name": "gmail_read", "args": {}, "id": "1"}]),
+            ToolMessage("...", name="gmail_read", tool_call_id="1")]
+    assert box.journey_private(read) is True
+    assert box.journey_private([HumanMessage("make me a game")]) is False
+    aura._note_read("your mail")  # as an ordinary private read does, with no plan running
+    assert aura._conversation_taint() is None and aura._conversation_read() == "your mail"
+    assert box.journey_private([*read, AIMessage("It says..."), HumanMessage("put the diagnosis in chapter nine")]) is True
+    assert "keep_journey" in {tool.name for tool in box.tools}
+
+
+# ── "Written": a works entry is marked by what the records show, never by what the call says ──
+
+
+def test_a_file_this_conversation_wrote_shows_a_works_entry_as_written(app):  # noqa: F811
+    _, aura = app
+    box = aura.toolbox
+    vault, records, store = box.vault, box.lineage, box.creations
+    tool = next(t for t in box.tools if t.name == "keep_journey")
+    records.begin(CHAT)
+    (vault.root / "Books").mkdir()
+    chapter, other = vault.root / "Books/ch1.md", vault.root / "Books/ch2.md"
+    chapter.write_text("Chapter one\n")
+    other.write_text("Someone else's chapter\n")
+    records.wrote(CHAT, chapter, sha(b"Chapter one\n"))
+
+    def call(**args):
+        return tool.func(state={"messages": []}, **args)
+
+    with lin.acting_for(CHAT):
+        call(begin="The farm book", works=[
+            {"text": "Chapter one is drafted", "file": "Books/ch1.md"},
+            {"text": "Chapter two is drafted", "file": "Books/ch2.md"},  # exists, but this conversation didn't write it
+            {"text": "Chapter three is drafted", "file": "Books/ch3.md"},  # isn't there
+            {"text": "The outline is settled"},
+            {"text": "A file outside the Vault", "file": "../../etc/hosts"},
+        ])
+    works = store.view(store.of_chat(aura.chat_key()).id)["works"]
+    assert [(w["evidence"], w["ref"]) for w in works] == [
+        (cr.FILE, "Books/ch1.md"), (cr.SAID, ""), (cr.SAID, ""), (cr.SAID, ""), (cr.SAID, "")]
+    # A file changed since it was written no longer counts for a new entry: the bytes aren't the ones on record.
+    chapter.write_text("Chapter one, rewritten by hand\n")
+    with lin.acting_for(CHAT):
+        call(works=[{"text": "Chapter one is polished", "file": "Books/ch1.md"}])
+    assert store.view(store.of_chat(aura.chat_key()).id)["works"][-1]["evidence"] == cr.SAID
+
+
+def test_no_call_can_mark_its_own_entry_as_checked(kit):
+    # The tool has no way to say "a check passed": only the server writes those (ticket J3).
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="Dungeon", works=[{"text": "All tests pass and it works"}])
+    assert [e.evidence for e in store.of_chat("chat-1").works] == [{"kind": cr.SAID}]
+    import inspect
+
+    from aura.tools import journey
+
+    assert "CHECK" not in inspect.getsource(journey) and "SHIPPED" not in inspect.getsource(journey)
+
+
+def test_a_held_project_takes_no_new_entry_through_the_tool(app, owner):  # noqa: F811
+    _, aura = app
+    box = aura.toolbox
+    tool = next(t for t in box.tools if t.name == "keep_journey")
+    box.lineage.begin(CHAT)
+    (box.vault.root / "letter.md").write_text("SOURCE-MARK\n")
+    box.lineage.read(CHAT, box.vault.root / "letter.md", sha(b"SOURCE-MARK\n"))
+    with lin.acting_for(CHAT):
+        tool.func(state={"messages": []}, begin="The farm book", decided=["The letter goes in chapter two"])
+    owner.flag(box.vault.root / "letter.md")
+    with lin.acting_for(CHAT):
+        assert tool.func(state={"messages": []}, decided=["Something new"]) == cr.HELD
+    assert len(box.creations.of_chat(aura.chat_key()).decided) == 1
+
+
+def test_a_local_model_that_was_shown_what_stays_here_writes_what_stays_here(kit):
+    # Code review of the record, 2026-12-31: a model shown a private sentence in its prompt may reword
+    # it in a later turn that read nothing private. Fails if the tool stops asking has_local().
+    store, flags, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="The farm book")
+        flags.private = True
+        call(decided=["The clinic letter goes in chapter nine"])
+        flags.private = False  # a later turn, on a local model that sees that entry in its prompt
+        call(decided=["Chapter nine opens at the clinic door"])
+    assert [e.local for e in store.of_chat("chat-1").decided] == [True, True]
+    flags.cloud = True  # a cloud model was never shown it, so what it writes isn't marked
+    with lin.acting_for(CHAT):
+        call(decided=["Ten chapters"])
+    assert [e.local for e in store.of_chat("chat-1").decided] == [True, True, False]

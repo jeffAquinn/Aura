@@ -998,6 +998,37 @@ def turn_step(events: Iterator[Event], actor: str, holder: str | None = None) ->
 KEEPALIVE = 20.0  # seconds: a comment line while a long tool works (the app gives up after 300 s of silence)
 
 
+def written_now(vault_root: Path, digest: str, path: str) -> str:
+    """Stage J: how a file that showed a "works" entry stands now: "as written", "changed" or "gone".
+    Its bytes are hashed and compared with the digest on record, and never read into anything."""
+    try:
+        target = (vault_root / path).resolve()
+        if not path or not target.is_relative_to(vault_root.resolve()) or not target.is_file():
+            return "gone"
+        return "as written" if digest and hashlib.sha256(target.read_bytes()).hexdigest() == digest else "changed"
+    except OSError:
+        return "gone"
+
+
+def journey_chat(aura: Any, conversation: str | None) -> tuple[str, str]:
+    """Stage J: the chat a starting Create session takes its project from, checked: (the chat, "")
+    when it may be used, ("", why) when it may not, ("", "") when none was named. The chat must be
+    the open conversation, and no hold may reach it or the project it is about (Aura's point 3 on
+    revision 3 of journey-view-design.md)."""
+    if not conversation:
+        return "", ""
+    chat = aura.chat_key()  # the id a project knows the open chat by; the app may name it by either
+    if conversation not in (aura.thread_id, chat):
+        return "", "the chat it was started from isn't the open conversation."
+    if aura._held():
+        return "", "the chat it was started from is on hold."
+    creations = getattr(aura.toolbox, "creations", None)
+    found = creations.of_chat(chat) if creations is not None else None
+    if found is not None and creations.held(found.id):
+        return "", "the project this chat is about is on hold."
+    return chat, ""
+
+
 def stream_turn(
     events: Iterator[Event], lifecycle: Lifecycle, turn: Turn, keeper: Keeper, check_cold: bool,
     masker: Masker = PATTERNS_ONLY, selected_model: ModelChoice | None = None,
@@ -1536,6 +1567,9 @@ class HolStartIn(BaseModel):
     belief: Literal["low", "medium", "high", "the_one"] = "low"
     # Choice 1's confirmed blueprint (hol-blueprint-design.md): only its skills are installed.
     blueprint: HolBlueprintIn | None = None
+    # Stage J: the chat the blueprint was confirmed in. The session takes that chat's project, or one is
+    # made from the blueprint's goal. Checked here before it is used; a missing one makes a project too.
+    conversation: str | None = Field(default=None, max_length=64)
     # Trinity's adviser for Neo's consults (create-full-cycle-design.md, P11): the model picked in
     # ChatView at launch, which the Launch card named. Fixed for the session; None: no consults.
     adviser: ModelChoiceIn | None = None
@@ -1918,6 +1952,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         return aura.toolbox.state.get_meta("chat:mac") or aura.thread_id
 
     chat_lock = threading.RLock()  # one save, or one change of chat, at a time: a save never mixes two chats
+    aura.toolbox.journey_chat = chat_id  # stage J: a project knows a chat by the id it is saved under
 
     def save_chat() -> bool:
         """Save the open chat. False if it couldn't be: then don't leave it."""
@@ -2767,6 +2802,22 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 files.append({"path": path, "status": "refused", "reason": f"It couldn't be copied: {e}"})
         return {"files": files}
 
+    @app.get("/v1/creations/current")
+    def current_creation(conversation: str | None = None) -> dict:
+        """Stage J: the project a conversation is about, for the panel beside the chat, or none. The
+        open conversation's when none is named. It is the user's own view, so entries that stay on this
+        Mac are in it; a project a hold reaches answers held with no entries, as a held plan does."""
+        store = getattr(aura.toolbox, "creations", None)
+        chat = aura.chat_key() if conversation in (None, "", aura.thread_id) else conversation
+        found = store.of_chat(chat) if store is not None else None
+        if found is None:
+            return {"creation": None}
+        view = store.view(found.id)
+        for entry in view["works"]:  # a written file is looked at now: it may have changed since, or gone
+            digest = entry.pop("digest", "")  # the panel is told how the file stands, never its digest
+            entry["file"] = written_now(aura.toolbox.vault.root, digest, entry["ref"]) if entry["evidence"] == "file" else ""
+        return {"creation": view}
+
     @app.get("/v1/plans/active")
     def active_plan() -> dict:
         """The running plan, for the app's progress line (docs/orchestration.md T5), or none."""
@@ -2911,6 +2962,11 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     hol_agent.forget_earlier_chat()  # the deleted chat's Create turns go with it
                     aura.toolbox.state.set_meta("chat:mac", aura.thread_id)
                 archive.delete(body.id)
+                if (creations := getattr(aura.toolbox, "creations", None)) is not None:
+                    try:  # stage J: the chat's link goes; the project's entries stay, they are the project's
+                        creations.forget_chat(body.id)
+                    except (OSError, sqlite3.Error):
+                        log.warning("couldn't take the deleted chat out of its project's record", exc_info=True)
                 try:
                     aura.toolbox.state.delete_record(aura.CHAT_MARK, body.id)
                 except (OSError, sqlite3.Error):  # a mark with no chat does no harm
@@ -3385,6 +3441,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         aura.toolbox.audit.record("hol_orphan_sessions_not_cleared", error_type=type(error).__name__)
     hol_agent.reading = aura.toolbox.reading  # Neo and Trinity read pages through it (spec T5/T6)
     hol_agent.search = aura.toolbox.search  # Trinity's session searches through it, each search on a card
+    hol_agent.creations = getattr(aura.toolbox, "creations", None)  # stage J: each session's project record
     # S2's per-call sandboxes, when Docker Sandboxes is installed (docker-sandboxes-s3.md). Neo's tool stays
     # off unless settings.sandbox_tool is on; a journal left by an earlier run is recovered either way, on
     # its own thread, after the folders above were pruned (a folder holding a journal is never pruned).
@@ -3621,11 +3678,17 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 return _error(409, hol_start_diagnostic("container-start"))
             try:
                 if body.engine is not None:
+                    chat, chat_problem = journey_chat(aura, body.conversation)
                     prepared["output"] += hol_agent.start(terminal["id"], name, prepared["prompt"], body.engine,
                                                             Path(prepared["working_directory"]), belief=body.belief,
-                                                            blueprint=blueprint, adviser=adviser)
+                                                            blueprint=blueprint, adviser=adviser,
+                                                            # named only when there is one: a stand-in agent takes neither
+                                                            **({"conversation": chat, "conversation_problem": chat_problem}
+                                                               if chat or chat_problem else {}))
                     sync_trinity()
             except Exception as error:  # noqa: BLE001 - the UI receives only the fixed diagnostic
+                if (failed := hol_agent.sessions.get(terminal["id"])) is not None:
+                    hol_agent.forget_creation(failed.root.name)  # stage J: no project is left for a session that never ran
                 hol_terminal.stop(terminal["id"])
                 aura.toolbox.audit.record("hol_session_start_failed", stage="developer-start",
                                           error_type=type(error).__name__)

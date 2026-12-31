@@ -107,6 +107,7 @@ routes = [
     "POST /v1/builds/{build_id}/stop",
     "POST /v1/chat/attach",
     "GET /v1/computer/next",
+    "GET /v1/creations/current",
     "POST /v1/computer/result",
     "GET /v1/concepts",
     "POST /v1/concepts/{concept_id}",

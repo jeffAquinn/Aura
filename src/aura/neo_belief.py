@@ -78,6 +78,10 @@ PRIVATE_CASE = "That part of the Observer is the user's alone. Neo can't read it
 # approved them, and a paused connection's holds words nobody audited. Only the user reads those.
 NEO_MAY_NOT_SEE_SERVERS = re.compile(r"^/v1/mcp(/.*)?$")
 SERVERS = "The custom servers are the user's to add and to look at. Neo can't read them through the Aura app."
+# The record of what the user is making (stage J): his decisions in his own words, and entries that stay on
+# this Mac. Neo may make any other GET, so this one is named as closed (Aura's ruling on journey-view-design.md).
+NEO_MAY_NOT_SEE_CREATIONS = re.compile(r"^/v1/creations(/.*)?$")
+CREATIONS = "The record of what the user is making is the user's own. Neo can't read it through the Aura app."
 
 
 def neo_refusal(method: str, path: str) -> str | None:
@@ -89,6 +93,8 @@ def neo_refusal(method: str, path: str) -> str | None:
         return PRIVATE_CASE
     if NEO_MAY_NOT_SEE_SERVERS.match(path):
         return SERVERS
+    if NEO_MAY_NOT_SEE_CREATIONS.match(path):
+        return CREATIONS
     if method.upper() in ("GET", "HEAD", "OPTIONS") or NEO_MAY.match(path):
         return None
     return CORE

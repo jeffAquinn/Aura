@@ -104,9 +104,14 @@ def test_in_a_create_session_nobody_is_told_to_write_files():
     assert "You change no file: the writing goes to Neo by handoff" in in_create
     assert "write the drafts yourself" not in in_create
     assert "{writing}" not in CREATION_GUIDANCE + CREATION_GUIDANCE_IN_CREATE
-    # Everything before that sentence is the same text.
-    shared = CREATION_GUIDANCE[: CREATION_GUIDANCE.index("Outside a Create session")]
-    assert CREATION_GUIDANCE_IN_CREATE.startswith(shared) and len(shared) > 2500
+    # Apart from that sentence and how each keeps the record (ticket J4), it is the same text.
+    def rest(text: str, record: str, writing: str) -> str:
+        return text.replace(record, "").replace(writing, "")
+
+    from aura import persona
+
+    assert rest(CREATION_GUIDANCE, persona._RECORD_BY_TOOL, persona._WRITES_HERSELF) == rest(
+        CREATION_GUIDANCE_IN_CREATE, persona._RECORD_BY_BLOCK, persona._WRITING_GOES_TO_NEO)
     # Aura's own prompt keeps one text in both modes: Trinity's guidance is only ever added to it
     # (tests/test_trinity.py). So that text says where the sentence applies, and Trinity's guidance
     # says what holds in a session.

@@ -216,6 +216,16 @@ corrections.py	held_in_review	"correction_held"	correction	correction_id
 corrections.py	held_in_review	"correction_held"	how	"review"
 corrections.py	held_in_review	"correction_held"	session	session
 corrections.py	held_in_review	"correction_held"	ticket	ticket
+creations.py	begin	"creation_begun"		
+creations.py	begin	"creation_begun"	changed	change.changed()
+creations.py	begin	"creation_begun"	creation	creation.id
+creations.py	begin	"creation_begun"	local	change.local
+creations.py	keep	"creation_kept"		
+creations.py	keep	"creation_kept"	changed	keep.changed()
+creations.py	keep	"creation_kept"	creation	creation.id
+creations.py	keep	"creation_kept"	decided	len(creation.decided)
+creations.py	keep	"creation_kept"	local	keep.local
+creations.py	keep	"creation_kept"	works	len(creation.works)
 developer/container.py	ensure_image	"developer_image_built"		
 developer/container.py	ensure_image	"developer_image_built"	image	IMAGE
 developer/container.py	needs_image	"needs_image_built"		
@@ -739,6 +749,9 @@ hol_agent.py	_hold_and_continue	"hol_agent_continued"	reason	"user_hold"
 hol_agent.py	_hold_and_continue	"hol_agent_continued"	terminal	terminal_id
 hol_agent.py	_hold_and_continue	"hol_agent_continued"	ticket	head.id
 hol_agent.py	_hold_and_continue	"hol_agent_continued"	turn	1
+hol_agent.py	_join_creation	"creation_not_joined"		
+hol_agent.py	_join_creation	"creation_not_joined"	session	session.root.name
+hol_agent.py	_join_creation	"creation_not_joined"	terminal	session.terminal_id
 hol_agent.py	_ledger	ANCHOR		
 hol_agent.py	_ledger	ANCHOR	actor	"aura"
 hol_agent.py	_ledger	ANCHOR	session	root.name

@@ -120,6 +120,13 @@ class Toolbox:
     tool_prints: dict[str, str] = field(default_factory=dict)  # each tool's fingerprint then, and the model
     answering: Callable[[], str] = str  # answering: what a limit was met with (resolution.py)
     resolution: Any = None  # aura.resolution.ResolutionStore: what finished plans taught, approved by the user
+    creations: Any = None  # aura.creations.CreationStore: a record for each thing the user is making (stage J)
+    journey_private: Any = None  # (messages) -> bool: has this turn, or this conversation, read private data?
+    journey_cloud: Any = None  # () -> bool: does the answering model run somewhere other than this Mac?
+    # () -> str: the id of the chat the user has open, as it is saved. A saved chat that is opened again runs as a
+    # new conversation under its old id (server.py chat_id), and its project must still be found. None: the
+    # conversation's own id (a terminal chat, a test).
+    journey_chat: Any = None
     scout: Any = None  # aura.scout.Scout: the read-only report of what to improve next
     librarian: Any = None  # aura.librarian.Librarian: each finished skill build's record as a Knowledge note
     permissions: Any = None  # aura.permissions.PermissionStore: the user's Off / Ask / Allowed for each capability
@@ -357,6 +364,21 @@ class Toolbox:
         box.plans.records = box.resolution.records = lineage
         box.plans.policy = box.resolution.policy = vault.policy
         vault.derived = (box.plans.copy_held, box.resolution.files_held)  # their Vault copies, asked about by the Vault
+        # Stage J: a record for each thing the user is making (creations.py). In state.sqlite only, and
+        # under the holds as a plan is.
+        from aura.creations import CreationStore
+
+        box.creations = CreationStore(state, audit, mask=masker.mask)
+        box.creations.records, box.creations.policy = lineage, vault.policy
+        # Its one tool. Until Aura's brain says otherwise (brain.py sets both), a turn counts as having read
+        # private data by the table's own private reads, and the model counts as a cloud one: the safe side.
+        from aura.connections.actions import turn_is_tainted
+        from aura.tools.journey import journey_tools
+
+        box.journey_private = turn_is_tainted
+        box.journey_cloud = lambda: True
+        box.tools += journey_tools(box.creations, vault.root, lineage, lambda messages: box.journey_private(messages),
+                                   lambda: box.journey_cloud(), lambda: box.journey_chat() if box.journey_chat else None)
         # The Librarian (Sprint 8, librarian.py): each finished skill build's record as a note in Knowledge/Builds,
         # with an index. A note is on the lineage records as its build's, and isn't written under a hold on it.
         from aura.librarian import Librarian

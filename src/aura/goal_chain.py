@@ -37,10 +37,13 @@ class Goal:
     asked: set[str] = field(default_factory=set)  # the server's requests that she answered, or the user skipped
     paused: bool = False  # one was sent and isn't answered: whatever ends it, only the user sends it again
 
-    def approved(self, digest: str, plan: dict, budget: dict) -> None:
+    def approved(self, digest: str, plan: dict, budget: dict, said: str = "") -> None:
+        """`said`: the "What you'll get:" paragraph that stood above the plan the user approved. It is
+        kept with the cycle, so it is in goal.json when the cycle ships (stage J: the words of the
+        project's "works" entry)."""
         self.state, self.complete, self.not_yet, self.paused = "open", "", False, False
         self.cycles.append({"cycle": len(self.cycles) + 1, "digest": digest, "state": "approved", "plan": plan,
-                            "budget": dict(budget)})
+                            "budget": dict(budget), **({"said": said} if said else {})})
 
     def running(self) -> bool:
         return bool(self.cycles) and self.cycles[-1]["state"] == "approved"

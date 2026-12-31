@@ -543,6 +543,12 @@ class Lineage:
             self._commit([(f"INSERT OR IGNORE INTO links (parent, child, seq, at) VALUES (?, ?, {_SEQ}, ?)",
                            (parent, child, time.time_ns()))], seen=[("link", parent, child)])
 
+    def wrote_digests(self, who: str, path: Path) -> set[str]:
+        """Every version of `path` that `who` is on record as having written (the journey's "Written"
+        evidence, creations.py): digests only."""
+        return {row[0] for row in self._rows("SELECT digest FROM edges WHERE kind = 'out' AND holder = ? AND path = ?",
+                                             first=(who, _key(path)))}  # fmt: skip
+
     def parents(self, who: str) -> set[str]:
         """The holders linked into `who`. OSError when the records can't be asked."""
         with self._lock:

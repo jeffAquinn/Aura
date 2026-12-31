@@ -160,7 +160,10 @@ def test_the_derived_tables_are_exactly_todays():
                                          "search_vault": "File_System_Tool", "make_plan": "Plan",
                                          "plan_status": "Plan", "finish_step": "Plan", "review_step": "Plan", "replan": "Plan",
                                          "search_archived_chats": "Conversation_History",
-                                         "propose_concept": "Concept Ledger"}
+                                         "propose_concept": "Concept Ledger",
+                                         # 2026-12-31: keep_journey (stage J): Aura's own record of the user's project;
+                                         # no card (Aura's ruling B on journey-view-design.md).
+                                         "keep_journey": "Journey"}
 
 
 def test_status_lines_are_unchanged():

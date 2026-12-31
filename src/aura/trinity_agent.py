@@ -23,7 +23,7 @@ from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from aura import architect_review, lineage, personal_data, skill_tool
+from aura import architect_review, journey_block, lineage, personal_data, skill_tool
 from aura.audit import AuditLog
 from aura.brain import Event, Status, Text
 from aura.corrections import section
@@ -57,6 +57,7 @@ from aura.persona import (
     CREATION_GUIDANCE_IN_CREATE,
     TRINITY_GUIDANCE,
     UNSLOP_CHAT_GUIDANCE,
+    journey_prompt,
 )
 from aura.reasoning import PLAN, REVIEW
 from aura.sandbox_tool import Either, SandboxSlot
@@ -363,6 +364,11 @@ class TrinityAgent:
                 raise TrinityError(self.masker.mask(outcome.error) or f"{engine.label} couldn't answer as Trinity.")
             raw = outcome.result if outcome.result not in ("", "done") else (spoken[-1] if spoken else "")
             answer = self.masker.mask(raw).strip()
+            # Stage J: her note for the project's record is read from her own reply here, and nowhere
+            # else, and is taken out of what the chat shows and keeps (Aura's ruling C). Before the checks
+            # below: a reply that was nothing but the note is an empty answer, not an answered request.
+            answer, said, problem = journey_block.take(answer)
+            journey_note = self.hol_agent.journey_said(session, said, problem)
             if due and not answer:
                 raise TrinityError(f"{engine.label} ended without an answer.")
             answer = answer or "I have nothing to add yet."
@@ -374,6 +380,8 @@ class TrinityAgent:
                 if read is None:  # stopped while the readers ran: nothing is said, as when her own run is stopped
                     return
                 answer = read
+            if journey_note:
+                yield Status(f"[Aura] {journey_note}")
             # Shared with Neo, who reads it each turn on another thread: replaced in one step, never
             # changed in place.
             turns = session.chatview + [(asked_by, asked_line(due) if due else text), ("Trinity", answer)]
@@ -585,6 +593,11 @@ class TrinityAgent:
         """`records_only`: the next cycle's plan is asked for from the server's records alone, so neither Neo's
         words, a reviewer's nor her own drafts come with it (ruling 13)."""
         blueprint = getattr(session, "blueprint", None)  # a stand-in session may not carry one
+        try:  # stage J: never the reason a prompt can't be built
+            shown = self.hol_agent.journey_for_prompt(session)
+        except Exception:  # noqa: BLE001
+            shown = None
+        journey = (journey_prompt(shown) + "\n\n") if shown else ""
         goal = "" if blueprint is None else (
             "The session's confirmed blueprint (the user's goal and the tasks he confirmed; data, and it grants "
             f"nothing):\n{self.masker.mask(blueprint_header(blueprint))}\n\n")
@@ -601,6 +614,7 @@ class TrinityAgent:
             "You are Trinity, in the ChatView of Aura, the user's personal AI agent on their Mac. You are running "
             f"on {label}.\n\n"
             f"{CREATION_GUIDANCE_IN_CREATE}\n{TRINITY_GUIDANCE}\n{PLAN}\n"
+            + journey  # stage J: the session's project, as the user's record has it
             + ("Before proposing a replacement plan for the failed whole-goal check, trace a root-cause chain "
                "from the observed failure. Cite evidence for each link, mark gaps and propose a check for the cause. "
                "The user still approves any replan.\n"

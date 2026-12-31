@@ -132,6 +132,11 @@ DEVELOPER_CUES = ("claude code", "codex", "codebase", "repository", "repositorie
 # shown every turn anyway (brain._select_turn_tools).
 PLAN_CUES = ("make a plan", "plan out", "multi-step", "multistep",  # not "step by step": that's how people ask for explanations
              "research note", "research report")  # T9: without a cue, the local model planned these 75% of the time
+# Stage J: the record of what the user is making. Shown when a request begins or steers a project; the
+# brain also shows it in every turn of a conversation that has one (brain._select_turn_tools).
+JOURNEY_CUES = ("just make it", "learn as we go", "learn as you go", "make a game", "make an app", "write a book",
+                "my book", "my game", "my project", "our project", "the project", "i decided", "we decided",
+                "changed my mind", "go with")  # fmt: skip
 CONNECTION_CUES = ("gmail", "email", "mailbox", "calendar", "event", "drive", "slack", "discord", "channel",
                    "message")  # fmt: skip
 _CUES_BY_FAMILY = {"Files": FILES_CUES, "Knowledge": FILES_CUES, "Web": WEB_CUES, "Code": CODE_CUES,
@@ -245,6 +250,9 @@ CAPABILITIES: tuple[Capability, ...] = (
     # A review step's card (T7): Continue ends the review, Stop (the default) ends the plan.
     _c("review_step", "Plans", "Plan", lambda a: f"Asking you to review step {a.get('step', '')}...", floor="ask"),
     # The Registry itself: always shown, so a request no cue matched can still reach its tools
+    # Stage J (journey-view-design.md): Aura's own record of the user's project. No card (Aura's ruling B):
+    # it writes only that record, in the data folder, and reads no file's contents.
+    _c("keep_journey", "Plans", "Journey", lambda a: "Keeping the project's record...", base_cues=JOURNEY_CUES),
     _c("find_capabilities", "Capabilities", "Capabilities",
        lambda a: f"Loading my {a['family']} tools..." if a.get("family") else "Looking through my capabilities..."),
 )  # fmt: skip

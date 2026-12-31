@@ -43,6 +43,7 @@ from typing import Any, BinaryIO
 import aura.wisdom
 from aura import (
     change_review,
+    journey_block,
     lineage,
     neo_consult,
     onion,
@@ -439,6 +440,8 @@ class AgentSession:
     # Trinity's newest plan, kept by the server from her reply and waiting for the user's card.
     proposed: Any | None = None
     proposed_digest: str = ""
+    proposed_said: str = ""  # the "What you'll get:" paragraph above the plan on offer (stage J)
+    journey_problem: str = ""  # why her last note for the project's record wasn't kept, for her next prompt
     deciding_plan: bool = False  # an approval is running its whole-goal check
     verify_again: bool = False  # the user approved a changed acceptance test, so Verify runs though nothing changes
     plan_problem: str = ""  # why her newest plan can't be offered, in the parser's words
@@ -519,6 +522,7 @@ class HolAgent:
         # The web search (tools/web.py WebSearch), set by the server: Trinity's session searches through it,
         # each search on the user's own card (search under Claude Code, T5). None: no search in any run.
         self.search = None
+        self.creations: Any = None  # aura.creations.CreationStore, set where Aura is built (stage J)
         self.savepoint: Callable[[str], object] | None = None  # The ONE begins with a save point (server.py)
         # S2's per-call sandboxes (microvm_call.SandboxCalls), set by the server when `sbx` is found, and
         # the memory estimate a call is admitted on (docker-sandboxes-s3.md). None: no sandbox tool.
@@ -543,9 +547,12 @@ class HolAgent:
         return self.developer.engines_status()
 
     def start(self, terminal_id: str, skill: str, prompt: str, engine_name: str, project: Path,
-              belief: str = "low", blueprint: Blueprint | None = None, adviser: Any | None = None) -> list[str]:
+              belief: str = "low", blueprint: Blueprint | None = None, adviser: Any | None = None,
+              conversation: str = "", conversation_problem: str = "") -> list[str]:
         """`blueprint`: the one the user confirmed, already checked against the approved skills
-        (neo_blueprints.check_confirmed); only its skills are installed."""
+        (neo_blueprints.check_confirmed); only its skills are installed. `conversation`: the chat the
+        blueprint was confirmed in, already checked by the server; `conversation_problem`: why that
+        chat can't be used, in words (stage J: the session takes that chat's project)."""
         if engine_name not in self.developer.engines:
             raise HolAgentError("Choose Claude Code or Codex.")
         if belief not in BELIEF_LEVELS:
@@ -613,8 +620,11 @@ class HolAgent:
         review = ("file changes remain pending for review." if belief == "low" else
                   f"at {BELIEF_LABELS[belief]} belief, Neo may decide his own reviewed changes within that level; "
                   "every other change waits for your review.")
+        # Stage J: once the session stands, it takes its chat's project or one is made for it.
+        journey_note = self._join_creation(session, conversation, conversation_problem)
         return [f"{engine.label} is ready in Aura's isolated Developer container.",
                 *self._left_out_lines(copy),
+                *([journey_note] if journey_note else []),
                 "The terminal shell has no credentials. Send a message to begin; " + review]
 
     @staticmethod
@@ -2907,8 +2917,9 @@ class HolAgent:
         """Keep the server's own copy of a plan in Trinity's reply, for the user's card. The copy is
         parsed here and nowhere else: what the card shows, what is hashed and what Neo later
         receives are this text. A reply with no plan changes nothing; a broken plan says why."""
+        masked = self.masker.mask(reply)
         try:
-            plan = parse_plan(self.masker.mask(reply))
+            plan = parse_plan(masked)
         except PlanError as error:
             session.proposed, session.proposed_digest, session.plan_problem = None, "", str(error)
             self.audit.record("hol_plan_proposed", terminal=session.terminal_id, session=session.root.name,
@@ -2924,9 +2935,11 @@ class HolAgent:
             session.plan_problem = ("Trinity wrote another plan, which isn't offered while this one is approved. "
                                     "A change to it is a handoff you forward, or a new plan once this one ends.")
             return
-        self._offer_plan(session, plan)
+        # Stage J: the paragraph above the plan is the words of this cycle's "works" entry once it ships.
+        # Taken here, the one place that has her reply, and kept with the plan that is offered.
+        self._offer_plan(session, plan, said=journey_block.paragraph(masked, PLAN_START))
 
-    def _offer_plan(self, session: AgentSession, plan: Plan, forwarded: bool = False) -> None:
+    def _offer_plan(self, session: AgentSession, plan: Plan, forwarded: bool = False, said: str = "") -> None:
         if session.goal.full() and not forwarded:
             session.proposed, session.proposed_digest, session.binding = None, "", None
             session.plan_problem = (f"This goal has had its {MAX_CYCLES} cycles, the most one goal takes. To go on, stop this "
@@ -2941,6 +2954,7 @@ class HolAgent:
             session.plan_problem = str(error) if isinstance(error, IntentError) else "Could not verify this intent."
             return
         session.binding = binding
+        session.proposed_said = "" if forwarded else said  # a forwarded handoff is no cycle and has no such paragraph
         session.needs = {"state": "checking", "packages": [], "present": []} if plan.needs else {}
         session.proposed, session.proposed_digest = plan, plan_digest(plan, session.root.name, binding)
         session.planner = session.answered_on  # a forwarded handoff is her newest reply too
@@ -3045,6 +3059,104 @@ class HolAgent:
             self._save_goal(session)
         self.audit.record("hol_cycle_shipped", terminal=session.terminal_id, session=session_id,
                           cycle=len(session.goal.cycles), digest=session.plan_digest, commit=commit)
+        self._cycle_works(session, commit)
+
+    # ── stage J: the project's record (creations.py; journey-view-design.md revision 5) ───────────
+
+    def _creation(self, session: AgentSession) -> Any | None:
+        return self.creations.of_session(session.root.name) if self.creations is not None else None
+
+    def forget_creation(self, session_id: str) -> None:
+        """A session ended, or its start failed after it was registered: it leaves its project's record."""
+        if self.creations is None:
+            return
+        try:
+            self.creations.forget_session(session_id)
+        except Exception:  # ending a session never fails on the record
+            log.warning("the ended session couldn't be taken out of its project's record", exc_info=True)
+
+    def _join_creation(self, session: AgentSession, conversation: str, problem: str) -> str:
+        """The session takes the project of the chat that started it, or one is made from the
+        blueprint's goal. A session with no blueprint has none. Returns a line to show, or "". Never
+        raises: the session stands whatever the record's state."""
+        if self.creations is None or session.blueprint is None:
+            return ""
+        from aura.creations import Keep
+
+        if problem:  # the server found the chat can't be used: no project, and the reason is said
+            self.audit.record("creation_not_joined", terminal=session.terminal_id, session=session.root.name)
+            return f"This session keeps no project record: {problem}"
+        try:
+            with lineage.acting_for(self._session_holder(session.root.name)):
+                found = self.creations.of_chat(conversation) if conversation else None
+                if found is not None:
+                    self.creations.keep(found.id, Keep(session=session.root.name))
+                else:
+                    self.creations.begin(session.blueprint.goal, Keep(chat=conversation or None, session=session.root.name))
+        except Exception as error:  # a full disk or a locked store is no reason to fail the start
+            log.warning("the session's project record couldn't be made", exc_info=True)
+            self.audit.record("creation_not_joined", terminal=session.terminal_id, session=session.root.name)
+            return f"This session keeps no project record: {error if isinstance(error, ValueError) else 'it could not be saved.'}"
+        return ""
+
+    def journey_for_prompt(self, session: AgentSession) -> dict | None:
+        """The session's project as Trinity's prompt may carry it, or None. Her engine is a cloud one, so
+        what stays on this Mac is left out; a held project is shown to no model; and being shown it
+        links it into the session in the lineage records. With it goes why her last note wasn't kept."""
+        creation = self._creation(session)
+        if creation is None:
+            return None
+        with lineage.acting_for(self._session_holder(session.root.name)):
+            shown = self.creations.for_prompt(creation.id, cloud=True)
+        return shown if shown is None or not session.journey_problem else {**shown, "problem": session.journey_problem}
+
+    def journey_said(self, session: AgentSession, said: Any, problem: str) -> str:
+        """What Trinity's journey block said, kept in the session's project. Returns a line to show
+        when it couldn't be kept, or "". Never raises: her finished answer is not lost to the record."""
+        if problem:
+            session.journey_problem = "it wasn't in the form: only Mode:, Decided: and Next: lines, between the two markers."
+            return problem
+        if said is None:
+            return ""
+        try:
+            creation = self._creation(session)
+            if creation is None:
+                return ""
+            from aura.creations import Keep
+
+            with lineage.acting_for(self._session_holder(session.root.name)):
+                self.creations.keep(creation.id, Keep(mode=said.mode, decided=tuple(said.decided), next=said.next))
+        except Exception as error:  # her finished answer is never lost to the record
+            log.warning("Trinity's note wasn't added to the project's record", exc_info=True)
+            why = str(error) if isinstance(error, ValueError) else "it could not be saved."
+            session.journey_problem = why
+            return f"The project's record wasn't changed: {why}"
+        session.journey_problem = ""
+        return ""
+
+    def _cycle_works(self, session: AgentSession, commit: str) -> None:
+        """A shipped cycle becomes what works now. "Works" only when its whole-goal check passed:
+        a cycle's record says shipped whether or not the check ran (goal_chain.outcome). Otherwise it is
+        "Shipped, not checked". The words are the paragraph that stood above the plan the user approved.
+        Never raises: the Ship has landed, and the record is no reason to report it as failed."""
+        try:
+            creation = self._creation(session)
+            if creation is None:
+                return
+            from aura.creations import CHECK, SHIPPED, Keep
+
+            cycle = session.goal.cycles[-1] if session.goal.cycles else {}
+            # Only the cycle that shipped just now, under the plan that is approved: a forwarded ticket
+            # shipping after it must never repeat its words and its passed check against a commit that
+            # check never ran on (Aura's finding 3 on packet 39).
+            if cycle.get("state") != "shipped" or not session.plan_digest or cycle.get("digest") != session.plan_digest:
+                return
+            words = str(cycle.get("said") or "") or f"Part {cycle.get('cycle', len(session.goal.cycles))} of this project is built."
+            evidence = {"kind": CHECK if cycle.get("goal_check") == "passed" else SHIPPED, "ref": commit}
+            with lineage.acting_for(self._session_holder(session.root.name)):
+                self.creations.keep(creation.id, Keep(works=((words, evidence),)))
+        except Exception:  # the Ship has landed whatever the record's state
+            log.warning("a shipped cycle wasn't added to its project's record", exc_info=True)
 
     @staticmethod
     def _plan_runs(session: AgentSession) -> bool:
@@ -3313,9 +3425,11 @@ class HolAgent:
         stored = self.stored_plan(session)  # read back: the tickets open from the file, not from memory
         session.plan, session.plan_digest, session.plan_state, session.plan_limits = stored, digest, "approved", limits
         session.proposed, session.proposed_digest, session.plan_problem = None, "", ""  # the approval is used up
+        said, session.proposed_said = session.proposed_said, ""
         session.budget, session.spent = budget, nothing_spent()
         if session.blueprint is not None and not (session.binding and session.binding["forwarded"]):
-            session.goal.approved(digest, stored.to_dict(), budget)  # a chain needs the goal it is judged against
+            # a chain needs the goal it is judged against; `said` goes with it into goal.json, for the Ship
+            session.goal.approved(digest, stored.to_dict(), budget, said=said)
             self._save_goal(session)
         self.audit.record("hol_plan_approved", terminal=terminal_id, session=session.root.name, digest=digest,
                           tickets=len(stored.tickets), belief=session.belief, by="user", needs=session.needs.get("ack", ""), budget=budget, **limits)
@@ -4859,6 +4973,7 @@ class HolAgent:
         # The engine's run files (a copy of a sign-in, for Codex) never outlive the session, nor do
         # the skills installed for it (Return to Aura clears them, even when changes are kept).
         shutil.rmtree(self._run_dir(session), ignore_errors=True)
+        self.forget_creation(session.root.name)  # stage J: an ended session's link goes; the project's entries stay
         self._clear_skills(session.work)
         kept = bool(vt.collect(self.vault, session.copy, session.work))
         if kept:

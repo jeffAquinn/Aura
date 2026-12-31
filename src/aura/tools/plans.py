@@ -50,7 +50,8 @@ log = logging.getLogger(__name__)
 
 REVIEW_TOOL = "review_step"  # a review step's card: Continue or Stop (T7)
 WRITERS = frozenset({"finish_step", "review_step", "replan"})  # plan tools whose words are kept in the plan
-STEPLESS = frozenset({"make_plan", "plan_status", "finish_step", "replan"})  # calls that never move a step themselves
+# calls that never move a step themselves; keep_journey (stage J) keeps the project's record beside any plan
+STEPLESS = frozenset({"make_plan", "plan_status", "finish_step", "replan", "keep_journey"})
 INVALID = "Plan not valid"
 STARTED = "Approved by the user and started."
 CONTINUED = "The user pressed Continue on the review card."

@@ -176,7 +176,12 @@ from aura.path_triage import (
     plan_command,
     vague_aims,
 )
-from aura.persona import MEMORY_PROMPT, MEMORY_PROMPT_SHORT, system_prompt
+from aura.persona import (
+    MEMORY_PROMPT,
+    MEMORY_PROMPT_SHORT,
+    journey_prompt,
+    system_prompt,
+)
 from aura.plans import MAX_GOAL, PLAN_TOOLS, PlanError
 from aura.read_claims import MOST, SHOWN, ReadClaims
 from aura.synthesis_check import SynthesisCheck, SynthesisFormat
@@ -1087,6 +1092,10 @@ class Aura:
             ) + "\n\n" + self._live_skill_context()
             if guidance := reasoning.chat_guidance(request.messages):
                 prompt += "\n\n" + guidance
+            # Stage J: this conversation's project, or the names of those going. After everything stable: it
+            # changes whenever the record does, and above it the server's prompt cache stays warm.
+            if journey := self._journey():
+                prompt += "\n\n" + journey
             if self._budget is None:
                 prompt += (
                     "\n\nThis is a cloud model. Aura does not impose its local context, compaction, "
@@ -1411,6 +1420,13 @@ class Aura:
         # The server and the terminal publish the Registry to the vault; tests and embeddings don't.
         self.publish_capabilities = publish_capabilities
         self._plan_steps = PlanSteps(self.toolbox.plans, self.toolbox.vault)  # cards and tool calls -> the running plan's steps
+        # Stage J: what keep_journey writes stays on this Mac when the turn, or the conversation before it,
+        # read private data (Aura's ruling D), and its answer leaves such entries out for a cloud model.
+        # Any private read this conversation made, in this turn or an earlier one: a read with no plan running
+        # leaves the conversation's mark at "read", not "tainted", and its text is still in context.
+        self.toolbox.journey_private = lambda messages: (turn_is_tainted(messages, self._private_names())
+                                                         or self._conversation_read() is not None)
+        self.toolbox.journey_cloud = lambda: not self._on_this_mac()
         self._resuming_calls: frozenset[str] = frozenset()  # the answered card's calls (R2, T8)
         # Shared by every rebuild of the agent. A running plan's tools are shown on top of each turn's.
         self._requested_skill: str | None = None
@@ -1498,6 +1514,54 @@ class Aura:
         return (tuple(t.name for t in tools), self.toolbox.connections.signature(), self.toolbox.skill_state,
                 seen.version if seen is not None else self._settings_version(), arrived)
 
+    def chat_key(self) -> str:
+        """The id a project knows this chat by (stage J): the open chat's saved id where the server keeps
+        one, since a saved chat opened again runs as a new conversation; else this conversation's own."""
+        saved = getattr(self.toolbox, "journey_chat", None)
+        return (saved() if saved is not None else None) or self.thread_id
+
+    def _creation(self) -> Any | None:
+        """The project this conversation is about (stage J), or None."""
+        store = getattr(self.toolbox, "creations", None)
+        return store.of_chat(self.chat_key()) if store is not None else None
+
+    def _has_creation(self) -> bool:
+        """Is this conversation about a project? Never raises: a turn's tools are chosen whatever the record's state."""
+        try:
+            return self._creation() is not None
+        except Exception:
+            log.warning("the project's record couldn't be read for this turn's tools", exc_info=True)
+            return False
+
+    def _journey(self) -> str:
+        """This conversation's project for the prompt, or the names of those going when it has none.
+        A held one is shown to no model, and what stays on this Mac goes to no cloud engine
+        (CreationStore.for_prompt). Being shown it links it into this conversation in the lineage
+        records. Never raises: a prompt is built whatever the record's state."""
+        store = getattr(self.toolbox, "creations", None)
+        if store is None:
+            return ""
+        try:
+            cloud = not self._on_this_mac()
+            with lineage.acting_for(self._holder()):
+                found = store.of_chat(self.chat_key())
+                if found is None:
+                    return journey_prompt(None, store.names())
+                if not cloud and found.has_local():
+                    # Entries that stay on this Mac are private data another conversation read. Being shown
+                    # them makes this conversation one that holds private data, as a plan's or Wisdom's text
+                    # does: R2's cards apply from here on and what it writes next is marked too. If the mark
+                    # can't be saved, they are left out (security review, 2026-12-31).
+                    try:
+                        self._taint_conversation("your project's record")
+                    except Exception:
+                        log.warning("couldn't record the project's entries as private data: left out of this turn", exc_info=True)
+                        cloud = True
+                return journey_prompt(store.for_prompt(found.id, cloud=cloud))
+        except Exception:  # the turn goes on without the block
+            log.exception("the project's record couldn't be read for the prompt")
+            return ""
+
     def _private_names(self) -> frozenset[str]:
         """The private reads among the rows there are now (the table's, and those that arrived)."""
         return private_reads(self._rows_now())
@@ -1554,6 +1618,10 @@ class Aura:
         if self._signature(tools) != self._tool_signature:
             self._install_tools(tools)
         selected = relevant_turn_tools(self._tools, text, developer, self.toolbox.run_rows)
+        if developer is None and self._has_creation() and all(t.name != "keep_journey" for t in selected):
+            # A conversation that is about a project can always keep its record, whatever the words of this
+            # message ("they are 6 and 9" names no tool), as a running plan's tools are always shown.
+            selected = [*selected, *(t for t in self._tools if t.name == "keep_journey")]
         if self._requested_skill:
             # Keep supporting tools for inputs, but don't let mentions in the payload select other skills.
             supporting = {t.name for t in selected if not t.name.startswith("skill_")}
@@ -2902,7 +2970,7 @@ class Aura:
                 and self._failed_route()
             ))
             and (clarification or (has_explicit_plan_intent if on_request else needs_path_plan)(planned))
-            and (enforce or any(tool.name not in PLAN_TOOLS for tool in selected))
+            and (enforce or any(tool.name not in PLAN_TOOLS and tool.name != "keep_journey" for tool in selected))
         )
         if path_candidate and (planner := self._local_planner_model()) is not None:
             return self._kept_until_saved(messages[0], self._creative_path_stream(
@@ -3011,7 +3079,7 @@ class Aura:
         return {
             tool.name: str(getattr(tool, "description", ""))
             for tool in self._tools
-            if tool.name not in PLAN_TOOLS
+            if tool.name not in PLAN_TOOLS and tool.name != "keep_journey"  # the record's own tool is never a step
         }
 
     def _release_planner_lock(self, bounded: _BoundedPlannerModel) -> None:
