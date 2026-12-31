@@ -149,62 +149,23 @@
           "check_state": null,
           "check_message": null,
           "checked_at": null,
-          "model": "gpt-5.3-codex",
-          "model_label": "gpt-5.3-codex",
+          "model": "gpt-6.2-astra",
+          "model_label": "GPT-6.2-Astra",
           "effort": "medium",
           "models": [
             {
-              "id": "gpt-5.3-codex",
-              "label": "gpt-5.3-codex",
+              "id": "gpt-6.2-astra",
+              "label": "GPT-6.2-Astra",
               "efforts": [
                 "low",
-                "medium",
-                "high",
-                "xhigh"
-              ]
-            },
-            {
-              "id": "gpt-5.2-codex",
-              "label": "gpt-5.2-codex",
-              "efforts": [
-                "low",
-                "medium",
-                "high",
-                "xhigh"
-              ]
-            },
-            {
-              "id": "gpt-5.1-codex-max",
-              "label": "gpt-5.1-codex-max",
-              "efforts": [
-                "low",
-                "medium",
-                "high",
-                "xhigh"
-              ]
-            },
-            {
-              "id": "gpt-5.2",
-              "label": "gpt-5.2",
-              "efforts": [
-                "low",
-                "medium",
-                "high",
-                "xhigh"
-              ]
-            },
-            {
-              "id": "gpt-5.1-codex-mini",
-              "label": "gpt-5.1-codex-mini",
-              "efforts": [
                 "medium",
                 "high"
               ]
             }
           ],
           "create": {
-            "model": "gpt-5.3-codex",
-            "model_label": "gpt-5.3-codex",
+            "model": "gpt-6.2-astra",
+            "model_label": "GPT-6.2-Astra",
             "effort": "medium"
           }
         }

@@ -698,6 +698,7 @@ def test_the_developers_the_coding_engine_the_persona_and_freeing_memory(setting
     # machine where Docker answers and neither Developer is signed in.
     developer.container.problem = lambda: None
     developer.engines["codex"].home = tmp_path / "codex"
+    developer.models.codex_home = tmp_path / "codex"  # and its list of models is the one Aura keeps, not this machine's
     listed = server.exchange("developers-list", "The two Developers (Claude Code and Codex): whether each can run and why not, its "
                              "last account check, and the model and effort it runs on for the chat and for Create.",
                              "GET", "/v1/developer")
@@ -786,6 +787,9 @@ def test_a_create_session_from_the_list_to_its_stop(settings, tmp_path, monkeypa
     monkeypatch.setattr(Codex, "problem", lambda self, secrets: "Sign in to Codex first (run `codex login` in Terminal).")
     server = serve(settings, tmp_path)
     server.aura.toolbox.developer.container = Create()
+    # Codex's models are read from its own folder on the machine, which Codex itself rewrites: the
+    # examples show a machine with none there, so the list is the one Aura keeps.
+    server.aura.toolbox.developer.models.codex_home = tmp_path / "codex"
 
     def lead(body: dict) -> dict:
         """Create's state is long (its agents, tasks, events and threads, each with its times). The
