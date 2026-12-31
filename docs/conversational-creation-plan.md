@@ -60,6 +60,25 @@ Source · Aura Vault → Chats → `2026-12-26 1952 Aura we have made a lot of p
 
 The conversation ended with an open question about experienced users in a hurry. **Recommendation for review** — give a short expert summary and retain a final comprehension check for high-stakes actions. A familiar topic can shorten the explanation. It cannot establish consent for a new destination, cost or permission. The pilot, sequencing, labels and targets below are proposals.
 
+## The person directs, Aura carries the how · 31 December
+
+Source · the user's direction on December 31, from his conversation with Aura that day (Aura Vault → Chats → `2026-12-31 1041 How close are we to making this idea a r.md`). His aim: whatever someone wants to make, a game or a book or anything else, making it is easy and enjoyable, whether they want to learn how it is made or only to make it.
+
+| Decision (the user, December 31) | Product consequence |
+| --- | --- |
+| Wording first, then a view of the journey in the app. | This stage changes how Aura asks and reports. The app's screens are unchanged. |
+| It covers Aura's chat and Create sessions. | The same guidance is in Aura's instructions and in Trinity's, including Trinity under Claude Code. |
+| Aura's own Create instructions may change. | Trinity writes a plain "What you'll get" paragraph above every plan and handoff. The block the server reads keeps its form and is introduced as the technical brief for Neo. It is still what the person approves, so she says what approving it will run or install. A request from the server is answered with what it asks for, never with a question. |
+| Ask once per project: just make it, or learn as we go. | This replaces "Teach me as we go" as the starting default. The choices by subject below still apply once someone chooses to learn. |
+| The same wording for work that isn't software. | For a book Aura asks about voice, shape and reader. In her own chat she writes the drafts into the Vault herself through the usual approval. In a Create session the writing goes to Neo by handoff. No new team. |
+| Proof is tests plus real conversations the user judges. | `tests/test_creation_wording.py` holds each rule by its words. Two conversations in the app, a small game and a book, are run at the user's word and read by him. |
+
+The guidance is `CREATION_GUIDANCE` in [persona.py](../src/aura/persona.py). It keeps the earlier rules of this roadmap. Approvals, costs, anything leaving the Mac and failures are told in plain words whatever the person chose. A choice about the thing being made approves nothing. A part is reported as done only once a check or a tool result shows it.
+
+The guidance is for a project made over several turns. A single chart, email, note or file is still done directly. What is left out of talk about the project (file names, tools, steps) is never left out of a review, a verdict or anything to approve.
+
+Known limit. The answer to the first question is kept within the project's conversation. When Aura can no longer see it she carries on as "just make it", says so in one line and never asks twice. Keeping it across separate chats needs a small store for each project, which belongs with the journey view.
+
 ## The first project and its proof
 
 Use a family game scorekeeper as a test case. It needs no real accounts, personal records or public hosting. It also exposes an important ambiguity in “save my scores.”
@@ -131,7 +150,7 @@ Record a minimal receipt with purpose, action reference, disclosure version, che
 
 ## Learning throughout the project
 
-Offer “Teach me as we go” by default. “Keep it short” trims optional instruction. “Go deeper” explores examples and trade-offs. Let people say “I know permissions, teach me storage” or “Just for today, keep it short.” Apply the current explicit request first, then the project’s subject choice, then a saved preference, then the learning default. Offer to remember a choice and let people inspect, reset or forget it. Confirm inferred changes before saving.
+Since December 31 the starting point is one question for each project: just make it, or learn as we go (the section above). For someone who chooses to learn, offer “Teach me as we go”. “Keep it short” trims optional instruction. “Go deeper” explores examples and trade-offs. Let people say “I know permissions, teach me storage” or “Just for today, keep it short.” Apply the current explicit request first, then the project’s subject choice, then a saved preference, then the project's answer to the first question (just make it when there is none). Offer to remember a choice and let people inspect, reset or forget it. Confirm inferred changes before saving.
 
 Use the existing Onion layers to shape questions. For the scorekeeper, the Core Loop asks what happens after a reload. The Inference Filter asks whether that test proves another device can see the scores. Value Alignment asks who should be able to see them. Let people follow an interest without changing their Onion layer or proving mastery. Show a short optional recap after a successful step. Keep lessons out of an active stop or recovery sequence.
 
@@ -146,6 +165,8 @@ Each row ends in a demonstration. Start the next dependent row only when its pre
 | 0 · Rehearse the conversation | None | Compare today's setup with a scripted Chat prototype in a synthetic Vault. Rehearse ready, missing model, mistaken consent, decline and interrupted reply. Record where users need help and revise the wording. |
 | 1 · Shared decisions | 0 | Define action facts, summary, subject preferences, comprehension state and receipts. Add contract examples for allow, decline, partial decisions, changed scope, stale replies and recovery. Prove every supported answering route enforces the same rule. Older clients must fail closed for unsupported decisions. |
 | 2 · First-run Mac chat | 1 | Deliver the model-independent guide, editable brief, topic controls and one protected key flow. Test offline, invalid key, cancelled entry, provider failure and restart. A user can reach a verified model or preserve a draft without leaving Chat to hunt for settings. |
+| W · The director's wording | None | Aura and Trinity ask about what the thing should do, offer one choice at a time with a default, and report what now works. Exit evidence: the wording tests, Aura's review of her changed instructions, and two real conversations (a game and a book) the user has read. Independent of stages 1 to 3. |
+| J · The journey view | W, and 3 for a real project to show | The app shows a project as what is defined, what works now and what to decide next, and keeps the just-make-it or learn choice for each project. Designed with the Mac Chat work in this roadmap. Not started. |
 | 3 · First usable creation | 2 | Connect brief, impact overview, plan, isolated implementation, per-file review, preview and handoff. Run the scorekeeper scenario and one revision. Demonstrate a failed check, a hold and recovery without losing the last good version. This is the proposed first release. |
 | 4 · More connections | 2 and the relevant provider reviews | Add one browser sign-in, then one custom server. Demonstrate least access, revoke, expired access, changed tools, partial setup cleanup and return to the same project. Repeat stage 3 with each optional service declined. |
 | 5 · Spoken control on Mac | 3 and packaged dictation evidence | Begin with editable dictation, spoken summaries, repeat, pause and decline. Trial explicit Allow for a narrowly scoped reversible action only after the voice tests below. Keep sensitive approvals on trusted controls pending a separate decision. |

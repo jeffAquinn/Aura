@@ -52,7 +52,12 @@ from aura.moral_code import GUIDING_PRINCIPLE, MORAL_CODE, ONION_NOTE
 from aura.neo_agents import CHATVIEW_LEAD, crew_slug
 from aura.neo_blueprints import header as blueprint_header
 from aura.neo_plan import plan_request
-from aura.persona import CHART_GUIDANCE, TRINITY_GUIDANCE, UNSLOP_CHAT_GUIDANCE
+from aura.persona import (
+    CHART_GUIDANCE,
+    CREATION_GUIDANCE_IN_CREATE,
+    TRINITY_GUIDANCE,
+    UNSLOP_CHAT_GUIDANCE,
+)
 from aura.reasoning import PLAN, REVIEW
 from aura.sandbox_tool import Either, SandboxSlot
 
@@ -595,7 +600,7 @@ class TrinityAgent:
         return (
             "You are Trinity, in the ChatView of Aura, the user's personal AI agent on their Mac. You are running "
             f"on {label}.\n\n"
-            f"{TRINITY_GUIDANCE}\n{PLAN}\n"
+            f"{CREATION_GUIDANCE_IN_CREATE}\n{TRINITY_GUIDANCE}\n{PLAN}\n"
             + ("Before proposing a replacement plan for the failed whole-goal check, trace a root-cause chain "
                "from the observed failure. Cite evidence for each link, mark gaps and propose a check for the cause. "
                "The user still approves any replan.\n"
