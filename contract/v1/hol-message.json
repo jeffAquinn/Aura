@@ -1,0 +1,49 @@
+{
+  "name": "hol-message",
+  "about": "A message to Create. Its reply doesn't stream: the answer comes when Create's turn ends, which can take hours, and holds what was said, the file changes that wait for the user, and the same part of Create's state as a start shows.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/hol/terminals/terminal-1/message",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "message": "Read notes.md and tell me what it says."
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "output": [
+        "Plan-only turn: no ticket is in Check first or Implement. Forward a handoff to change files. The workspace was read-only.",
+        "Neo: I read the note and changed nothing."
+      ],
+      "changes": [],
+      "neo": {
+        "lead": {
+          "engine": "Claude Code",
+          "model": "",
+          "permissions": [
+            "This turn was read-only (plan-only)",
+            "Next turn: read-only workspace (plan-only)",
+            "Nothing reaches the Vault without your Allow",
+            "Network: api.anthropic.com only",
+            "May delegate to its crew (Guide, Guardian, Filter, Analyst, Dispatcher, Chronicler, Adversary, Auditor, Boundary Keeper), who work with its own tools in the same workspace",
+            "Reads web pages through Aura, only from sites you allow (its container has no internet)",
+            "No computer use"
+          ]
+        },
+        "budget": {
+          "limit_usd": 2.0,
+          "used_usd": 0.0,
+          "remaining_usd": 2.0
+        },
+        "belief": "low",
+        "held": false,
+        "plan_only": true
+      }
+    }
+  }
+}

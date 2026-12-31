@@ -306,6 +306,17 @@ public sealed class LinkTests
         Assert.AreEqual(TimeSpan.FromMinutes(45), CoreRoutes.Longer("POST", "/v1/developer/codex/check"));
         Assert.IsNull(CoreRoutes.Longer("POST", "/v1/developer/other/../check"));
         Assert.IsNull(CoreRoutes.Longer("GET", "/v1/status"));
+        // A message to Create is answered when its turn ends, which the server lets run four hours; a start may build images.
+        Assert.AreEqual(TimeSpan.FromMinutes(245), CoreRoutes.Longer("POST", "/v1/hol/terminals/t-1/message"));
+        Assert.AreEqual(TimeSpan.FromMinutes(45), CoreRoutes.Longer("POST", "/v1/hol/neo_session_protocol/start"));
+        Assert.IsNull(CoreRoutes.Longer("POST", "/v1/hol/terminals/t-1/command"));
+        // The terminal's read takes `after` and nothing else; no other HOL route takes a query.
+        Assert.IsTrue(CoreRoutes.Allows("GET", "/v1/hol/terminals/t-1?after=12") && CoreRoutes.Allows("GET", "/v1/hol/terminals/t-1"));
+        foreach (var path in new[] { "/v1/hol/terminals/t-1?wait=5", "/v1/hol/terminals/t-1?after=1&wait=5", "/v1/hol/terminals/t-1?after=x", "/v1/hol?after=1", "/v1/hol/terminals/../x?after=1" })
+        {
+            Assert.IsFalse(CoreRoutes.Allows("GET", path), path);
+        }
+        Assert.IsFalse(CoreRoutes.Allows("POST", "/v1/hol/terminals/t-1/stop?after=1") || CoreRoutes.Allows("POST", "/v1/hol/terminals/t-1/decide"));
         // An answer one byte longer than an answer may be, and one exactly as long.
         var piece = new byte[1024 * 1024];
         Array.Fill(piece, (byte)' ');

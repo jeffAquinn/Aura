@@ -99,6 +99,30 @@ public sealed class Requests(string token)
 
     public Request ResetPersona() => Post("/v1/persona/reset", new { });
 
+    /// <summary>Launch an approved HOL session with Claude Code or Codex as Create. `snapshot` is the
+    /// one the list gave (<see cref="HolOverview.Snapshot"/>): the server refuses a start made against an older list.</summary>
+    public Request StartHol(string session, string snapshot, string engine) =>
+        snapshot is not { Length: 64 } || !snapshot.All(char.IsAsciiHexDigit)
+            ? throw new ArgumentException("A start sends back the snapshot the list gave.", nameof(snapshot))
+            : Post($"/v1/hol/{Named(session)}/start", new { snapshot, engine = Engine(engine) });
+
+    /// <summary>The terminal's lines since a place in its output: `after` is the `next` of the last read.</summary>
+    public Request HolTerminal(string terminal, int after) => after < 0
+        ? throw new ArgumentOutOfRangeException(nameof(after))
+        : Get($"/v1/hol/terminals/{Named(terminal)}?after={after.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+
+    /// <summary>A line for the container's shell (12,000 characters at most, the server's limit).</summary>
+    public Request HolCommand(string terminal, string command) => command is not { Length: >= 1 and <= 12_000 }
+        ? throw new ArgumentException("A command is 1 to 12,000 characters.", nameof(command))
+        : Post($"/v1/hol/terminals/{Named(terminal)}/command", new { command });
+
+    /// <summary>A message to Create (8,000 characters at most, the server's limit). The answer comes when Create's turn ends.</summary>
+    public Request HolMessage(string terminal, string message) => message is not { Length: >= 1 and <= 8_000 }
+        ? throw new ArgumentException("A message to Create is 1 to 8,000 characters.", nameof(message))
+        : Post($"/v1/hol/terminals/{Named(terminal)}/message", new { message });
+
+    public Request StopHol(string terminal) => Post($"/v1/hol/terminals/{Named(terminal)}/stop", new { });
+
     private static string Engine(string engine) => engine is "claude" or "codex" ? engine : throw new ArgumentException("A Developer is claude or codex.", nameof(engine));
 
     /// <summary>Give one capability a setting. The server takes only a choice the row offers, and

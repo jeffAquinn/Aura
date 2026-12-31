@@ -412,6 +412,105 @@ public sealed record Models
     public required string? StartupModelProblem { get; init; }
 }
 
+/// <summary>GET /v1/hol: what can be started in the HOL Terminal.</summary>
+public sealed record HolOverview
+{
+    /// <summary>Sent back with a start, so that none is made against an older list.</summary>
+    public required string Snapshot { get; init; }
+    public required string VaultProject { get; init; }
+    public required IReadOnlyList<HolSession> Sessions { get; init; }
+    public required IReadOnlyList<JsonElement> Savepoints { get; init; }
+    public required HolDefaults Defaults { get; init; }
+    public required Models Catalog { get; init; }
+    public required string Notice { get; init; }
+    public required IReadOnlyList<DeveloperEngine> Developers { get; init; }
+    public required HolVaultSnapshot VaultSnapshot { get; init; }
+    /// <summary>Ended sessions whose changes still wait for a decision.</summary>
+    public required IReadOnlyList<JsonElement> Kept { get; init; }
+}
+
+public sealed record HolSession
+{
+    public required string Name { get; init; }
+    public required string Purpose { get; init; }
+    public required string Runner { get; init; }
+    public required string Prompt { get; init; }
+    public required string Version { get; init; }
+}
+
+public sealed record HolDefaults
+{
+    public required ModelChoice Model { get; init; }
+    public required string? Effort { get; init; }
+}
+
+/// <summary>What a session with Create copies into its container.</summary>
+public sealed record HolVaultSnapshot
+{
+    public required int Files { get; init; }
+    public required long Bytes { get; init; }
+    public required bool WithinLimits { get; init; }
+}
+
+/// <summary>The container's shell: whether it runs, and its lines from the place asked.</summary>
+public sealed record HolTerminal
+{
+    public required string Id { get; init; }
+    public required bool Running { get; init; }
+    public required IReadOnlyList<string> Output { get; init; }
+    /// <summary>Where the next read starts.</summary>
+    public required int Next { get; init; }
+}
+
+/// <summary>The answer to a start.</summary>
+public sealed record HolRun
+{
+    public required string Session { get; init; }
+    public required string WorkingDirectory { get; init; }
+    public required ModelChoice Model { get; init; }
+    public required string? Effort { get; init; }
+    public required string Prompt { get; init; }
+    public required IReadOnlyList<string> Output { get; init; }
+    public required string? Engine { get; init; }
+    public required HolTerminal Terminal { get; init; }
+    /// <summary>Null for a session started without Create.</summary>
+    public required CreateState? Neo { get; init; }
+}
+
+/// <summary>The answer to a message: what was said, and the file changes that wait for the user.</summary>
+public sealed record HolSaid
+{
+    public required IReadOnlyList<string> Output { get; init; }
+    public required IReadOnlyList<JsonElement> Changes { get; init; }
+    public required CreateState? Neo { get; init; }
+}
+
+/// <summary>The part of Create's state the app reads. The server sends much more (its agents, tasks and events).</summary>
+public sealed record CreateState
+{
+    public required CreateLead Lead { get; init; }
+    public required CreateBudget Budget { get; init; }
+    public required string Belief { get; init; }
+    /// <summary>Whether changed files are held back from the next message.</summary>
+    public required bool Held { get; init; }
+    /// <summary>Whether the next turn's workspace is read-only. Absent until the session has a workflow.</summary>
+    public bool PlanOnly { get; init; }
+}
+
+public sealed record CreateLead
+{
+    public required string Engine { get; init; }
+    public required string Model { get; init; }
+    public required IReadOnlyList<string> Permissions { get; init; }
+}
+
+public sealed record CreateBudget
+{
+    public required double LimitUsd { get; init; }
+    public required double UsedUsd { get; init; }
+    public required double RemainingUsd { get; init; }
+}
+
 /// <summary>The models that were unloaded to free memory, by name.</summary>
 public sealed record UnloadedModels
 {

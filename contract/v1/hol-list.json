@@ -1,0 +1,221 @@
+{
+  "name": "hol-list",
+  "about": "What can be started in the HOL Terminal: the approved sessions, the Developers that can be Create and why one can't, the models, the save points, and `snapshot`, which a start sends back so that it is never made against an older list.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/hol",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "vault_project": "<tmp>/vault/Aura",
+      "sessions": [
+        {
+          "name": "neo_session_protocol",
+          "purpose": "Plan, build and review a change with the user.",
+          "runner": "Create",
+          "prompt": "Run the session.",
+          "version": "1.0.0"
+        }
+      ],
+      "savepoints": [],
+      "defaults": {
+        "model": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "effort": "none"
+      },
+      "notice": "HOL runs only approved declarative sessions. It never launches an unrestricted host shell.",
+      "catalog": {
+        "roles": {
+          "startup": {
+            "provider": "ollama",
+            "model": "example-model"
+          },
+          "coding": {
+            "provider": "ollama",
+            "model": "example-model"
+          },
+          "chat": {
+            "provider": "ollama",
+            "model": "example-model"
+          },
+          "deep_research": {
+            "provider": "ollama",
+            "model": "example-model"
+          },
+          "web_search": {
+            "provider": "ollama",
+            "model": "example-model"
+          }
+        },
+        "role_labels": {
+          "startup": "startup",
+          "coding": "coding",
+          "chat": "chat",
+          "deep_research": "deep research",
+          "web_search": "web search"
+        },
+        "coding_engine": "claude",
+        "ollama_models": "<names>",
+        "llamacpp_models": "<names>",
+        "mlx_models": "<names>",
+        "omlx_models": "<names>",
+        "anthropic_models": "<names>",
+        "anthropic_key_set": false,
+        "sleep_mode": {
+          "enabled": false,
+          "model": "example-model"
+        },
+        "startup_model_problem": null
+      },
+      "developers": [
+        {
+          "name": "claude",
+          "label": "Claude Code",
+          "vendor": "Anthropic",
+          "caps_cost": false,
+          "problem": null,
+          "check_state": null,
+          "check_message": null,
+          "checked_at": null,
+          "model": "claude-opus-5-5",
+          "model_label": "Opus 5.5",
+          "effort": "medium",
+          "models": [
+            {
+              "id": "claude-opus-5-5",
+              "label": "Opus 5.5",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            {
+              "id": "claude-sonnet-5-5",
+              "label": "Sonnet 5.5",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            {
+              "id": "claude-haiku-5-5",
+              "label": "Haiku 5.5",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            {
+              "id": "claude-fable-5-2",
+              "label": "Fable 5.2",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          ],
+          "create": {
+            "model": "claude-opus-5-5",
+            "model_label": "Opus 5.5",
+            "effort": "medium"
+          }
+        },
+        {
+          "name": "codex",
+          "label": "Codex",
+          "vendor": "OpenAI",
+          "caps_cost": false,
+          "problem": "Sign in to Codex first (run `codex login` in Terminal).",
+          "check_state": null,
+          "check_message": null,
+          "checked_at": null,
+          "model": "gpt-5.3-codex",
+          "model_label": "gpt-5.3-codex",
+          "effort": "medium",
+          "models": [
+            {
+              "id": "gpt-5.3-codex",
+              "label": "gpt-5.3-codex",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            },
+            {
+              "id": "gpt-5.2-codex",
+              "label": "gpt-5.2-codex",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            },
+            {
+              "id": "gpt-5.1-codex-max",
+              "label": "gpt-5.1-codex-max",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            },
+            {
+              "id": "gpt-5.2",
+              "label": "gpt-5.2",
+              "efforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            },
+            {
+              "id": "gpt-5.1-codex-mini",
+              "label": "gpt-5.1-codex-mini",
+              "efforts": [
+                "medium",
+                "high"
+              ]
+            }
+          ],
+          "create": {
+            "model": "gpt-5.3-codex",
+            "model_label": "gpt-5.3-codex",
+            "effort": "medium"
+          }
+        }
+      ],
+      "vault_snapshot": {
+        "files": 8,
+        "bytes": 6008,
+        "within_limits": true
+      },
+      "kept": [],
+      "snapshot": "<id>"
+    }
+  }
+}

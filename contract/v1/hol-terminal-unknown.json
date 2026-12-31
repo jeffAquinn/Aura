@@ -1,0 +1,19 @@
+{
+  "name": "hol-terminal-unknown",
+  "about": "A terminal that isn't running is not found.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/hol/terminals/other?after=0",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "content_type": "application/json",
+    "body": {
+      "error": "This HOL terminal is not running."
+    }
+  }
+}

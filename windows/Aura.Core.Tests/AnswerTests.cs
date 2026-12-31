@@ -54,6 +54,12 @@ public sealed class AnswerTests
         ["developer-check-not-signed-in"] = Wire.Read<DeveloperEngine>,
         ["persona"] = Wire.Read<Persona>,
         ["persona-reset"] = Wire.Read<Persona>,
+        ["hol-list"] = Wire.Read<HolOverview>,
+        ["hol-start"] = Wire.Read<HolRun>,
+        ["hol-terminal"] = Wire.Read<HolTerminal>,
+        ["hol-command"] = Wire.Read<HolTerminal>,
+        ["hol-message"] = Wire.Read<HolSaid>,
+        ["hol-stop"] = Wire.Read<HolTerminal>,
     };
 
     private static readonly Dictionary<string, string> NotRead = new()

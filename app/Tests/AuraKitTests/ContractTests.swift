@@ -88,6 +88,12 @@ struct ContractTests {
         "developer-check-not-signed-in": { try decoder.decode(EngineInfo.self, from: $0) },
         "persona": { try decoder.decode(PersonaInfo.self, from: $0) },
         "persona-reset": { try decoder.decode(PersonaInfo.self, from: $0) },
+        "hol-list": { try decoder.decode(HOLOverview.self, from: $0) },
+        "hol-start": { try decoder.decode(HOLStarted.self, from: $0) },
+        "hol-terminal": { try decoder.decode(HOLTerminalState.self, from: $0) },
+        "hol-command": { try decoder.decode(HOLTerminalState.self, from: $0) },
+        "hol-message": { try decoder.decode(HOLSaid.self, from: $0) },
+        "hol-stop": { try decoder.decode(HOLTerminalState.self, from: $0) },
         // The app reads the waiting card from the conversation's answer, with this type; the route by itself has the same card.
         "approval-waiting": { try decoder.decode(Waiting.self, from: $0) },
         "approval-none-waiting": { try decoder.decode(Waiting.self, from: $0) },
@@ -120,6 +126,15 @@ struct ContractTests {
     struct Waiting: Decodable { let pending: PendingApproval? }
     /// What `AuraClient.unloadModels` reads of the answer.
     struct Unloaded: Decodable { let unloaded: [String] }
+    /// The part of Create's state the HOL examples show. The app's own type (`NeoOrchestrationState`)
+    /// reads all of it, and the examples leave out its agents, tasks, events and threads, so these
+    /// read a start and a message as the app does (`HOLRun`, `HOLMessageResult`) with that part in `neo`.
+    struct LeadShown: Decodable { let lead: NeoLeadCard; let budget: NeoBudgetState; let belief: String; let held: Bool; let planOnly: Bool }
+    struct HOLStarted: Decodable {
+        let session: String, workingDirectory: String, model: ModelChoice, effort: String?, prompt: String
+        let output: [String], engine: String?, terminal: HOLTerminalState, neo: LeadShown
+    }
+    struct HOLSaid: Decodable { let output: [String]; let changes: [HOLChange]; let neo: LeadShown }
     /// What `AuraClient.stopTurn` reads of the answer.
     struct Stopped: Decodable { let stopped: Bool }
     static let unread = [
@@ -143,6 +158,9 @@ struct ContractTests {
         "custom-servers-one": ["servers[].approvedAt"],
         "stop-nothing-running": ["turn"],
         "stop-running": ["turn"],
+        // The HOL Terminal shows a Developer's name, readiness and Create's choice; the rest is the Models window's.
+        "hol-list": ["developers[].vendor", "developers[].capsCost", "developers[].checkState", "developers[].checkMessage",
+                     "developers[].checkedAt", "developers[].model", "developers[].modelLabel", "developers[].effort"],
         "health": ["activeTurn", "lastFailure", "interruptedAtStart", "recoverable", "recoveryNote"],
         "conversation": ["conversation"],
         "chat-open": ["conversation"],

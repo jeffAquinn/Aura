@@ -20,6 +20,8 @@ public sealed class FolderTests
         "custom-servers-none", "custom-servers-one", "custom-servers-review",
         "coding-engine-change", "developer-check-not-signed-in", "developer-check-unknown", "developer-model",
         "developer-model-refused", "developer-unknown", "developers-list", "models-unload", "persona", "persona-reset",
+        "hol-list", "hol-start", "hol-start-stale", "hol-terminal", "hol-terminal-unknown", "hol-command", "hol-message", "hol-stop",
+        "hol-message-stopped",
         "error-busy", "error-invalid-body", "error-no-token", "error-not-json", "error-wrong-host", "health",
         "messages-none", "messages-one", "models-change", "models-change-refused", "models-list", "models-sync-refused",
         "permissions-change", "permissions-floor-refused", "permissions-list", "plan-card", "plan-step-card",

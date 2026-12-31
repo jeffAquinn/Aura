@@ -136,6 +136,7 @@ internal sealed class MainWindow : Window
         void Connections() => Open("Connections", () => new ConnectionsView(server), 900, 700);
         void Permissions() => Open("Permissions", () => new PermissionsView(server), 720, 760);
         void OwnerCheck() => Open("Owner check", () => new OwnerCheckView(new HelloKey()), 760, 680, again: false);
+        void Hol(string? engine = null) => Open("HOL Terminal", () => new HolView(server, engine), 820, 780, again: false);
         void Settings() => Open("Settings", () => new SettingsView(server, keys, new(Models, Connections, Permissions, OwnerCheck)), 470, 760, again: false);
         header = new HeaderView(conversation, chats, () => Explore("Chats"),
         [
@@ -145,6 +146,7 @@ internal sealed class MainWindow : Window
             new("Connections", Connections),
             new("Permissions", Permissions),
             null,
+            new("HOL Terminal", () => Hol()),
             new("Vault in Explorer", () => Explore()),
             new("Changes", () => Open("Changes", () => new ChangesView(server), 1040, 680)),
             null,
@@ -171,7 +173,7 @@ internal sealed class MainWindow : Window
         {
             _ = chats.Load();
             _ = Watch();  // the header's "Working" ends with the turn, not at the next look
-        }, Models);
+        }, Models, Hol);
         all.Children.Add(chat);
         root.Children.Clear();
         root.Children.Add(all);

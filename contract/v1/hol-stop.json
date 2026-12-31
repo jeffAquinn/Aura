@@ -1,0 +1,28 @@
+{
+  "name": "hol-stop",
+  "about": "The user ends the session. The answer is the terminal, no longer running.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/hol/terminals/terminal-1/stop",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "terminal-1",
+      "running": false,
+      "output": [
+        "aura@hol:/vault/Aura$ ",
+        "ls",
+        "notes.md",
+        "aura@hol:/vault/Aura$ "
+      ],
+      "next": 4
+    }
+  }
+}

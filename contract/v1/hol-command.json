@@ -1,0 +1,30 @@
+{
+  "name": "hol-command",
+  "about": "A line typed into the container's shell. The answer is the terminal from its start.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/hol/terminals/terminal-1/command",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "ls"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "terminal-1",
+      "running": true,
+      "output": [
+        "aura@hol:/vault/Aura$ ",
+        "ls",
+        "notes.md",
+        "aura@hol:/vault/Aura$ "
+      ],
+      "next": 4
+    }
+  }
+}

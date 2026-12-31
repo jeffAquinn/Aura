@@ -1,0 +1,23 @@
+{
+  "name": "hol-start-stale",
+  "about": "A start made against an older list is refused, and nothing starts.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/hol/neo_session_protocol/start",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "snapshot": "0000000000000000000000000000000000000000000000000000000000000000",
+      "engine": "claude"
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "HOL availability changed. Refresh the HOL Terminal before starting this session."
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "hol-terminal",
+  "about": "The terminal read from a place in its output: `after` is the `next` of the last read, and only the lines since come back.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/hol/terminals/terminal-1?after=1",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "terminal-1",
+      "running": true,
+      "output": [],
+      "next": 1
+    }
+  }
+}

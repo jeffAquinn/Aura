@@ -354,6 +354,39 @@ public sealed class CardTests
     }
 
     [TestMethod]
+    public void TheRequestsOfACreateSessionAreTheOnesRecorded()
+    {
+        var snapshot = new string('a', 64);
+        // The example writes the snapshot as <id>: the library's request is the same with a snapshot there.
+        static JsonElement With(string name, string id) => JsonDocument.Parse(Contract.Named(name).Request.GetRawText().Replace("<id>", id)).RootElement;
+        Same(Contract.Named("hol-list").Request, App.Get("/v1/hol"), "hol-list");
+        Same(With("hol-start", snapshot), App.StartHol("neo_session_protocol", snapshot, "claude"), "hol-start");
+        Same(Contract.Named("hol-start-stale").Request, App.StartHol("neo_session_protocol", new string('0', 64), "claude"), "hol-start-stale");
+        Same(Contract.Named("hol-terminal").Request, App.HolTerminal("terminal-1", 1), "hol-terminal");
+        Same(Contract.Named("hol-terminal-unknown").Request, App.HolTerminal("other", 0), "hol-terminal-unknown");
+        Same(Contract.Named("hol-command").Request, App.HolCommand("terminal-1", "ls"), "hol-command");
+        Same(Contract.Named("hol-message").Request, App.HolMessage("terminal-1", "Read notes.md and tell me what it says."), "hol-message");
+        Same(Contract.Named("hol-stop").Request, App.StopHol("terminal-1"), "hol-stop");
+        Same(Contract.Named("hol-message-stopped").Request, App.HolMessage("terminal-1", "Are you there?"), "hol-message-stopped");
+        // Nothing but a name goes into a path, only the list's snapshot and one of the two Developers start a session, and the lengths are the server's.
+        foreach (var id in new[] { "", "..", "a/b", "a b", "a?after=1" })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => App.HolTerminal(id, 0), id);
+            Assert.ThrowsExactly<ArgumentException>(() => App.HolCommand(id, "ls"), id);
+            Assert.ThrowsExactly<ArgumentException>(() => App.HolMessage(id, "hi"), id);
+            Assert.ThrowsExactly<ArgumentException>(() => App.StopHol(id), id);
+            Assert.ThrowsExactly<ArgumentException>(() => App.StartHol(id, snapshot, "claude"), id);
+        }
+        Assert.ThrowsExactly<ArgumentException>(() => App.StartHol("neo_session_protocol", "short", "claude"));
+        Assert.ThrowsExactly<ArgumentException>(() => App.StartHol("neo_session_protocol", new string('g', 64), "claude"));
+        Assert.ThrowsExactly<ArgumentException>(() => App.StartHol("neo_session_protocol", snapshot, "other"));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => App.HolTerminal("terminal-1", -1));
+        Assert.ThrowsExactly<ArgumentException>(() => App.HolCommand("terminal-1", ""));
+        Assert.ThrowsExactly<ArgumentException>(() => App.HolCommand("terminal-1", new string('x', 12_001)));
+        Assert.ThrowsExactly<ArgumentException>(() => App.HolMessage("terminal-1", new string('x', 8_001)));
+    }
+
+    [TestMethod]
     public void TheRequestsForTheDevelopersTheCodingEngineThePersonaAndUnloadingAreTheOnesRecorded()
     {
         Same(Contract.Named("developers-list").Request, App.Get("/v1/developer"), "developers-list");

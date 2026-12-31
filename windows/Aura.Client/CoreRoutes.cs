@@ -20,10 +20,16 @@ public static class CoreRoutes
         "DELETE /v1/mcp/{server_id}", "POST /v1/mcp/{server_id}/decide", "GET /v1/models", "PUT /v1/models", "POST /v1/models/sync-cloud",
         "PUT /v1/models/coding-engine", "POST /v1/models/unload", "GET /v1/developer", "PUT /v1/developer/{engine}/model",
         "POST /v1/developer/{engine}/check", "GET /v1/persona", "POST /v1/persona/reset",
+        "GET /v1/hol", "POST /v1/hol/{name}/start", "GET /v1/hol/terminals/{terminal_id}", "POST /v1/hol/terminals/{terminal_id}/command",
+        "POST /v1/hol/terminals/{terminal_id}/message", "POST /v1/hol/terminals/{terminal_id}/stop",
     ];
 
-    /// <summary>The one route that takes a query, and the only names it takes there.</summary>
-    private const string Queried = "GET /v1/messages";
+    /// <summary>The routes that take a query, and the only names each takes there. Every value is a number.</summary>
+    private static readonly IReadOnlyDictionary<string, string[]> Queried = new Dictionary<string, string[]>
+    {
+        ["GET /v1/messages"] = ["after", "wait"],
+        ["GET /v1/hol/terminals/{terminal_id}"] = ["after"],
+    };
 
     /// <summary>Whether this method and path are a core route as written. A part in braces stands for
     /// one part of the path, of letters, digits, `.`, `_` and `-`, that is neither `.` nor `..`.
@@ -40,6 +46,10 @@ public static class CoreRoutes
     private static readonly IReadOnlyDictionary<string, TimeSpan> Slow = new Dictionary<string, TimeSpan>
     {
         ["POST /v1/developer/{engine}/check"] = TimeSpan.FromMinutes(45),
+        // A start with Create builds the same images when they are missing.
+        ["POST /v1/hol/{name}/start"] = TimeSpan.FromMinutes(45),
+        // Create's reply doesn't stream: the answer comes when its turn ends, and the server lets a turn run four hours.
+        ["POST /v1/hol/terminals/{terminal_id}/message"] = TimeSpan.FromMinutes(245),
     };
 
     /// <summary>How long this request's answer may take where that is longer than an ordinary one's, or nothing.</summary>
@@ -64,7 +74,7 @@ public static class CoreRoutes
             }
             if (shape.Zip(parts).All(pair => pair.First.StartsWith('{') ? Names(pair.Second) : pair.First == pair.Second))
             {
-                return query is null || (route == Queried && Asks(query)) ? route : null;
+                return query is null || (Queried.TryGetValue(route, out var names) && Asks(query, names)) ? route : null;
             }
         }
         return null;
@@ -73,6 +83,6 @@ public static class CoreRoutes
     private static bool Names(string part) =>
         part is { Length: >= 1 and <= 253 } and not ("." or "..") && part.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '.' or '_' or '-');
 
-    private static bool Asks(string query) =>
-        query.Split('&').All(pair => pair.Split('=') is [("after" or "wait"), { Length: >= 1 and <= 10 } number] && number.All(char.IsAsciiDigit));
+    private static bool Asks(string query, string[] names) =>
+        query.Split('&').All(pair => pair.Split('=') is [var name, { Length: >= 1 and <= 10 } number] && names.Contains(name) && number.All(char.IsAsciiDigit));
 }

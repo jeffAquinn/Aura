@@ -47,7 +47,9 @@ EXAMPLES = {"sites-none", "sites-one", "site-request-gone", "site-removed", "mes
             "custom-servers-one", "custom-server-unknown", "custom-server-removed",
             "models-list", "models-change", "models-change-refused", "models-sync-refused",
             "developers-list", "developer-model", "developer-model-refused", "developer-unknown", "developer-check-not-signed-in",
-            "developer-check-unknown", "coding-engine-change", "persona", "persona-reset", "models-unload"}
+            "developer-check-unknown", "coding-engine-change", "persona", "persona-reset", "models-unload",
+            "hol-list", "hol-start", "hol-start-stale", "hol-terminal", "hol-terminal-unknown", "hol-command", "hol-message",
+            "hol-stop", "hol-message-stopped"}
 MODEL = "example-model"  # the examples' model, by a name no default will ever change
 # What a client does with a card. The answer it gives when the person gives none is Deny, and every
 # answer names the card it answers by the card's own `approval_id`, so it can never approve another
@@ -719,6 +721,101 @@ def test_the_developers_the_coding_engine_the_persona_and_freeing_memory(setting
                     "POST", "/v1/persona/reset", {})
     server.exchange("models-unload", "The user frees memory: every local model held in memory is unloaded, and named. Roles "
                     "and settings stay; the next message loads its model again.", "POST", "/v1/models/unload", {})
+
+
+def test_a_create_session_from_the_list_to_its_stop(settings, tmp_path, monkeypatch):
+    """The HOL Terminal's first exchanges: what can be started, a start, the terminal read, a shell
+    command, a message to Create, and the stop. Docker and the Developer are stood in for: the
+    examples hold the exchange, and the containers have tests of their own."""
+    import aura.server as server_module
+    from aura.developer.container import RunOutcome
+    from aura.developer.engines import ClaudeCode, Codex
+    from aura.hol import BUILTIN_NAME, HolManager
+
+    class Shell:
+        """The terminal's container: its lines are kept, and read from a place in them."""
+
+        def __init__(self, *_, **__):
+            self.lines: list[str] = []
+            self.running = False
+
+        def _view(self, after: int = 0) -> dict:
+            return {"id": "terminal-1", "running": self.running, "output": self.lines[after:], "next": len(self.lines)}
+
+        def start(self, name):
+            self.running, self.lines = True, ["aura@hol:/vault/Aura$ "]
+            return self._view()
+
+        def status(self, terminal_id, after):
+            if terminal_id != "terminal-1":
+                raise server_module.HolTerminalError("This HOL terminal is not running.")
+            return self._view(after)
+
+        def send(self, terminal_id, command):
+            self.lines += [command, "notes.md", "aura@hol:/vault/Aura$ "]
+            return self._view()
+
+        def stop(self, terminal_id):
+            self.status(terminal_id, 0)
+            self.running = False
+            return self._view()
+
+        def stop_all(self):
+            self.running = False
+
+    class Create:
+        def problem(self):
+            return None
+
+        def run(self, engine, workspace, run_dir, prompt, budget, timeout, on_event, stop, workspace_read_only=False,
+                extra_read_only_mount=None):
+            return RunOutcome(exit_code=0, ok=True, result="I read the note and changed nothing.")
+
+    project = settings.project_sandbox_dir
+    project.mkdir(parents=True)
+    (project / "notes.md").write_text("A note.\n", encoding="utf-8")
+    session = {"name": BUILTIN_NAME, "purpose": "Plan, build and review a change with the user.", "runner": "Create",
+               "prompt": "Run the session.", "version": "1.0.0"}
+    monkeypatch.setattr(server_module, "HolTerminal", Shell)
+    monkeypatch.setattr(HolManager, "sessions", lambda self: [dict(session)])
+    monkeypatch.setattr(HolManager, "ensure_builtin_candidate", lambda self: None)
+    monkeypatch.setattr(HolManager, "start", lambda self, name, model, effort: {
+        "session": name, "working_directory": str(project), "model": model, "effort": effort, "prompt": session["prompt"],
+        "output": ["Approved session started in a disposable, no-network container."]})
+    monkeypatch.setattr(ClaudeCode, "problem", lambda self, secrets: None)
+    monkeypatch.setattr(Codex, "problem", lambda self, secrets: "Sign in to Codex first (run `codex login` in Terminal).")
+    server = serve(settings, tmp_path)
+    server.aura.toolbox.developer.container = Create()
+
+    def lead(body: dict) -> dict:
+        """Create's state is long (its agents, tasks, events and threads, each with its times). The
+        examples show the part a client needs to run a session: who leads and what it may do, the
+        budget, the belief level, and whether files are held or the next turn is read-only."""
+        return {**body, "neo": {key: body["neo"][key] for key in ("lead", "budget", "belief", "held", "plan_only")}}
+
+    listed = server.exchange("hol-list", "What can be started in the HOL Terminal: the approved sessions, the Developers that can be "
+                             "Create and why one can't, the models, the save points, and `snapshot`, which a start sends back so "
+                             "that it is never made against an older list.", "GET", "/v1/hol", varies={"body.snapshot": contract.ID})
+    snapshot = listed.json()["snapshot"]
+    server.exchange("hol-start-stale", "A start made against an older list is refused, and nothing starts.",
+                    "POST", f"/v1/hol/{BUILTIN_NAME}/start", {"snapshot": "0" * 64, "engine": "claude"})
+    server.exchange("hol-start", "The user launches a session with Claude Code as Create. The answer holds the terminal, by its id, "
+                    "and the part of Create's state (`neo`) a client needs to run the session; the rest of it isn't shown.",
+                    "POST", f"/v1/hol/{BUILTIN_NAME}/start", {"snapshot": snapshot, "engine": "claude"},
+                    varies={"request.body.snapshot": contract.ID}, shown=lead)
+    server.exchange("hol-terminal", "The terminal read from a place in its output: `after` is the `next` of the last read, and "
+                    "only the lines since come back.", "GET", "/v1/hol/terminals/terminal-1?after=1")
+    server.exchange("hol-terminal-unknown", "A terminal that isn't running is not found.", "GET", "/v1/hol/terminals/other?after=0")
+    server.exchange("hol-command", "A line typed into the container's shell. The answer is the terminal from its start.",
+                    "POST", "/v1/hol/terminals/terminal-1/command", {"command": "ls"})
+    server.exchange("hol-message", "A message to Create. Its reply doesn't stream: the answer comes when Create's turn ends, "
+                    "which can take hours, and holds what was said, the file changes that wait for the user, and the same "
+                    "part of Create's state as a start shows.",
+                    "POST", "/v1/hol/terminals/terminal-1/message", {"message": "Read notes.md and tell me what it says."}, shown=lead)
+    server.exchange("hol-stop", "The user ends the session. The answer is the terminal, no longer running.",
+                    "POST", "/v1/hol/terminals/terminal-1/stop", {})
+    server.exchange("hol-message-stopped", "A message to a session that has ended is refused.",
+                    "POST", "/v1/hol/terminals/terminal-1/message", {"message": "Are you there?"})
 
 
 # ── the folder, and what may be in it ───────────────────────────────────────────────────────

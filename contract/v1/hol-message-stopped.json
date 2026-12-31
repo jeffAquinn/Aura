@@ -1,0 +1,22 @@
+{
+  "name": "hol-message-stopped",
+  "about": "A message to a session that has ended is refused.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/hol/terminals/terminal-1/message",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "message": "Are you there?"
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "This HOL terminal has stopped."
+    }
+  }
+}

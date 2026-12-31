@@ -21,6 +21,7 @@ internal sealed class ChatView : Grid
     private readonly Server server;
     private readonly Action turnEnded;
     private readonly Action openModels;
+    private readonly Action<string?> openHol;
     private readonly StackPanel lines = new() { Margin = new Thickness(14, 12, 14, 12) };
     private readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly FrameworkElement welcome = Welcome();
@@ -61,9 +62,9 @@ internal sealed class ChatView : Grid
     /// the card's buttons are never under the window's edge, however small the window.</summary>
     private double CardRoom => Math.Clamp(ActualHeight - 150, 90, 360);
 
-    public ChatView(ConversationStore store, Server server, Action turnEnded, Action openModels)
+    public ChatView(ConversationStore store, Server server, Action turnEnded, Action openModels, Action<string?> openHol)
     {
-        (this.store, this.server, this.turnEnded, this.openModels) = (store, server, turnEnded, openModels);
+        (this.store, this.server, this.turnEnded, this.openModels, this.openHol) = (store, server, turnEnded, openModels, openHol);
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -173,8 +174,11 @@ internal sealed class ChatView : Grid
         field.Children.Add(input);
         SetColumn(field, 2);
         row.Children.Add(field);
-        SetColumn(structure, 3);
-        row.Children.Add(structure);
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom };
+        tools.Children.Add(DeveloperMenu());
+        tools.Children.Add(structure);
+        SetColumn(tools, 3);
+        row.Children.Add(tools);
         SetColumn(count, 4);
         row.Children.Add(count);
         var buttons = new Grid { VerticalAlignment = VerticalAlignment.Bottom };
@@ -352,6 +356,50 @@ internal sealed class ChatView : Grid
         (button.Width, button.Height) = (26, 26);
         button.VerticalAlignment = VerticalAlignment.Bottom;
         button.Margin = new Thickness(2, 0, 0, 1);
+        return button;
+    }
+
+    /// <summary>The Mac's `</>` picker: who the work goes to. Aura is the chat as it is; Claude Code
+    /// and Codex are Create, in the HOL Terminal. A Developer that can't run is shown with the reason
+    /// and can't be picked. On the Mac the next message then proposes a blueprint; here the pick
+    /// opens the HOL Terminal's launch card with that Developer chosen.</summary>
+    private Button DeveloperMenu()
+    {
+        Button? button = null;
+        var mark = new TextBlock { Text = "</>", FontFamily = Ui.Mono, FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        button = Ui.Plain(mark, "Send work to Aura, or to Claude Code or Codex as Create", async () =>
+        {
+            var menu = new ContextMenu { PlacementTarget = button, Placement = System.Windows.Controls.Primitives.PlacementMode.Top };
+            menu.Items.Add(new MenuItem { Header = "Aura", IsCheckable = true, IsChecked = !HolView.Running, IsEnabled = false });
+            var (listed, trouble) = await server.Read<Developers>(() => server.Asks.Get("/v1/developer"));
+            foreach (var engine in listed?.Engines ?? [])
+            {
+                var item = new MenuItem { Header = $"{engine.Label} (Create)", IsEnabled = engine.Problem is null };
+                if (engine.Problem is { } problem)
+                {
+                    item.ToolTip = SettingsView.Here(problem).Replace("under Keys below", "under Keys in Settings");
+                    ToolTipService.SetShowOnDisabled(item, true);
+                }
+                item.Click += (_, _) => openHol(engine.Name);
+                menu.Items.Add(item);
+            }
+            if (listed is null)
+            {
+                menu.Items.Add(new MenuItem { Header = trouble ?? "Aura is offline.", IsEnabled = false });
+            }
+            if (HolView.Running)
+            {
+                menu.Items.Add(new Separator());
+                var open = new MenuItem { Header = "Open the running session" };
+                open.Click += (_, _) => openHol(null);
+                menu.Items.Add(open);
+            }
+            menu.IsOpen = true;
+        });
+        (button.Width, button.Height) = (32, 26);
+        button.VerticalAlignment = VerticalAlignment.Bottom;
+        button.Margin = new Thickness(0, 0, 0, 1);
+        System.Windows.Automation.AutomationProperties.SetName(button, "Developer");
         return button;
     }
 

@@ -22,7 +22,8 @@
 #            2026-12-26.
 #            Routes leave this list for core as the Windows app comes to need them (the user's
 #            decision, 2026-12-30): the two Developers and their models, the coding engine, the
-#            persona and unloading the models came first.
+#            persona and unloading the models came first; then the HOL Terminal's first exchanges: the
+#            list, a start, the terminal, a command, a message to Create and the stop (2026-12-31).
 #
 # [never] is the other direction: stems no route's path may hold. Placing or releasing a hold and
 # enrolling an owner are done by the owner at the machine, never over this interface.
@@ -75,6 +76,12 @@
 "POST /v1/developer/{engine}/check" = ["developer-check-not-signed-in", "developer-check-unknown"]
 "GET /v1/persona" = ["persona"]
 "POST /v1/persona/reset" = ["persona-reset"]
+"GET /v1/hol" = ["hol-list"]
+"POST /v1/hol/{name}/start" = ["hol-start", "hol-start-stale"]
+"GET /v1/hol/terminals/{terminal_id}" = ["hol-terminal", "hol-terminal-unknown"]
+"POST /v1/hol/terminals/{terminal_id}/command" = ["hol-command"]
+"POST /v1/hol/terminals/{terminal_id}/message" = ["hol-message", "hol-message-stopped"]
+"POST /v1/hol/terminals/{terminal_id}/stop" = ["hol-stop"]
 
 [held]
 why = "It carries a key or a token. On Windows those go through the app's pipe (the design's section 5), which is not proved yet."
@@ -126,7 +133,6 @@ routes = [
     "GET /v1/disk-caches",
     "POST /v1/disk-caches/clear",
     "GET /v1/download-progress",
-    "GET /v1/hol",
     "POST /v1/hol/blueprint",
     "GET /v1/hol/history",
     "GET /v1/hol/history/check",
@@ -141,15 +147,12 @@ routes = [
     "POST /v1/hol/savepoints/{savepoint_id}/restore",
     "POST /v1/hol/sessions/candidate",
     "GET /v1/hol/skills",
-    "GET /v1/hol/terminals/{terminal_id}",
     "POST /v1/hol/terminals/{terminal_id}/belief",
-    "POST /v1/hol/terminals/{terminal_id}/command",
     "GET /v1/hol/terminals/{terminal_id}/computer",
     "POST /v1/hol/terminals/{terminal_id}/computer",
     "POST /v1/hol/terminals/{terminal_id}/decide",
     "GET /v1/hol/terminals/{terminal_id}/findings",
     "POST /v1/hol/terminals/{terminal_id}/findings",
-    "POST /v1/hol/terminals/{terminal_id}/message",
     "POST /v1/hol/terminals/{terminal_id}/override",
     "GET /v1/hol/terminals/{terminal_id}/plan",
     "POST /v1/hol/terminals/{terminal_id}/plan",
@@ -161,8 +164,6 @@ routes = [
     "POST /v1/hol/terminals/{terminal_id}/return",
     "POST /v1/hol/terminals/{terminal_id}/send-back",
     "POST /v1/hol/terminals/{terminal_id}/skills",
-    "POST /v1/hol/terminals/{terminal_id}/stop",
-    "POST /v1/hol/{name}/start",
     "POST /v1/models/delete",
     "GET /v1/models/local",
     "POST /v1/models/prepare",

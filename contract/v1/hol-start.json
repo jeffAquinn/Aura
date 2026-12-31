@@ -1,0 +1,66 @@
+{
+  "name": "hol-start",
+  "about": "The user launches a session with Claude Code as Create. The answer holds the terminal, by its id, and the part of Create's state (`neo`) a client needs to run the session; the rest of it isn't shown.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/hol/neo_session_protocol/start",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "snapshot": "<id>",
+      "engine": "claude"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "session": "neo_session_protocol",
+      "working_directory": "<tmp>/vault/Aura",
+      "model": {
+        "provider": "ollama",
+        "model": "example-model"
+      },
+      "effort": "none",
+      "prompt": "Run the session.",
+      "output": [
+        "Approved session started in a disposable, no-network container.",
+        "Claude Code is ready in Aura's isolated Developer container.",
+        "The terminal shell has no credentials. Send a message to begin; file changes remain pending for review."
+      ],
+      "engine": "claude",
+      "terminal": {
+        "id": "terminal-1",
+        "running": true,
+        "output": [
+          "aura@hol:/vault/Aura$ "
+        ],
+        "next": 1
+      },
+      "neo": {
+        "lead": {
+          "engine": "Claude Code",
+          "model": "",
+          "permissions": [
+            "Next turn: read-only workspace (plan-only)",
+            "Nothing reaches the Vault without your Allow",
+            "Network: api.anthropic.com only",
+            "May delegate to its crew (Guide, Guardian, Filter, Analyst, Dispatcher, Chronicler, Adversary, Auditor, Boundary Keeper), who work with its own tools in the same workspace",
+            "Reads web pages through Aura, only from sites you allow (its container has no internet)",
+            "No computer use"
+          ]
+        },
+        "budget": {
+          "limit_usd": 2.0,
+          "used_usd": 0.0,
+          "remaining_usd": 2.0
+        },
+        "belief": "low",
+        "held": false,
+        "plan_only": true
+      }
+    }
+  }
+}
