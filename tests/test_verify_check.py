@@ -428,8 +428,8 @@ def test_live_the_developers_containers_can_write_the_workspace_and_read_a_priva
     try:
         argv = box.argv(docker, f"aura-dev-probe-{uuid.uuid4().hex[:6]}", engine, work, tmp_path,
                         ["sh", "-c", "echo made > /work/b.txt && touch $HOME/c && grep Cap /proc/self/status"],
-                        proxy_ip=proxy.ip, network=proxy.network, rootless=rootless(docker))
-        ran = subprocess.run(argv, capture_output=True, text=True, timeout=180, env=env)
+                        proxy_ip=proxy.ip, network=proxy.network, rootless=rootless(docker, env))
+        ran = subprocess.run(argv, capture_output=True, text=True, timeout=180, env=env, check=False)
     finally:
         box._stop_proxy(docker, proxy)
     assert ran.returncode == 0, ran.stderr
@@ -437,7 +437,7 @@ def test_live_the_developers_containers_can_write_the_workspace_and_read_a_priva
     caps = dict(line.split(":\t") for line in ran.stdout.splitlines())
     assert set(caps.values()) == {"0000000000000000"}, caps  # whoever it runs as, it holds no capability
     check = subprocess.run(check_argv(docker, f"aura-check-{uuid.uuid4().hex[:8]}", work, "cat a.txt && echo more > new.txt",
-                                      rootless=rootless(docker)), capture_output=True, text=True, timeout=180, env=env)
+                                      rootless=rootless(docker, env)), capture_output=True, text=True, timeout=180, env=env, check=False)
     assert check.returncode == 0 and "kept" in check.stdout, check.stdout + check.stderr
     assert not (work / "new.txt").exists()  # a check writes its own copy, never the workspace
 

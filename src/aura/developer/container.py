@@ -40,8 +40,8 @@ from aura.tools.sandbox import (
     container_limits,
     find_docker,
     inspect_image,
-    rootless,
     retire_old_images,
+    rootless,
 )
 from aura.tools.vault import BUILD_OUTPUT
 
@@ -860,14 +860,15 @@ class DevContainer:
                     extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "",
                     network: str = "") -> RunOutcome:  # fmt: skip
         outcome = RunOutcome()
+        # UTF-8 whatever the server's locale, as a prompt in argv always was. A prompt that can't be
+        # encoded fails here, in the caller, as it did in argv, not unseen in the feeding thread; and
+        # before docker is asked anything, so nothing at all is started for it.
+        prompt.encode("utf-8")
         argv = self.argv(docker, name, engine, workspace, run_dir, engine.command(budget_usd),
                          workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip, stdin=True, network=network,
                          rootless=rootless(docker, docker_env()))
         env = {**docker_env(),
                **engine.env_values(self.secrets)}  # fmt: skip
-        # UTF-8 whatever the server's locale, as a prompt in argv always was. A prompt that can't be
-        # encoded fails here, in the caller, as it did in argv, not unseen in the feeding thread.
-        prompt.encode("utf-8")
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", env=env)  # fmt: skip
         stderr: list[str] = []
