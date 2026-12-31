@@ -1,0 +1,8 @@
+# Line endings. The Mac, WSL and Windows all check out the same bytes: text is stored and checked
+# out with LF, whatever the machine's own git setting says. The contract's recorded examples and
+# the shell scripts depend on it. tests/test_platform_separation.py holds these three rules.
+* text=auto eol=lf
+
+# Kept byte for byte: outside code as it was fetched, and the PC's proofs as they were written.
+app/Vendor/** -text
+proofs/** -text

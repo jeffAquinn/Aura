@@ -36,7 +36,7 @@ you: to aim for resolution, not just fluency, and to treat the question as caref
 - **Models you choose.** Local models (Ollama, oMLX or llama.cpp) by default, or a Claude model from
   Anthropic for a role you pick ([How it works](#how-it-works)).
 
-**Getting started.** Build and open the menu bar app ([Run](#run)). Aura sets up its vault at `~/Documents/Aura_Vault` on first launch; then
+**Getting started.** On a Mac, build and open the menu bar app ([Run](#run)); for Windows, see [Get Aura](#get-aura). Aura sets up its vault at `~/Documents/Aura_Vault` on first launch; then
 explore what Aura can do ([What Aura can do](#what-aura-can-do)).
 
 *This README is kept current as Aura evolves (last full update: 21 December 2026).*
@@ -142,6 +142,31 @@ a map of the inquiry. `Map_of_the_Ascent.md` is its index.
   only when you approve its Audit Card;
 - connections to your Gmail, Google Calendar and Drive, Slack and Discord, reached with your own
   accounts. Keys stay in the macOS Keychain, and anything Aura sends waits for your approval.
+
+## Get Aura
+
+One repository holds Aura for both platforms. The server, the contract and the tests are shared; each
+platform's app has a folder of its own, and neither is built from the other's. `docs/platforms.toml`
+lists which paths belong to which, and [`docs/repo-policy.md`](docs/repo-policy.md) has the rules for
+branches, tags and downloads.
+
+| | Status | Its own code | Start at |
+|---|---|---|---|
+| **Aura for Mac** | In use. Built from source | `app/` | [Run](#run) |
+| **Aura for Windows** | In development. Nothing to install yet | `windows/` | `docs/windows-design.md` |
+
+### Aura for Mac
+
+The menu bar app is in `app/`, with the shared server in `src/`. Build and run it from the `main`
+branch as [Run](#run) describes. Nothing under `windows/` is built, run or needed on a Mac. There is
+no packaged download yet, so a Mac build starts from a clone of this repository.
+
+### Aura for Windows
+
+The Windows app is in `windows/`: a native app in front of the same server, which runs inside WSL2.
+It is still being built and tested, and there is no installer. Nothing under `app/` is built, run or
+needed on a PC. The `windows` branch is the PC's work branch and holds its proofs; it is not a
+download. `docs/windows-pc-setup.md` is for the PC that tests it.
 
 ## Run
 
@@ -832,6 +857,7 @@ the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
 | `scripts/verify-linux.sh` | The same suite on Linux, in a container with no network. CI runs it too (`.github/workflows/linux-suite.yml`) |
 | `scripts/pc-proofs.sh`, `scripts/pc-server-scratch.sh`, `scripts/pc-outside-edit.sh`, `docs/windows-pc-setup.md`, `docs/windows-design.md` | The Windows work on the PC: setting up WSL2, and the proofs that can only be made there |
 | `scripts/check-containment.py` | Security containment, demonstrated end to end on a synthetic Vault (`docs/security-containment-plan.md`, T7). `--out` saves the evidence |
+| `docs/platforms.toml`, `docs/repo-policy.md`, `.gitattributes`, `tests/test_platform_separation.py` | Which paths belong to the Mac, which to Windows and which to both; the rules for branches, tags and downloads; line endings pinned to LF. The test fails when a path or workflow is unassigned, or when one platform's build files name the other's paths |
 | `contract/v1/`, `tests/contract_recorder.py` | The wire format a second client is built against: recorded examples of the routes the first Windows release needs, and `core.toml`, which puts every route the server has in one of four lists. `tests/test_contract.py` holds the server to them and `ContractTests` holds the Mac app to the same files. A route that is meant to change is recorded again with `AURA_CONTRACT_RECORD=1`, in the same commit |
 | `windows/Aura.Core`, `windows/Aura.Core.Tests`, `scripts/verify-windows-core.sh` | The Windows app's logic, as a C# library that uses nothing only Windows has: the types that read the server's answers, the parser of a turn's event stream, and the rules for an approval card (Deny when no answer is given, every answer under the card's own id, and asking `GET /v1/approvals/pending` after any error answer, and after any turn's stream that broke, stopped short of its end, or said the turn failed or was stopped). Its tests hold it to `contract/v1/`, as the Mac app's hold the Mac app. On the Mac they run in a container from Microsoft's .NET image, pinned by digest, with no network; GitHub runs them on Windows and on Linux (`.github/workflows/windows-core.yml`). The only outside packages are MSTest and what it needs, all Microsoft's, each held to the hash of its file; `tests/test_windows_core.py` fails when one is added or moves before it has been read through |
 | `windows/Aura.Client`, `scripts/verify-windows-real-server.sh`, `tests/scripted_server.py` | The Windows app's link to its server and its first two stores, in C#. `ServerLink` is the one class that touches the network: it reaches 127.0.0.1 on its port and nothing else, calls only the contract's core routes, puts the token in the Authorization header alone, sends each request once, and reads a turn's stream to its end. `ConversationStore` keeps the rules that span requests (one turn at a time, a card answerable only when the server says it waits, an answer for the card that was shown and no other, Deny when a card is closed). `ChatsStore` lists, opens, archives and deletes saved chats. Their tests run with the library's. One more runs the link against Aura's real server with a scripted model: the server in the Linux suite's image and the test in the library's, on a network that is loopback only, on the Mac and on GitHub |

@@ -1,0 +1,92 @@
+# Which paths of this repository belong to the Mac, which to Windows, and which both share.
+#
+# Aura is one codebase (the Windows design, decision D3): one server in src/, one contract in
+# contract/, and one app per platform built against them. Nothing is split by branch. This map is
+# what keeps the two apart: the README, docs/repo-policy.md and every packaged download take their
+# lists from it, and tests/test_platform_separation.py fails when
+#   - a top-level path is in no section, or a path is in two;
+#   - a workflow isn't listed by name (a new one is placed on purpose, never by default);
+#   - a platform's build files or workflows name a path of the other platform;
+#   - a release workflow is listed as shared;
+#   - a path named here is gone.
+# A path inside a shared folder (scripts/build-app.sh) belongs to the platform that names it; the
+# rest of that folder stays shared. The longest path that holds a file decides. A path may be a
+# pattern (scripts/pc-*.sh), so the next script of that name is placed without an edit here.
+# What the test can't see: a workflow that packs the whole checkout names no path and passes. A
+# packaging step takes its file list from this map, and its own test reads the archive it made.
+#
+# For each platform:
+#   title      = its heading in the README and the policy
+#   tag_prefix = how its release tags begin (mac-v1.0.0). Any other tag is a milestone, not a
+#                release: windows-w2-client is one
+#   build      = the files that decide what its app is built from. A `*` crosses folders, so a
+#                project added at any depth is read
+#   work_branch_only = paths that exist only on its work branch and may be absent from main
+
+[shared]
+what = "The server, the contract both apps are built against, the tests, the docs and the gate. Both platforms need all of it."
+paths = [
+    ".claude",
+    ".env.example",
+    ".gitattributes",
+    ".github",
+    ".github/workflows/linux-suite.yml",
+    ".github/workflows/neo-protocol.yml",
+    ".gitignore",
+    ".python-version",
+    "CLAUDE.md",
+    "Knowledge",
+    "LICENSE",
+    "README.md",
+    "Wisdom",
+    "assets",
+    "contract",
+    "docs",
+    "evals",
+    "examples",
+    "names.json",
+    "pyproject.toml",
+    "research",
+    "scripts",
+    "skills",
+    "src",
+    "tests",
+    "uv.lock",
+]
+
+[mac]
+title = "Aura for Mac"
+tag_prefix = "mac-v"
+what = "The SwiftUI menu bar app, the speech code it vendors, and the scripts that build and sign it."
+paths = [
+    "app",
+    "scripts/build-*.sh",
+    "scripts/make-signing-identity.sh",
+    "scripts/security-holds.swift",
+]
+build = [
+    "app/Package.swift",
+    "scripts/build-*.sh",
+    "scripts/make-signing-identity.sh",
+]
+
+[windows]
+title = "Aura for Windows"
+tag_prefix = "windows-v"
+what = "The C# library, client and app, their checks, the PC's setup and proof scripts, and the Windows design."
+paths = [
+    "windows",
+    "proofs",
+    ".github/workflows/windows-core.yml",
+    "docs/windows-*.md",
+    "scripts/pc-*.sh",
+    "scripts/verify-windows-*.sh",
+]
+build = [
+    "windows/*.slnx",
+    "windows/*.props",
+    "windows/*.csproj",
+    "windows/global.json",
+    "windows/nuget.config",
+]
+work_branch_only = ["proofs"]
