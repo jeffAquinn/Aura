@@ -186,10 +186,17 @@ class Secrets:
         # and an approved connection's own token isn't touched by a review of the same id (code review, 2026-12-24).
         self._held: dict[str, str] = {}
 
+    def read(self, name: str) -> str | None:
+        """As `get`, for a caller that must tell "not set" from "the store couldn't be asked": a
+        locked Keychain raises here. The masker keeps its last list on that, and a renewal doesn't
+        take a missing answer for a missing key (code review, 2026-12-31; Aura's ruling B on packet 37)."""
+        self._spec(name)
+        return self.backend.get_password(SERVICE, name) or None
+
     def get(self, name: str) -> str | None:
         self._spec(name)
         try:
-            return self.backend.get_password(SERVICE, name) or None
+            return self.read(name)
         except Exception:  # noqa: BLE001: a locked or unavailable Keychain means "not set"
             return None
 

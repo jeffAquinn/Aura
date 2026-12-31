@@ -229,3 +229,41 @@ def test_a_key_that_reads_like_a_numbered_mask_never_replaces_another():
     masked = Masker().mask_value({first: 1, second: 2, f"{MASK} (2)": 3, MASK: 4, "plain": 5}, keys=True)
     assert len(masked) == 5 and sorted(masked.values()) == [1, 2, 3, 4, 5] and masked["plain"] == 5
     assert first not in str(masked) and second not in str(masked)
+
+
+def test_a_key_that_cant_be_read_keeps_its_last_value_and_the_others_are_still_read():
+    # `Secrets.get` answers None for a store that raises, which read as "no key" and dropped it from
+    # the list: a key no pattern covers was then written unmasked (code review, 2026-12-31).
+    from aura.secrets import Secrets
+
+    first, second, typed = "a-value-no-pattern-covers-12345", "another-plain-value-67890-abc", "typed-for-a-review-13579-xyz"
+
+    class Store:
+        def __init__(self):
+            self.kept = {"slack_client_secret": first}
+            self.refuses: set[str] = set()
+
+        def get_password(self, service, name):
+            if name in self.refuses or "*" in self.refuses:
+                raise RuntimeError("the store didn't answer")
+            return self.kept.get(name)
+
+    store = Store()
+    secrets = Secrets(backend=store)
+    masker = Masker.for_secrets(secrets)
+    assert masker.mask(f"key {first}") == f"key {MASK}"
+
+    store.refuses = {"*"}  # the whole store is down, as a locked Keychain is
+    secrets._held["a-server"] = typed  # a token typed for a review meanwhile
+    masker.refresh()
+    assert masker.mask(f"{first} and {typed}") == f"{MASK} and {MASK}"
+
+    store.refuses = {"slack_client_secret"}  # one item refused: the rest are read as before
+    store.kept["slack_client_id"] = second
+    masker.refresh()
+    assert masker.mask(f"{first} and {second}") == f"{MASK} and {MASK}"
+
+    store.refuses = set()  # readable again, and the key was removed meanwhile: it leaves the list
+    del store.kept["slack_client_secret"]
+    masker.refresh()
+    assert masker.mask(f"key {first}") == f"key {first}"
