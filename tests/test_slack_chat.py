@@ -220,6 +220,68 @@ def test_a_rotating_sign_in_is_renewed_before_it_runs_out(tmp_path):
     assert secrets.get("slack_tokens") is None
 
 
+
+def test_a_store_that_cant_be_asked_never_costs_the_slack_sign_in(tmp_path):
+    # With an empty client id Slack refuses the renewal, and a refusal deletes the sign-in. A store
+    # that didn't answer for the client id was read as "not set" (code review, 2026-12-31).
+    calls: list[httpx.Request] = []
+    answers: list[dict] = [{"ok": False, "error": "invalid_client_id"}]
+
+    def slack_api(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json=answers[0])
+
+    class Store:
+        down, down_for = False, "slack_client_id"
+
+        def __init__(self):
+            self.kept: dict[str, str] = {}
+
+        def get_password(self, service, name):
+            if self.down and name == self.down_for:
+                raise RuntimeError("the store didn't answer")
+            return self.kept.get(name)
+
+        def set_password(self, service, name, value):
+            self.kept[name] = value
+
+        def delete_password(self, service, name):
+            del self.kept[name]
+
+    store, now = Store(), [1000.0]
+    secrets = Secrets(backend=store)
+    conn = SlackConnection(secrets, AuditLog(tmp_path / "a.jsonl"), http=httpx.Client(transport=httpx.MockTransport(slack_api)),
+                           clock=lambda: now[0])  # fmt: skip
+    secrets.set("slack_client_id", "1234567890123.1234567890987")
+    secrets.store("slack_tokens", json.dumps({"access_token": "xoxe.xoxp-" + "1-old", "refresh_token": "xoxe-" + "1-user-refresh",
+                                              "expires_at": 1000 + 43200, "user_id": OWNER}))  # fmt: skip
+    now[0] = 1000 + 43200 - 60
+    store.down = True
+    with pytest.raises(ConnectionsError, match="couldn't be read just now"):
+        conn.token()
+    assert calls == [] and "slack_tokens" in store.kept  # Slack wasn't asked, and the sign-in is kept
+    # The app-level token's renewal reads the same key the same way (Aura's condition on packet 37).
+    with pytest.raises(ConnectionsError, match="couldn't be read just now"):
+        conn._refresh_app_token("xoxe-" + "1-app-refresh", "a-client-secret")
+    assert calls == []
+    # A sign-in that renews without a secret isn't stopped by a secret that can't be read...
+    store.down_for = "slack_client_secret"
+    answers[0] = {"ok": True, "access_token": "xoxe.xoxp-" + "1-new", "expires_in": 43200}
+    assert conn.token() == "xoxe.xoxp-" + "1-new" and len(calls) == 1
+    # ...and when Slack does want the secret and it can't be read, the sign-in is still kept.
+    now[0] += 43200
+    answers[0] = {"ok": False, "error": "invalid_client_id"}
+    with pytest.raises(ConnectionsError, match="couldn't be read just now"):
+        conn.token()
+    assert len(calls) == 2 and "slack_tokens" in store.kept
+    calls.clear()
+    # And a store that can't be asked for the refresh token isn't "paste them on the card".
+    store.down_for = "slack_app_refresh"
+    with pytest.raises(ConnectionsError, match="app-level token wasn't renewed"):
+        conn.renew_app_token()
+    assert calls == []
+
+
 @pytest.mark.live
 def test_live_the_real_model_answers_from_the_phone_and_asks_there(env, tmp_path):  # noqa: F811
     """The real model (Ollama) talking through Slack (faked): an answer, then an approval in Slack."""

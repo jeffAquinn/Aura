@@ -26,8 +26,10 @@ import json
 import logging
 import os
 import secrets as random
+import select
 import sys
 import threading
+import time
 from typing import Any, BinaryIO
 
 from aura.secrets import SecretError
@@ -40,6 +42,7 @@ KINDS = (ASK, ANSWER)
 MAX_FRAME_BYTES = 65_536  # of a frame's JSON: several times the largest thing Aura keeps (a sign-in's tokens)
 MAX_LINE_BYTES = MAX_FRAME_BYTES + 64  # the JSON and what stands before it
 ANSWER_SECONDS = 10.0  # Credential Manager answers in milliseconds; past this the app isn't there to answer
+GONE_AFTER = 3  # asks in a row with no answer before the app counts as gone
 
 
 class AppStoreError(SecretError):
@@ -84,6 +87,8 @@ class AppPipe:
         self._lock = threading.Lock()
         self._waiting: dict[str, tuple[threading.Event, list[dict[str, Any]]]] = {}
         self._reader: threading.Thread | None = None
+        self._cut = False  # the last send stopped part-way: the app holds the start of a line
+        self._unanswered = 0  # asks in a row that couldn't be sent or got no answer in time
 
     def first_line(self) -> str:
         """The line the app writes before anything else: the token. Read before `start`."""
@@ -114,19 +119,68 @@ class AppPipe:
             except ValueError as e:
                 raise AppStoreError("That is too large for the app's store.") from e
             except OSError as e:
+                self._missed()
                 raise AppStoreError("The app's store couldn't be asked.") from e
             if not arrived.wait(self.answer_seconds) or not box:
-                raise AppStoreError("The app didn't answer for Aura's keys in time." if not self.closed.is_set()
-                                    else "The app went before it answered for Aura's keys.")
+                gone = self.closed.is_set()
+                if not gone:
+                    self._missed()
+                raise AppStoreError("The app went before it answered for Aura's keys." if gone
+                                    else "The app didn't answer for Aura's keys in time.")
+            with self._lock:
+                self._unanswered = 0
             return box[0]
         finally:
             with self._lock:
                 self._waiting.pop(ask_id, None)
 
+    def _missed(self) -> None:
+        """An ask went unsent or unanswered. After GONE_AFTER in a row the app counts as gone, as if
+        it had closed the pipe: every later ask fails at once and the server stops, as it does when
+        the app quits. A stuck app can't hold key reads up for ever, ten seconds at a time (Aura's
+        ruling C on packet 37)."""
+        with self._lock:
+            self._unanswered += 1
+            if self._unanswered < GONE_AFTER:
+                return
+            self.closed.set()
+            for arrived, _ in self._waiting.values():
+                arrived.set()
+
     def _send(self, data: bytes) -> None:
-        with self._write:
-            self._out.write(data)
+        """Write a whole line within the time an answer is given, or raise TimeoutError (an OSError).
+
+        An app that has stopped reading fills the pipe, and a plain write would then wait for ever
+        with the lock held, and every later read of a key behind it (code review, 2026-12-31). A
+        send that stops part-way leaves the start of a line with the app, so the next send ends
+        that line first: the app passes over the broken line and reads the next one whole.
+        """
+        limit = time.monotonic() + self.answer_seconds
+        if not self._write.acquire(timeout=self.answer_seconds):
+            raise TimeoutError("The app isn't reading, so nothing could be sent to it in time.")
+        try:
+            try:
+                descriptor = self._out.fileno()
+            except (AttributeError, OSError, ValueError):  # a stand-in with no descriptor: written as it was
+                self._out.write(data)
+                self._out.flush()
+                return
             self._out.flush()
+            os.set_blocking(descriptor, False)
+            left = memoryview(b"\n" + data if self._cut else data)
+            while left:
+                wait = limit - time.monotonic()
+                if wait <= 0 or not select.select([], [descriptor], [], wait)[1]:
+                    raise TimeoutError("The app isn't reading, so nothing could be sent to it in time.")
+                try:
+                    sent = os.write(descriptor, left)
+                except BlockingIOError:
+                    continue
+                self._cut = True  # until the whole line has gone
+                left = left[sent:]
+            self._cut = False
+        finally:
+            self._write.release()
 
     def _read(self) -> None:
         try:

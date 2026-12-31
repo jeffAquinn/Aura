@@ -85,12 +85,23 @@ class Masker:
     def for_secrets(cls, secrets: Any) -> Masker:
         from aura.secrets import KEYS
 
+        last: dict[str, list[str]] = {}  # each name's value at its last read that worked
+
         def values() -> Iterable[str]:
             # The keys Aura knows by name, and the token of each custom server there is (secrets.connection_tokens).
+            # `read` raises when the store can't be asked for a name (a locked Keychain, one item refused,
+            # the Windows app not answering). That name's last value then stands and the others are still
+            # read: `get` would answer None, which dropped a stored key from the list, and stopping at the
+            # first failure would freeze every other name (code reviews, 2026-12-31).
+            read = getattr(secrets, "read", secrets.get)
             for name in (*KEYS, *secrets.connection_tokens()):
-                value = secrets.get(name)
-                if value:
-                    yield from _strings(value)
+                try:
+                    value = read(name)
+                except Exception:  # noqa: BLE001 - whatever the store raises, the name keeps its last value
+                    yield from last.get(name, ())
+                    continue
+                last[name] = list(_strings(value)) if value else []
+                yield from last[name]
             yield from secrets.held_values()  # typed for a review that isn't approved yet: masked all the same
 
         return cls(values)

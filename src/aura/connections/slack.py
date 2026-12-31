@@ -276,7 +276,8 @@ class SlackConnection:
         """Slack's refresh (oauth.v2.access, grant_type=refresh_token): a new access token and a new
         single-use refresh token, both kept at once (the old refresh token is spent)."""
         with self._lock:
-            refresh, secret = self.secrets.get("slack_app_refresh"), self.secrets.get("slack_client_secret")
+            refresh = self._key("slack_app_refresh", "Slack's app-level token")
+            secret = self._key("slack_client_secret", "Slack's app-level token")
             if not refresh or not secret:
                 raise ConnectionsError("The app-level token rotates, but Aura doesn't have its refresh token and the "
                                        "app's Client Secret. Paste them on the Live messages card.")  # fmt: skip
@@ -288,6 +289,17 @@ class SlackConnection:
             self.audit.record("connection_token_renewed", connection=self.id)
             return str(renewal["access_token"])
 
+    def _key(self, name: str, what: str) -> str | None:
+        """A key a renewal needs, read so that a store that can't be asked (a locked Keychain) is
+        told from a key that isn't set. Read as "not set", a renewal went to Slack with an empty
+        client id, Slack refused it, and a refused renewal deletes the sign-in (code review,
+        2026-12-31; Aura's ruling B on packet 37)."""
+        try:
+            return self.secrets.read(name)
+        except Exception as e:  # whatever the store raises: Slack isn't asked and nothing is deleted
+            raise ConnectionsError(f"Aura's keys couldn't be read just now, so {what} wasn't renewed. "
+                                   "It is kept as it is: try again.") from e  # fmt: skip
+
     def _open_socket(self, app_token: str) -> dict[str, Any]:
         """apps.connections.open: proves an app-level token works (the URL it returns goes unused)."""
         return _json(self.http.post(API + "apps.connections.open", headers={"Authorization": f"Bearer {app_token}"}))
@@ -295,8 +307,9 @@ class SlackConnection:
     def _refresh_app_token(self, refresh: str, secret: str) -> dict[str, Any]:
         from aura.connections.live import explain_live
 
+        client_id = self._key("slack_client_id", "Slack's app-level token")
         body = _json(self.http.post(API + "oauth.v2.access", data={
-            "client_id": self.secrets.get("slack_client_id") or "", "client_secret": secret,
+            "client_id": client_id or "", "client_secret": secret,
             "grant_type": "refresh_token", "refresh_token": refresh,
         }))  # fmt: skip
         if not body.get("ok") or not str(body.get("access_token") or "").startswith("xoxe.xapp-"):
@@ -425,13 +438,17 @@ class SlackConnection:
         """oauth.v2.access, grant_type=refresh_token. A PKCE app's desktop sign-in needs no client
         secret to renew (Slack: "intended to be used on a public client"); the single-use refresh
         token is replaced at once."""
-        form = {"client_id": self.secrets.get("slack_client_id") or "", "grant_type": "refresh_token",
+        client_id = self._key("slack_client_id", "Slack's sign-in")
+        form = {"client_id": client_id or "", "grant_type": "refresh_token",
                 "refresh_token": tokens["refresh_token"]}  # fmt: skip
         try:
             body = _json(self.http.post(API + "oauth.v2.access", data=form))
-            secret = self.secrets.get("slack_client_secret")
-            if not body.get("ok") and secret and body.get("error") != "invalid_refresh_token":
-                body = _json(self.http.post(API + "oauth.v2.access", data={**form, "client_secret": secret}))
+            if not body.get("ok") and body.get("error") != "invalid_refresh_token":
+                # Read only when it is needed: a sign-in that renews without a secret isn't stopped by
+                # a secret that can't be read. Raising here keeps the sign-in, as above.
+                secret = self._key("slack_client_secret", "Slack's sign-in")
+                if secret:
+                    body = _json(self.http.post(API + "oauth.v2.access", data={**form, "client_secret": secret}))
         except httpx.HTTPError as e:
             raise ConnectionsError(f"Couldn't reach Slack to renew the sign-in ({type(e).__name__}).") from e
         fresh = body.get("authed_user") or body

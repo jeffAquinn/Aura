@@ -281,8 +281,12 @@ STARTED_BY_THE_APP = textwrap.dedent("""
         report.write(f"child read {got!r}, holds pipes {pipes}, and the server's descriptors are {parents}")
     ''', sys.argv[2]], check=True)
     print("FROM THE SERVER'S OWN PRINT", flush=True)
-    key = secrets.Secrets().get("anthropic_api_key")
-    secrets.Secrets().set("tavily_api_key", "tvly-" + "y" * 30)
+    # The store is named as it is off the Mac. On a Mac the default is the login Keychain, whatever
+    # the environment says, and this process has no stand-in: it would read a real key and replace one.
+    store = secrets.default_backend(mac=False)
+    assert store is secrets._app_store and type(store).__name__ == "AppStore"
+    key = secrets.Secrets(backend=store).get("anthropic_api_key")
+    secrets.Secrets(backend=store).set("tavily_api_key", "tvly-" + "y" * 30)
     pipe.say(f"token={token} key={key}")
     pipe.say("AURA_READY port=4242")
     app_pipe.errors_to(sys.argv[1])
@@ -373,3 +377,70 @@ def test_on_the_mac_and_in_a_scratch_run_the_pipe_is_left_as_it_was(monkeypatch)
     assert server.app_store_named()
     monkeypatch.setenv("AURA_SECRETS_BACKEND", "memory")
     assert not server.app_store_named()
+
+
+def test_the_started_process_never_opens_the_default_store():
+    # On a Mac the default store is the login Keychain whatever AURA_SECRETS_BACKEND says, and the
+    # process this test starts has none of the suite's stand-ins. As first written it read the real
+    # Anthropic key and replaced the real Tavily key there (code review, 2026-12-31).
+    assert "Secrets()" not in STARTED_BY_THE_APP
+    assert "default_backend(mac=False)" in STARTED_BY_THE_APP
+
+
+def test_an_app_that_stops_reading_fails_a_send_in_time_and_the_next_line_arrives_whole():
+    import time
+
+    to_server, _held = os.pipe()
+    from_server, to_app = os.pipe()
+    pipe = AppPipe(os.fdopen(to_server, "rb"), os.fdopen(to_app, "wb"), answer_seconds=0.3)
+    began = time.monotonic()
+    with pytest.raises(TimeoutError):
+        for _ in range(1000):  # nobody reads: the pipe fills, and the write that doesn't fit is given up
+            pipe.say("x" * 10_000)
+    with pytest.raises(AppStoreError, match="couldn't be asked"):  # an ask fails closed, and doesn't wait behind it
+        pipe.ask({"op": "get", "name": "anthropic_api_key"})
+    assert time.monotonic() - began < 10
+    os.set_blocking(from_server, False)
+    try:
+        while os.read(from_server, 1 << 16):  # the app reads again
+            pass
+    except BlockingIOError:
+        pass
+    pipe.say("AURA_READY port=1")
+    arrived = os.read(from_server, 1 << 16)
+    assert arrived.split(b"\n")[-2:] == [b"AURA_READY port=1", b""]  # a line of its own, whatever was cut before it
+    assert pipe._cut is False
+    os.close(_held), os.close(from_server)
+
+
+def test_after_three_asks_in_a_row_with_no_answer_the_app_counts_as_gone():
+    app = App(answer_seconds=0.1, answers=False)
+    keys = Secrets(backend=AppStore(app.pipe))
+    for _ in range(app_pipe.GONE_AFTER):
+        assert not app.pipe.closed.is_set()
+        assert keys.get("anthropic_api_key") is None
+    assert app.pipe.closed.is_set()  # what stops the server when the app quits
+    with pytest.raises(AppStoreError, match="has gone"):
+        app.pipe.ask({"op": "get", "name": "anthropic_api_key"})
+    app.close()
+
+
+def test_an_answer_starts_the_count_again():
+    app = App(answer_seconds=0.1, answers=False)
+    for _ in range(app_pipe.GONE_AFTER - 1):
+        with pytest.raises(AppStoreError):
+            app.pipe.ask({"op": "get", "name": "anthropic_api_key"})
+    app.answers = True
+    app.pipe.answer_seconds = 5.0
+    assert app.pipe.ask({"op": "get", "name": "anthropic_api_key"}).get("ok") is True
+    assert app.pipe._unanswered == 0 and not app.pipe.closed.is_set()
+    app.close()
+
+
+def test_a_send_cut_short_is_ended_before_the_next_line():
+    from_server, to_app = os.pipe()
+    pipe = AppPipe(os.fdopen(os.open(os.devnull, os.O_RDONLY), "rb"), os.fdopen(to_app, "wb"), answer_seconds=0.2)
+    pipe._cut = True  # as a send that stopped part-way leaves it
+    pipe.say("whole")
+    assert os.read(from_server, 100) == b"\nwhole\n" and pipe._cut is False
+    os.close(from_server)
