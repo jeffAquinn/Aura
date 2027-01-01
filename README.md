@@ -402,6 +402,43 @@ answer: the step fails, and the plan stops and asks you what to do.
 Plans live in Aura's data folder, not in the vault, so editing a vault file can't mark a step done.
 A Markdown copy of each plan in `_scratch/Plans/` is for reading only. See `docs/orchestration.md`.
 
+### Making things with Aura
+
+Tell Aura what you want to make: a game, an app, a book, a plan. You decide what it is, and she works
+out how it is made. Her first question on a new project is whether you want to **just make it** or
+**learn how it is made as you go**. She keeps to your answer, and you can change it by saying so.
+
+She then asks about the thing itself, one choice at a time, with two or three options and the one she
+would start with ("a fixed number of slots, or a weight you can carry?"). When a part is done she says
+what now exists and what you can do with it, then offers the next decision. File names, tools and steps
+stay out of that unless you ask or chose to learn. An approval, a cost, anything leaving your Mac and a
+failure are always said in plain words.
+
+**The project beside the chat.** Aura keeps a record of each project: its name, your answer to the first
+question, what you have decided, what works now, and the one decision waiting. A panel at the right of
+the chat shows it, and it is still there in the next chat about that project. It only shows; to change
+something, tell her.
+
+Each line under **Works now** says what shows it:
+
+| Mark | Means |
+| --- | --- |
+| Works | A build shipped and its whole-goal check passed. Only Aura's server writes this |
+| Shipped, not checked | A build shipped and no check ran |
+| Written | A file in your Vault that this conversation wrote, unchanged since |
+| Written, changed since / no longer there | That file has been edited or removed |
+| Aura says | Nothing above shows it |
+
+A decision keeps its number. When you change your mind the new wording replaces the old, and the old one
+stays on file. A decision written while your mail, calendar or other private data was in view carries a
+lock in the panel: it stays on this Mac and goes to no cloud model. A project that drew on a file you
+have put on hold shows nothing until the hold is released.
+
+In her own chat Aura keeps the record with a tool, `keep_journey`, which asks on no card: it writes only
+this record. In a Create session Trinity writes a short note at the end of a reply, which the server
+reads and removes. The record is in Aura's own data on the Mac, not in the Vault. There is no list of
+all projects yet, no editing from the panel and no way to forget a project.
+
 ### Saved chats
 
 The new-chat button in the panel's header opens a menu, as in Claude: **New Chat**, then
@@ -857,6 +894,7 @@ the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
 | `scripts/verify-linux.sh` | The same suite on Linux, in a container with no network. CI runs it too (`.github/workflows/linux-suite.yml`) |
 | `scripts/pc-proofs.sh`, `scripts/pc-server-scratch.sh`, `scripts/pc-outside-edit.sh`, `docs/windows-pc-setup.md`, `docs/windows-design.md` | The Windows work on the PC: setting up WSL2, and the proofs that can only be made there |
 | `scripts/check-containment.py` | Security containment, demonstrated end to end on a synthetic Vault (`docs/security-containment-plan.md`, T7). `--out` saves the evidence |
+| `src/aura/creations.py`, `src/aura/tools/journey.py`, `src/aura/journey_block.py`, `app/Sources/AuraKit/Journey.swift`, `app/Sources/AuraUI/JourneyPanel.swift` | The record of each thing you are making, and the panel that shows it (stage J of `docs/conversational-creation-plan.md`). `creations.py` keeps it in `state.sqlite`, each change in one transaction, under the holds as a plan is. `tools/journey.py` is Aura's `keep_journey`. `journey_block.py` reads Trinity's note from her reply. `GET /v1/creations/current` serves the panel, and Neo is refused it |
 | `docs/platforms.toml`, `docs/repo-policy.md`, `.gitattributes`, `tests/test_platform_separation.py` | Which paths belong to the Mac, which to Windows and which to both; the rules for branches, tags and downloads; line endings pinned to LF. The test fails when a path or workflow is unassigned, or when one platform's build files name the other's paths |
 | `contract/v1/`, `tests/contract_recorder.py` | The wire format a second client is built against: recorded examples of the routes the first Windows release needs, and `core.toml`, which puts every route the server has in one of four lists. `tests/test_contract.py` holds the server to them and `ContractTests` holds the Mac app to the same files. A route that is meant to change is recorded again with `AURA_CONTRACT_RECORD=1`, in the same commit |
 | `windows/Aura.Core`, `windows/Aura.Core.Tests`, `scripts/verify-windows-core.sh` | The Windows app's logic, as a C# library that uses nothing only Windows has: the types that read the server's answers, the parser of a turn's event stream, and the rules for an approval card (Deny when no answer is given, every answer under the card's own id, and asking `GET /v1/approvals/pending` after any error answer, and after any turn's stream that broke, stopped short of its end, or said the turn failed or was stopped). Its tests hold it to `contract/v1/`, as the Mac app's hold the Mac app. On the Mac they run in a container from Microsoft's .NET image, pinned by digest, with no network; GitHub runs them on Windows and on Linux (`.github/workflows/windows-core.yml`). The only outside packages are MSTest and what it needs, all Microsoft's, each held to the hash of its file; `tests/test_windows_core.py` fails when one is added or moves before it has been read through |
@@ -888,6 +926,7 @@ Done:
 - [x] Sprint 7: Permissions, your own Off / Ask / Allowed for each of Aura's capabilities (it can only tighten)
 - [x] Sprint 7: custom servers, remote MCP servers added by address through the Governor's audit (every call asks)
 
+- [x] Making things with Aura: she asks what a thing should do and reports what now works, and keeps a record of each project that a panel beside the chat shows ([docs/conversational-creation-plan.md](docs/conversational-creation-plan.md), stages W and J)
 - [x] Windows, phase W0: the server runs on Linux, which is what WSL2 is. The whole suite passes there, and the controls that differ by platform each name their proof (`docs/security-platforms.toml`)
 
 Next:
