@@ -152,6 +152,10 @@ public final class ChatStore {
     public private(set) var savedChats: SavedChats?
     /// The running plan, for the progress line (refreshed after every turn and every card answered).
     public internal(set) var activePlan: ActivePlan?
+    /// Stage J: the project this chat is about, for the panel beside it; nil when it has none.
+    public internal(set) var journey: Journey?
+    /// The chat `journey` was read for.
+    @ObservationIgnored private var journeyChat: String?
     /// The newest plan, when it stopped itself and asks what to do (the Creative Process T4).
     public internal(set) var escalatedPlan: ActivePlan?
     private var dismissedEscalation: String?
@@ -1618,6 +1622,27 @@ public final class ChatStore {
         await loadActivePlan()
     }
 
+    /// Refresh the project panel (stage J). A failed read leaves what is shown: the panel never blinks
+    /// away because the server was busy for a moment.
+    public func loadJourney() async {
+        guard let transport else { return }
+        // Another chat is open than the one the panel was read for: its project is not this chat's, and
+        // may hold entries that stay on this Mac. Cleared before the read, so a failed read shows nothing
+        // of the chat before (Aura's ruling D on packet 39).
+        let chat = savedChats?.current
+        if chat != journeyChat {
+            journey = nil
+            journeyChat = chat
+        }
+        do {
+            let read = try await transport.journey()
+            guard savedChats?.current == chat else { return }  // the chat changed while the server answered
+            journey = read
+        } catch {
+            return
+        }
+    }
+
     /// Refresh the running plan's progress line, and the plan that stopped itself, if one did.
     public func loadActivePlan() async {
         guard let transport else { return }
@@ -2104,6 +2129,7 @@ public final class ChatStore {
             await refreshChatInputCapacity()
             await loadChats()  // the chat was just saved: its title and time are current
             await loadActivePlan()  // a plan may have started, moved on or ended
+            await loadJourney()  // the project's record may have gained a decision, or something that works
         }
         flushPendingText()
         if phase != .awaitingApproval && !stopCleanupPending {

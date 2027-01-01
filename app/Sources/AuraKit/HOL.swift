@@ -379,17 +379,22 @@ public struct HOLStart: Encodable, Sendable {
     /// The validated client-side projection. It is intentionally not added to the server payload
     /// until the server has a corresponding versioned contract.
     public let neoLaunch: NeoSessionLaunch?
+    /// Stage J: the chat the blueprint was confirmed in. The session takes that chat's project, or one is
+    /// made from the blueprint's goal. The server checks it; nil, and it makes one too.
+    public let conversation: String?
 
     public init(snapshot: String, model: ModelChoice, effort: String?, launch: NeoSessionLaunch? = nil,
-                belief: String? = nil, blueprint: NeoBlueprint? = nil, adviser: ModelChoice? = nil) {
+                belief: String? = nil, blueprint: NeoBlueprint? = nil, adviser: ModelChoice? = nil,
+                conversation: String? = nil) {
         self.snapshot = snapshot; self.model = model; self.effort = effort
         self.engine = launch?.engine; self.neoLaunch = launch
         self.belief = launch == nil ? nil : belief  // only a Neo session has a level
         self.blueprint = launch == nil ? nil : blueprint  // and a blueprint
         self.adviser = launch == nil ? nil : adviser  // and an adviser
+        self.conversation = (launch == nil || blueprint == nil) ? nil : conversation  // only with a confirmed blueprint
     }
 
-    private enum CodingKeys: String, CodingKey { case snapshot, model, effort, engine, belief, blueprint, adviser }
+    private enum CodingKeys: String, CodingKey { case snapshot, model, effort, engine, belief, blueprint, adviser, conversation }
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -400,6 +405,7 @@ public struct HOLStart: Encodable, Sendable {
         try values.encodeIfPresent(belief, forKey: .belief)
         try values.encodeIfPresent(blueprint.map(HOLBlueprintBody.init), forKey: .blueprint)
         try values.encodeIfPresent(adviser, forKey: .adviser)
+        try values.encodeIfPresent(conversation, forKey: .conversation)
     }
 }
 
@@ -1935,10 +1941,13 @@ public final class HOLStore {
         busy = true
         defer { busy = false }
         do {
+            // Stage J: the open chat, by the id the server gave for it, so the session takes that chat's project.
+            let chat = blueprintConfirmed ? (try? await transport.conversation())?.conversation : nil
             let run = try await transport.startHOL(session.name, request: HOLStart(snapshot: overview.snapshot, model: selectedModel, effort: effort,
                                                                                     launch: launch, belief: chosenBelief,
                                                                                     blueprint: blueprintConfirmed ? blueprint : nil,
-                                                                                    adviser: adviserNamed ? adviserModel() : nil))
+                                                                                    adviser: adviserNamed ? adviserModel() : nil,
+                                                                                    conversation: chat))
             terminal = run.terminal
             activeEngine = run.engine
             activeSession = session.name

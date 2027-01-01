@@ -44,6 +44,7 @@ public struct ChatView: View {
     @State private var forwardNote = ""  // here, so it outlives its card, which steps aside for a plan
     @State private var dropTargeted = false  // a file is being dragged over ChatView (T4)
     @State private var showSetupHelp = false
+    @State private var showJourney = true  // stage J: the project panel beside the chat, until it is hidden
     @State private var showProjectBrief = false
     @Environment(BriefQuitGuard.self) private var briefQuitGuard: BriefQuitGuard?
     private var selectedTheme: Theme { Theme(rawValue: themeRaw) ?? .glass }
@@ -97,6 +98,12 @@ public struct ChatView: View {
         self.audioRouting = audioRouting
     }
 
+    /// What makes the project panel read the server again (stage J).
+    private var journeyKey: String {
+        "\(store.savedChats?.current ?? "")|\(store.connection == .connected)|\(store.items.isEmpty)|"
+            + "\(store.holPlan?.state ?? "")|\(store.holSessionActive)"
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             HeaderView(store: store, avatar: displayedAvatar, wordmark: wordmark, onRestart: onRestart, onOpenHOLTerminal: onOpenHOLTerminal,
@@ -120,19 +127,33 @@ public struct ChatView: View {
             }
             Group {
                 VStack(spacing: 0) {
-                    Group {
-                        if store.items.isEmpty, store.phase == .idle {
-                            WelcomeView(avatar: displayedAvatar, name: store.persona.name,
-                                        starting: store.connection == .starting,
-                                        neoProtocol: store.holSessionActive,
-                                        onSetupHelp: { showSetupHelp = true })
-                                .transition(.opacity)
-                        } else {
-                            TranscriptView(store: store, avatar: displayedAvatar)
-                                .transition(.opacity)
+                    HStack(alignment: .top, spacing: 0) {
+                        Group {
+                            if store.items.isEmpty, store.phase == .idle {
+                                WelcomeView(avatar: displayedAvatar, name: store.persona.name,
+                                            starting: store.connection == .starting,
+                                            neoProtocol: store.holSessionActive,
+                                            onSetupHelp: { showSetupHelp = true })
+                                    .transition(.opacity)
+                            } else {
+                                TranscriptView(store: store, avatar: displayedAvatar)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        // Stage J: the project this chat is about, beside the conversation. It only shows.
+                        if let journey = store.journey {
+                            if showJourney {
+                                JourneyPanel(journey: journey) { showJourney = false }.transition(.opacity)
+                            } else {
+                                JourneyTab(journey: journey) { showJourney = true }
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // Read when the chat appears or changes, when the server comes back, and when a Create
+                    // plan moves on (a cycle ships in the HOL Terminal, with no turn here to end).
+                    .task(id: journeyKey) { await store.loadJourney() }
                     // Keep the reviewer card and composer in the panel's layout lane. A
                     // safe-area inset can leave a translucent card over a scroll view; a real
                     // sibling below the flexible transcript makes its top edge the hard limit.

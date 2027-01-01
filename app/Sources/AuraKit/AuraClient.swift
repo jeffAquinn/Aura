@@ -248,6 +248,8 @@ public protocol AuraTransport: ComputerChannel {
     func decideSite(_ requestID: String, allow: Bool) async throws
     /// The searches Aura's session is waiting to make, and the user's answer to one (Deny unless `allow`).
     func webSearches() async throws -> WebSearches
+    /// Stage J: the project the open chat is about, for the panel beside the chat, or none.
+    func journey() async throws -> Journey?
     func decideSearch(_ requestID: String, allow: Bool) async throws
     func removeSite(_ host: String) async throws
     /// HOL Phase 4: crawl up to 50 pages under `url` into Neo's Incoming folder, as a staged source.
@@ -477,6 +479,7 @@ extension AuraTransport {
     public func webSites() async throws -> WebSites { WebSites(hosts: [], pending: []) }
     public func decideSite(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
     public func webSearches() async throws -> WebSearches { WebSearches(pending: []) }
+    public func journey() async throws -> Journey? { nil }
     public func decideSearch(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
     public func removeSite(_ host: String) async throws { throw AuraClientError.badResponse }
     public func stageSite(_ url: String, goal: String) async throws -> StagedSite { throw AuraClientError.badResponse }
@@ -657,6 +660,10 @@ public final class AuraClient: AuraTransport {
 
     public func activePlan() async throws -> ActivePlan? {
         try await planStatus().plan
+    }
+
+    public func journey() async throws -> Journey? {
+        try Self.decoder.decode(JourneyReply.self, from: await send(request("/v1/creations/current"))).creation
     }
 
     public func planStatus() async throws -> ActivePlanReply {

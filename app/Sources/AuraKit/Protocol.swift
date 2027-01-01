@@ -507,6 +507,8 @@ public struct ConversationInfo: Codable, Sendable, Equatable {
     public let messages: [Message]
     public let pending: PendingApproval?
     public let recoveryNote: String?
+    /// The conversation's id, where the server sent it (stage J: a Create session takes its chat's project).
+    public var conversation: String? = nil
 }
 
 /// An approval that is still waiting (e.g. across a restart), bound to its id.
