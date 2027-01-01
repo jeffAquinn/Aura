@@ -11,16 +11,18 @@ into a Status line from a guess was wrong three times in one day.
 For each file it fails when:
   - the file isn't there, or is empty;
   - its name, its folder or its contents would be left out of Aura's copy (aura.personal_data);
+  - it is a link or sits behind one, or a name on its way is hidden: her copier takes neither;
   - Drive still holds a hard link on it (wait, and run this again);
   - it is in the Vault's specs folder or its _scratch and its twin in the other differs, or Drive
     still holds the twin (a file that is only in _scratch, such as a diff, needs no twin);
-  - its Status paragraph names a time later than now.
+  - its Status paragraph names a time later than now, by this Mac's clock (packets give local time).
 
 It changes nothing. Exit 1 on any finding.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from datetime import datetime, timedelta
@@ -36,7 +38,7 @@ SLACK = timedelta(minutes=2)  # a packet written and checked in the same minute
 
 
 def _vault() -> Path:
-    return Settings.from_env().vault_dir.resolve()
+    return Settings.from_env().vault_dir
 
 
 def _twin(path: Path, vault: Path) -> Path | None:
@@ -55,7 +57,7 @@ def later_than_now(text: str, now: datetime) -> list[str]:
     after it and before the next date, however it is written: "2026-12-31 14:44", "2026-12-31
     (00:46)", "2026-12-26 (sent 01:42, answered 01:45)"."""
     lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if line.startswith("Status:")), None)
+    start = next((i for i, line in enumerate(lines) if line.lstrip("*_ ").startswith("Status:")), None)  # "**Status:**" too
     if start is None:
         return []
     status = []
@@ -78,27 +80,52 @@ def later_than_now(text: str, now: datetime) -> list[str]:
     return found
 
 
+def _place(path: Path, vault: Path) -> tuple[Path, str] | None:
+    """The Vault root as this path is written under it, and the path below that root; None outside the
+    Vault. The path is NOT resolved: a link on the way must stay visible, because Aura's copier never
+    copies one. The root is tried as configured and as resolved, since either may be what was typed."""
+    for root in dict.fromkeys((Path(os.path.abspath(vault)), vault.resolve())):
+        if path.is_relative_to(root):
+            return root, path.relative_to(root).as_posix()
+    return None
+
+
 def problems(path: Path, now: datetime | None = None, vault: Path | None = None) -> list[str]:
     now = now or datetime.now()
-    vault = (vault or _vault()).resolve()
-    path = path.expanduser().resolve()  # as typed it may be a bare name, which says nothing of its folder
+    vault = vault or _vault()
+    # Absolute, so a bare name says which folder it is in; never resolved, so a link stays a link.
+    path = Path(os.path.abspath(path.expanduser()))
     if not path.is_file():
         return ["it isn't there"]
     found = []
     text = path.read_text(encoding="utf-8", errors="replace")
     if not text.strip():
         found.append("it is empty")
-    # As Aura's copier judges it: by its place in the Vault, folder and all, where it is in the Vault.
-    rel = path.relative_to(vault).as_posix() if path.is_relative_to(vault) else path.name
+    # As Aura's copier judges it (personal_data.public_copy_files): by its place in the Vault, folder
+    # and all, where it is in the Vault; no link, as the file or as a folder on its way; no hidden name.
+    place = _place(path, vault)
+    if place is None and path.resolve().is_relative_to(vault.resolve()):
+        # In the Vault, but typed by a way that isn't under its root as written: a link above the root,
+        # or another spelling of it. Its folder and its twin can't be judged from here (code review, 2026-12-31).
+        return [f"it is in the Vault but was reached by another way in: give its path under {vault}"]
+    root, rel = place if place else (path.parent, path.name)
+    parts = Path(rel).parts
+    links = [root.joinpath(*parts[: n + 1]) for n in range(len(parts)) if root.joinpath(*parts[: n + 1]).is_symlink()]
+    if links:
+        found.append(f"{links[0]} is a link, and Aura's copy never holds a link or what is behind one: send the real file")
+    if any(part.startswith(".") for part in parts):
+        found.append("its name or a folder on its way is hidden (starts with a dot), and Aura's copy leaves hidden names out")
     if why := personal_data.personal_path(rel):
         found.append(f"its name or its folder would be left out of Aura's copy ({why})")
     elif why := personal_data.personal_file(path, rel):
         found.append(f"its contents would be left out of Aura's copy ({why}): find the line and split or remove it")
     if path.stat().st_nlink > 1:
         found.append("Google Drive still holds a link on it: wait for the upload, then check again")
-    twin = _twin(path, vault)
-    if twin is not None and (path.parent == vault / SPECS or twin.is_file()):
-        if not twin.is_file():
+    twin = _twin(path, root) if place else None
+    if twin is not None and (path.parent == root / SPECS or twin.is_file() or twin.is_symlink()):
+        if twin.is_symlink():  # the copy Aura reads may be the other one, and her copier takes no link
+            found.append(f"its copy at {twin} is a link, and Aura's copy never holds a link: make it a real file")
+        elif not twin.is_file():
             found.append(f"it has no copy at {twin}")
         else:
             if twin.read_bytes() != path.read_bytes():
@@ -116,7 +143,7 @@ def main(argv: list[str]) -> int:
         return 2
     bad = 0
     for name in argv:
-        path = Path(name).expanduser().resolve()
+        path = Path(os.path.abspath(Path(name).expanduser()))
         found = problems(path)
         bad += bool(found)
         print(f"{'NOT READY' if found else 'ready'}  {path}")

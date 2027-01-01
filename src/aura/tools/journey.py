@@ -117,6 +117,22 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
         except (TypeError, ValueError):
             return 'replace takes decision numbers, e.g. {"2": "the new sentence"}.'
         mine = store.of_chat(chat)
+
+        def taken(found, typed: str) -> str:
+            """The answer when a new project's name is an existing project's and this conversation is
+            neither on it nor was told its name. It never sends the model straight on to pick the
+            project up: that joined this chat to an old project one call later (Aura on packet 40, Q1)."""
+            if found.name_local or store.held(found.id):
+                # A held project, or one whose name stays on this Mac, is never said back and never
+                # offered (creations._free's rule; code review, 2026-12-31): the name as typed, no more.
+                return f"The name {typed!r} can't be used for a new project here. Nothing was kept. Ask the user for another name."
+            # The user decides first. The way on is named for after their answer, so a model that
+            # repeats itself isn't refused for ever (code review, 2026-12-31; Aura accepted it).
+            return (f"There is already a project called {found.name!r}, and this conversation wasn't told of it. "
+                    "Nothing was kept. Ask the user now whether they mean that earlier project or want a new one "
+                    "under another name. Call again only after they answer: for the earlier project give its name "
+                    "in `project` alone; for a new one give a different name in `begin` alone.")
+
         # Marked to stay on this Mac: this turn or this conversation read private data, or this (local)
         # model was shown entries that stay here and may be rewording one.
         local = bool(private(list(state.get("messages") or []))) or (mine is not None and not cloud() and mine.has_local())
@@ -127,7 +143,11 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
             # name: otherwise an old project of the same name, set aside or never told of here, would take
             # this chat and its entries (code review, 2026-12-31). Then `begin` answers that the name is taken.
             found = store.named(project)
-            known = found is not None and ((mine is not None and mine.id == found.id) or found.name in store.names(limit=20))
+            # "Told its name" is the names a chat is really told (store.names(), NAMES of them), not a wider
+            # list (Aura on packet 40, Q2).
+            known = found is not None and ((mine is not None and mine.id == found.id) or found.name in store.names())
+            if found is not None and not known:
+                return taken(found, begin)
             begin, project = ("", project) if known else (begin, "")
         if begin and project:
             return "Give `begin` for a new project or `project` for one you were told of, not both."
@@ -141,7 +161,12 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
                     next=next, chat=chat, local=local)  # fmt: skip
         try:
             if begin:
-                if store.named(begin) is not None:
+                found = store.named(begin)
+                if found is not None:
+                    # `begin` alone meets the same two cases as the double name (Aura on packet 40's fix
+                    # round): only a chat that is on the project or was told its name gets the plain answer.
+                    if not ((mine is not None and mine.id == found.id) or found.name in store.names()):
+                        return taken(found, begin)
                     return f"There is already a project called {begin!r}: pick it up with `project`, or begin one by another name."
                 if mine is not None and not switch:
                     # A second project in one chat was written over the first: its name, its mode and its
@@ -154,7 +179,9 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
                 named = store.named(project)
                 if named is None:
                     # Never a new project by a near miss: the record the user meant would be left behind.
-                    known = store.names(limit=20)  # never a name that stays on this Mac: this answer stays in the history
+                    # Never a name that stays on this Mac: this answer stays in the history. The same list a
+                    # chat is told, so a name given here counts as told above (code review, 2026-12-31).
+                    known = store.names()
                     told = ("The projects going are: " + "; ".join(f'"{name}"' for name in known) + ". ") if known else ""
                     return f"No project is called {project!r}. {told}Use a name exactly, or `begin` for a new one."
                 creation = store.keep(named.id, keep, switch=switch)  # picked up, or already this one

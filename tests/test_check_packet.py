@@ -151,3 +151,52 @@ def test_it_changes_nothing(vault):
     check.problems(specs, NOW, vault), check.problems(scratch, NOW, vault)
     assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in (specs, scratch)} == before
     assert sorted(p.name for p in (vault / "_scratch").iterdir()) == ["a-review.md"]
+
+
+def test_a_link_is_not_ready_because_auras_copy_never_holds_one(vault):
+    # Aura on packet 40, Q4: the check followed the link and judged the real file. Her copier copies no
+    # link, so "ready" was printed for a file she would never receive.
+    real, _ = both(vault)
+    link = vault / "_scratch/link.md"
+    link.symlink_to(real)
+    assert any("is a link" in line for line in check.problems(link, NOW, vault))
+
+
+def test_a_file_in_a_linked_folder_is_not_ready(vault):
+    (vault / "Projects/real").mkdir(parents=True)
+    (vault / "Projects/real/a-review.md").write_text(GOOD)
+    (vault / "Projects/linked").symlink_to(vault / "Projects/real")
+    assert any("is a link" in line for line in check.problems(vault / "Projects/linked/a-review.md", NOW, vault))
+    assert check.problems(vault / "Projects/real/a-review.md", NOW, vault) == []
+
+
+def test_a_hidden_file_or_folder_is_not_ready(vault):
+    (vault / "_scratch/.hidden").mkdir()
+    (vault / "_scratch/.hidden/a.md").write_text(GOOD)
+    (vault / "_scratch/.a-review.md").write_text(GOOD)
+    assert any("hidden" in line for line in check.problems(vault / "_scratch/.hidden/a.md", NOW, vault))
+    assert any("hidden" in line for line in check.problems(vault / "_scratch/.a-review.md", NOW, vault))
+
+
+def test_a_bold_status_line_is_checked_too():
+    assert check.later_than_now("# P\n\n**Status:** written 2026-12-31 15:30 MST.\n", NOW) == ["2026-12-31 15:30"]
+
+
+def test_a_twin_that_is_a_link_is_not_ready(vault):
+    # Code review, 2026-12-31: an easy way to keep the two copies level, and Aura would receive neither.
+    specs = vault / "Aura/docs/specs/a-review.md"
+    specs.write_text(GOOD)
+    (vault / "_scratch/a-review.md").symlink_to(specs)
+    assert any("its copy at" in line and "is a link" in line for line in check.problems(specs, NOW, vault))
+
+
+def test_a_vault_file_reached_by_another_way_in_is_not_ready(vault, tmp_path_factory):
+    # Code review, 2026-12-31: typed through a link above the Vault's root, the file lost its folder and
+    # twin checks and was printed ready.
+    specs, scratch = both(vault)
+    scratch.unlink()
+    door = tmp_path_factory.mktemp("outside") / "door"  # a link outside the Vault that leads into it
+    door.symlink_to(vault)
+    found = check.problems(door / "Aura/docs/specs/a-review.md", NOW, vault)
+    assert len(found) == 1 and "reached by another way in" in found[0]
+    assert any("has no copy at" in line for line in check.problems(specs, NOW, vault))

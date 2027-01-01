@@ -316,6 +316,133 @@ def test_the_same_name_in_both_never_takes_over_a_project_this_chat_was_not_told
     assert kept.state == "set aside" and store.of_chat("chat-1") is None
 
 
+def test_the_name_is_taken_answer_never_sends_the_model_on_to_the_takeover(kit):
+    # Aura on packet 40, Q1: the first call was refused, but its answer said "pick it up with `project`".
+    # A model that did so joined this chat to the old project one call later. The answer now says to ask
+    # the user. This test does what the answer tells a model to do, and the old project must be untouched.
+    store, _, call = kit
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Farm stories", mode="learn", decided=["Ten chapters"])
+        call(begin="Something else", mode="make", switch=True)
+    old = store.named("Farm stories")
+    with lin.acting_for(CHAT):
+        said = call(begin="Farm stories", project="Farm stories", mode="make", decided=["A picture book"])
+        if "pick it up with `project`" in said:
+            call(project="Farm stories", mode="make", decided=["A picture book"])
+    assert "Ask the user now" in said and "only after they answer" in said and "Nothing was kept" in said
+    assert "pick it up with `project`" not in said
+    kept = store.get(old.id)
+    assert kept.mode == "learn" and [d.text for d in kept.decided] == ["Ten chapters"] and kept.chats == []
+    assert store.of_chat("chat-1") is None
+
+
+def test_after_the_user_answers_the_way_on_works_for_either_answer(kit):
+    # Code review, 2026-12-31: the refusal named no way on, so a model that repeated the double name was
+    # refused for ever. The answer names both calls, and each does what the user chose.
+    store, _, call = kit
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Farm stories", mode="learn", decided=["Ten chapters"])
+        call(begin="Something else", mode="make", switch=True)
+    with lin.acting_for(holder("thread", "chat-3")):  # this user wants a new one
+        said = call(begin="Farm stories", project="Farm stories")
+        assert "`project` alone" in said and "`begin` alone" in said
+        assert "Farm stories, the sequel" in call(begin="Farm stories, the sequel", mode="make")
+    assert store.named("Farm stories").state == "set aside"
+    with lin.acting_for(CHAT):  # this user meant the earlier one
+        assert "Nothing was kept" in call(begin="Farm stories", project="Farm stories")
+        assert "Mode: learn" in call(project="Farm stories")
+    assert store.of_chat("chat-1").name == "Farm stories" and store.of_chat("chat-3").name == "Farm stories, the sequel"
+
+
+def test_a_name_that_stays_on_this_mac_is_never_confirmed_or_offered(kit):
+    # Code review, 2026-12-31: the answer said a local or held project exists and offered "that earlier
+    # project". The stored name is never said back; the typed one is, with nothing about why.
+    store, _, call = kit
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Farm stories", mode="learn")
+    old = store.named("Farm stories")
+    store.state.change_record("creation", old.id, lambda state, data: (state, {**data, "name_local": True}))
+    assert store.named("Farm stories").name_local
+    with lin.acting_for(CHAT):
+        said = call(begin="farm stories", project="farm stories", decided=["A picture book"])
+    assert "earlier project" not in said and "already" not in said and "Farm stories" not in said
+    assert "'farm stories' can't be used" in said and store.of_chat("chat-1") is None
+    assert store.get(old.id).decided == []
+
+
+def test_a_name_the_tool_itself_listed_counts_as_told(kit):
+    # Code review, 2026-12-31: the near-miss answer listed 20 names while "told" meant 5, so the tool
+    # could give a name and then say the chat wasn't told of it. Both use the list a chat is told.
+    from aura.creations import NAMES
+
+    store, _, call = kit
+    for n in range(NAMES + 2):
+        with lin.acting_for(holder("thread", f"chat-old-{n}")):
+            call(begin=f"Project {n}", mode="make")
+    with lin.acting_for(CHAT):
+        listed = call(project="Project nine")
+        assert "Project 0" not in listed and f"Project {NAMES + 1}" in listed
+        for name in store.names():
+            assert f'"{name}"' in listed
+        assert "Kept for the project" in call(begin=f"Project {NAMES + 1}", project=f"Project {NAMES + 1}")
+
+
+def test_begin_alone_for_a_project_this_chat_was_not_told_of_asks_the_user_too(kit):
+    # Aura on packet 40's fix round: `begin` alone still answered "pick it up with `project`", the same
+    # takeover one call later. This test does what the answer invites, and the old project must be untouched.
+    store, _, call = kit
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Farm stories", mode="learn", decided=["Ten chapters"])
+        call(begin="Something else", mode="make", switch=True)
+    old = store.named("Farm stories")
+    with lin.acting_for(CHAT):
+        said = call(begin="Farm stories", mode="make", decided=["A picture book"])
+        if "pick it up with `project`" in said:
+            call(project="Farm stories", mode="make", decided=["A picture book"])
+    assert "Ask the user now" in said and "only after they answer" in said and "Nothing was kept" in said
+    kept = store.get(old.id)
+    assert kept.mode == "learn" and [d.text for d in kept.decided] == ["Ten chapters"] and kept.chats == []
+    assert store.of_chat("chat-1") is None
+
+
+def test_begin_alone_never_confirms_a_name_that_stays_on_this_mac(kit):
+    store, _, call = kit
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Farm stories", mode="learn")
+    old = store.named("Farm stories")
+    store.state.change_record("creation", old.id, lambda state, data: (state, {**data, "name_local": True}))
+    with lin.acting_for(CHAT):
+        said = call(begin="farm stories", decided=["A picture book"])
+    assert "already" not in said and "earlier project" not in said and "Farm stories" not in said
+    assert "'farm stories' can't be used" in said and store.of_chat("chat-1") is None
+
+
+def test_begin_alone_for_a_name_this_chat_was_told_keeps_the_plain_answer(kit):
+    store, _, call = kit
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Farm stories", mode="learn")
+    assert "Farm stories" in store.names()
+    with lin.acting_for(CHAT):
+        said = call(begin="farm stories", mode="make")
+    assert "There is already a project called" in said and "pick it up with `project`" in said
+    assert store.of_chat("chat-1") is None
+
+
+def test_was_told_its_name_means_the_names_a_chat_is_really_told(kit):
+    # Aura on packet 40, Q2: a chat is told NAMES names, and the check took the 20 most recent.
+    from aura.creations import NAMES
+
+    store, _, call = kit
+    for n in range(NAMES + 1):
+        with lin.acting_for(holder("thread", f"chat-old-{n}")):
+            call(begin=f"Project {n}", mode="make")
+    assert "Project 0" not in store.names() and "Project 0" in store.names(limit=20)
+    with lin.acting_for(CHAT):
+        said = call(begin="Project 0", project="Project 0", decided=["Something new"])
+    assert "Kept for the project" not in said and store.of_chat("chat-1") is None
+    assert store.named("Project 0").decided == []
+
+
 def test_two_different_names_are_still_refused(kit):
     store, _, call = kit
     with lin.acting_for(CHAT):
