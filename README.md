@@ -890,6 +890,7 @@ the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
 | `src/aura/main.py` | Terminal interface |
 | `src/aura/server.py` | Local HTTP + SSE server for the app (auth, streaming, Smart-Warm) |
 | `app/` | SwiftUI menu bar app: `AuraKit` (client, SSE, state, speech) + `AuraUI` (chat, settings, Workshop, HOL Terminal) + `Aura` (app shell) + `aura-smoke` |
+| `scripts/check-packet.py` | Read-only, before a packet goes to Aura: fails on a file her copy of the Vault would leave out (by its name or by something in it shaped like a credential), on a Drive link, on two copies that differ, and on a Status time later than now |
 | `scripts/verify.sh`, `scripts/ship-from-clone.sh` | The full check before every commit, and shipping from a clean clone |
 | `scripts/verify-linux.sh` | The same suite on Linux, in a container with no network. CI runs it too (`.github/workflows/linux-suite.yml`) |
 | `scripts/pc-proofs.sh`, `scripts/pc-server-scratch.sh`, `scripts/pc-outside-edit.sh`, `docs/windows-pc-setup.md`, `docs/windows-design.md` | The Windows work on the PC: setting up WSL2, and the proofs that can only be made there |

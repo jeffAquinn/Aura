@@ -280,3 +280,30 @@ def test_the_ship_clone_cannot_push(repo, env, monkeypatch):
     ship(repo, "a.txt")
 
     assert (env / "pushed").read_text().strip() == "refused" and origin_main(env) == before
+
+
+def test_the_gate_doesnt_start_with_too_little_disk_and_says_how_much_it_wants():
+    # Retro, 2026-12-31: a gate failed half an hour in with "No space left on device". It now looks
+    # before it begins, and stops before any check has run.
+    run = subprocess.run(["/bin/zsh", str(SCRIPTS / "verify.sh")], capture_output=True, text=True, timeout=60, check=False,
+                         env={**os.environ, "AURA_VERIFY_MIN_FREE_GB": "99999999"})
+    assert run.returncode == 1
+    assert "GB free" in run.stderr and "the gate wants 99999999" in run.stderr and "AURA_VERIFY_MIN_FREE_GB" in run.stderr
+    assert "==" not in run.stdout  # nothing was run
+
+
+def test_the_gate_names_every_other_test_run_it_finds(tmp_path):
+    # Code review, 2026-12-31: with two folders the warning named only the last. Run for real, with a
+    # folder of its own to look in, and stopped by the disk check before any check runs.
+    for name in ("aura-pytest-a", "aura-pytest-b"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "aura-pytest-a-file").write_text("not a run's folder")
+    run = subprocess.run(["/bin/zsh", str(SCRIPTS / "verify.sh")], capture_output=True, text=True, timeout=60, check=False,
+                         env={**os.environ, "AURA_VERIFY_MIN_FREE_GB": "99999999", "AURA_VERIFY_TMP": str(tmp_path)})
+    assert run.returncode == 1 and "==" not in run.stdout
+    assert "(aura-pytest-a, aura-pytest-b)" in run.stderr
+
+
+def test_the_gates_disk_check_comes_before_every_check():
+    text = (SCRIPTS / "verify.sh").read_text()
+    assert text.index("AURA_VERIFY_MIN_FREE_GB:-60") < text.index('echo "==')

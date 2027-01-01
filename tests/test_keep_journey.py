@@ -266,3 +266,86 @@ def test_a_local_model_that_was_shown_what_stays_here_writes_what_stays_here(kit
     with lin.acting_for(CHAT):
         call(decided=["Ten chapters"])
     assert [e.local for e in store.of_chat("chat-1").decided] == [True, True, False]
+
+
+# ── the calls a small model really makes (the real run on Gemma, 2026-12-31; retro candidate 2) ──
+
+
+def test_the_same_name_in_begin_and_project_begins_the_project(kit):
+    # Her first call, word for word in its arguments. It was refused, no record was made, and she had
+    # already told the user "I have initiated the project record".
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        said = call(begin="Farm stories, second run", project="Farm stories, second run", mode="make")
+    assert "Kept for the project 'Farm stories, second run'" in said and "Mode: make" in said
+    assert store.of_chat("chat-1").name == "Farm stories, second run" and len(store.all()) == 1
+
+
+def test_the_same_name_in_both_picks_the_project_up_when_this_chat_was_told_of_it(kit):
+    store, _, call = kit
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Farm stories, second run", mode="learn")
+    assert "Farm stories, second run" in store.names()  # an active project, so every chat is told its name
+    with lin.acting_for(CHAT):
+        said = call(begin="farm stories,  second run", project="Farm stories, second run", decided=["Ten chapters"])
+    assert "Mode: learn" in said and len(store.all()) == 1 and store.of_chat("chat-1").chats == ["chat-2", "chat-1"]
+
+
+def test_the_same_name_in_both_changes_this_chats_own_project(kit):
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="Farm stories, second run", mode="learn")
+        said = call(begin="Farm stories, second run", project="Farm stories, second run", decided=["Ten chapters"])
+    assert "Ten chapters" in said and len(store.all()) == 1
+
+
+def test_the_same_name_in_both_never_takes_over_a_project_this_chat_was_not_told_of(kit):
+    # Code review, 2026-12-31: a set-aside project of the same name would have taken this chat, a new
+    # mode and new decisions, and answered "Kept". The name is taken: say so, and change nothing.
+    store, _, call = kit
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Farm stories", mode="learn", decided=["Ten chapters"])
+        call(begin="Something else", mode="make", switch=True)  # its only chat leaves: it is set aside
+    old = store.named("Farm stories")
+    assert old.state == "set aside" and "Farm stories" not in store.names()
+    with lin.acting_for(CHAT):
+        said = call(begin="Farm stories", project="Farm stories", mode="make", decided=["A picture book"])
+    assert "Kept for the project" not in said
+    kept = store.get(old.id)
+    assert kept.mode == "learn" and [d.text for d in kept.decided] == ["Ten chapters"] and kept.chats == []
+    assert kept.state == "set aside" and store.of_chat("chat-1") is None
+
+
+def test_two_different_names_are_still_refused(kit):
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        assert "not both" in call(begin="The farm book", project="Dungeon")
+    assert store.all() == []
+
+
+def test_her_second_and_third_calls_as_she_made_them(kit):
+    # project alone, for a name nobody has: refused, and told to use begin. Then begin: kept.
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        assert "`begin` for a new one" in call(project="Farm stories, second run", mode="learn")
+        assert store.all() == []
+        assert "Mode: learn" in call(begin="Farm stories, second run", mode="learn")
+
+
+def test_a_chat_that_wisdom_marked_writes_a_project_that_stays_on_this_mac_name_and_all(app):  # noqa: F811
+    # What the real run showed and no review could: on Aura's own model, Wisdom retrieval marks a chat as
+    # holding private data at its first turn, so everything keep_journey writes there stays on this Mac.
+    # The name is then told to no new chat and nothing of the project reaches Trinity. This test states
+    # that consequence so that it is a decision in view, not a surprise: it waits for Aura's ruling and
+    # the user's on how the Wisdom mark and a project's entries should meet, and changes with it.
+    _, aura = app
+    store = aura.toolbox.creations
+    tool = next(t for t in aura.toolbox.tools if t.name == "keep_journey")
+    aura._taint_conversation("wisdom")  # as brain.persona does when a Wisdom passage is put in the prompt
+    with lin.acting_for(aura._holder()):
+        tool.func(state={"messages": []}, begin="Farm stories, second run", mode="learn", decided=["For ages 6 and 9"])
+    made = store.of_chat(aura.chat_key())
+    assert made.name_local and made.decided[0].local
+    assert store.names() == []  # no new chat is told of it
+    shown = store.for_prompt(made.id, cloud=True)  # as Trinity, or a cloud model, would be shown it
+    assert shown["name"] == "" and shown["decided"] == [] and shown["mode"] == "learn"

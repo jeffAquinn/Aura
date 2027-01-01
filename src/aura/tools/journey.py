@@ -112,8 +112,6 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
             return NO_CONVERSATION
         if mode and mode not in MODES:
             return f'mode is "{MODES[0]}" or "{MODES[1]}".'
-        if begin and project:
-            return "Give `begin` for a new project or `project` for one you were told of, not both."
         try:
             numbers = {int(number): text for number, text in (replace or {}).items()}
         except (TypeError, ValueError):
@@ -122,6 +120,17 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
         # Marked to stay on this Mac: this turn or this conversation read private data, or this (local)
         # model was shown entries that stay here and may be rewording one.
         local = bool(private(list(state.get("messages") or []))) or (mine is not None and not cloud() and mine.has_local())
+        if begin and project and " ".join(begin.split()).casefold() == " ".join(project.split()).casefold():
+            # A small model gives a new project's name in both places (Gemma's first call in the real run of
+            # 2026-12-31, which was refused, and she told the user the record was made). One name means begin.
+            # It means pick up only where this conversation already is about that project or was told its
+            # name: otherwise an old project of the same name, set aside or never told of here, would take
+            # this chat and its entries (code review, 2026-12-31). Then `begin` answers that the name is taken.
+            found = store.named(project)
+            known = found is not None and ((mine is not None and mine.id == found.id) or found.name in store.names(limit=20))
+            begin, project = ("", project) if known else (begin, "")
+        if begin and project:
+            return "Give `begin` for a new project or `project` for one you were told of, not both."
         try:  # a model's call arrives as WorksIn; a direct call may hand plain dicts
             given = [item if isinstance(item, WorksIn) else WorksIn(**item) for item in works or ()]
         except (TypeError, ValueError):

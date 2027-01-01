@@ -8,6 +8,21 @@ cd "${0:A:h}/.."
 base="/private/tmp/aura-pytest-verify-$$"
 trap 'rm -rf "$base"' EXIT
 trap 'exit 130' INT TERM HUP  # a stopped run removes its folder too (the user, 2026-12-13); a kill -9 is swept by the next run
+# Before anything runs (retro, 2026-12-31): a gate once failed half an hour in with "No space left on
+# device", while another test run and a video render shared the disk. The suite writes tens of GB to
+# /private/tmp, so with less than AURA_VERIFY_MIN_FREE_GB free (60 unless set) it doesn't start. Other
+# test runs going now are named, so a second heavy run beside the gate is a choice and not an accident.
+tmp_root="${AURA_VERIFY_TMP:-/private/tmp}"  # where test runs keep their folders; a test names another
+others=("$tmp_root"/aura-pytest-*(N/))
+if (( ${#others} )); then
+  echo "verify: other test runs have folders in $tmp_root right now (${(j:, :)${(@)others:t}}). They share this run's disk and processor." >&2
+fi
+min_free="${AURA_VERIFY_MIN_FREE_GB:-60}"
+free_gb=$(df -g /private/tmp | awk 'NR==2 {print $4}')
+if (( free_gb < min_free )); then
+  echo "verify: only ${free_gb} GB free on the disk /private/tmp is on, and the gate wants ${min_free}. Free some space, or set AURA_VERIFY_MIN_FREE_GB to run with less." >&2
+  exit 1
+fi
 # The commit this run vouches for, and whether the tree held exactly it when the run began: only then
 # does a pass write the stamp the pre-push hook asks for (scripts/verify-stamp.sh, the user, 2026-12-15).
 # A stamp comes only from the private clone ship-from-clone.sh makes (AURA_SHIP_CLONE names it): no one
