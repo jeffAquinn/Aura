@@ -67,6 +67,7 @@ brain.py	_synthesis_section	"synthesis_offered"	small	small
 brain.py	_synthesis_section	"synthesis_offered"	sources	found.offered
 brain.py	_taint_conversation	"conversation_tainted"		
 brain.py	_taint_conversation	"conversation_tainted"	by	by
+brain.py	_taint_conversation	"conversation_tainted"	only_wisdom	bool(data.get(self.ONLY_WISDOM))
 brain.py	_taint_conversation	"conversation_tainted"	thread	self.thread_id[:8]
 brain.py	end_task	"model_advice_ended"		
 brain.py	end_task	"model_advice_ended"	model	f"{target.provider}:{target.model}"
@@ -220,11 +221,13 @@ creations.py	begin	"creation_begun"
 creations.py	begin	"creation_begun"	changed	change.changed()
 creations.py	begin	"creation_begun"	creation	creation.id
 creations.py	begin	"creation_begun"	local	change.local
+creations.py	begin	"creation_begun"	name_local	creation.name_local
 creations.py	keep	"creation_kept"		
 creations.py	keep	"creation_kept"	changed	keep.changed()
 creations.py	keep	"creation_kept"	creation	creation.id
 creations.py	keep	"creation_kept"	decided	len(creation.decided)
 creations.py	keep	"creation_kept"	local	keep.local
+creations.py	keep	"creation_kept"	name_local	creation.name_local
 creations.py	keep	"creation_kept"	works	len(creation.works)
 developer/container.py	ensure_image	"developer_image_built"		
 developer/container.py	ensure_image	"developer_image_built"	image	IMAGE

@@ -18,19 +18,23 @@ from aura.tools import NEEDS_APPROVAL
 from aura.tools.journey import NO_CONVERSATION, NONE_YET, journey_tools
 
 CHAT = holder("thread", "chat-1")
+ASKED = [HumanMessage("Please start a project called Garden birds.")]  # the user typed the name
 
 
 class Flags:
     private = False
     cloud = False
+    wisdom_only = False
+    messages: tuple = ()  # the conversation keep_journey is called in
 
 
 @pytest.fixture
 def kit(tmp_path):
     store = CreationStore(StateStore(tmp_path / "state.sqlite"), AuditLog(tmp_path / "audit.jsonl"))
     flags = Flags()
-    (tool,) = journey_tools(store, tmp_path / "vault", None, lambda messages: flags.private, lambda: flags.cloud)
-    return store, flags, lambda **args: tool.func(state={"messages": []}, **args)
+    (tool,) = journey_tools(store, tmp_path / "vault", None, lambda messages: flags.private, lambda: flags.cloud,
+                            wisdom_only=lambda messages: flags.wisdom_only)
+    return store, flags, lambda **args: tool.func(state={"messages": list(flags.messages)}, **args)
 
 
 def test_it_asks_on_no_card_and_reads_nothing_private():
@@ -459,20 +463,368 @@ def test_her_second_and_third_calls_as_she_made_them(kit):
         assert "Mode: learn" in call(begin="Farm stories, second run", mode="learn")
 
 
-def test_a_chat_that_wisdom_marked_writes_a_project_that_stays_on_this_mac_name_and_all(app):  # noqa: F811
-    # What the real run showed and no review could: on Aura's own model, Wisdom retrieval marks a chat as
-    # holding private data at its first turn, so everything keep_journey writes there stays on this Mac.
-    # The name is then told to no new chat and nothing of the project reaches Trinity. This test states
-    # that consequence so that it is a decision in view, not a surprise: it waits for Aura's ruling and
-    # the user's on how the Wisdom mark and a project's entries should meet, and changes with it.
+def _journey(aura):
+    return aura.toolbox.creations, next(t for t in aura.toolbox.tools if t.name == "keep_journey")
+
+
+def test_a_chat_marked_by_wisdom_alone_keeps_the_projects_name_and_mode_tellable(app):  # noqa: F811
+    # The user's ruling, 2026-12-31, on Aura's recommendation (packet 40, question 3). On Aura's own
+    # model Wisdom retrieval marks a chat at its first turn, and every project begun there stayed on
+    # this Mac, name and all: told to no new chat, and shown to Trinity as nothing. The Wisdom mark
+    # alone no longer makes the name local (the mode never was): they come from the user's message and
+    # a fixed set. What the project decided and what is next still stay on this Mac.
     _, aura = app
-    store = aura.toolbox.creations
-    tool = next(t for t in aura.toolbox.tools if t.name == "keep_journey")
-    aura._taint_conversation("wisdom")  # as brain.persona does when a Wisdom passage is put in the prompt
+    store, tool = _journey(aura)
+    aura._taint_conversation("wisdom", own=True, first=True)  # as brain.persona does when a Wisdom passage is put in the prompt
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": []}, begin="Farm stories, second run", mode="learn", decided=["For ages 6 and 9"])
+        said = tool.func(state={"messages": ASKED}, begin="Garden birds", mode="make", decided=["A text log"], next="Columns?")
     made = store.of_chat(aura.chat_key())
-    assert made.name_local and made.decided[0].local
-    assert store.names() == []  # no new chat is told of it
-    shown = store.for_prompt(made.id, cloud=True)  # as Trinity, or a cloud model, would be shown it
-    assert shown["name"] == "" and shown["decided"] == [] and shown["mode"] == "learn"
+    assert not made.name_local and made.decided[0].local and made.next_local
+    assert store.names() == ["Garden birds"]  # a new chat is told of it
+    assert "'Garden birds'" in said and "A text log" not in said and "Columns?" not in said  # the answer stays in the history
+    shown = store.for_prompt(made.id, cloud=True)  # as Trinity, or a cloud model, is shown it
+    assert shown["name"] == "Garden birds" and shown["mode"] == "make" and shown["decided"] == [] and shown["next"] == ""
+
+
+def test_a_private_read_after_the_wisdom_mark_makes_the_name_local_again(app):  # noqa: F811
+    # "The Wisdom mark alone": the mark keeps only its first reason, so a later private read is kept
+    # beside it. A name written after one stays on this Mac, in that turn and in every later one.
+    _, aura = app
+    store, tool = _journey(aura)
+    aura._taint_conversation("wisdom", own=True, first=True)
+    assert aura.toolbox.journey_wisdom_only([]) is True
+    aura._private_read("read_note")  # a private tool read, no plan running
+    assert aura.toolbox.journey_wisdom_only([]) is False
+    with lin.acting_for(aura._holder()):
+        tool.func(state={"messages": []}, begin="The clinic letters", mode="make")
+    assert store.of_chat(aura.chat_key()).name_local and store.names() == []
+
+
+def test_a_private_read_in_this_very_turn_makes_the_name_local(app):  # noqa: F811
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    _, aura = app
+    store, tool = _journey(aura)
+    aura._taint_conversation("wisdom", own=True, first=True)
+    private = next(iter(aura._private_names()))
+    turn = [HumanMessage("read it and start a project"), ToolMessage("the note's text", tool_call_id="c1", name=private)]
+    assert aura.toolbox.journey_wisdom_only(turn) is False
+    with lin.acting_for(aura._holder()):
+        tool.func(state={"messages": turn}, begin="The clinic letters", mode="make")
+    assert store.of_chat(aura.chat_key()).name_local
+
+
+def test_a_chat_marked_first_by_anything_else_keeps_the_name_local(app):  # noqa: F811
+    _, aura = app
+    store, tool = _journey(aura)
+    aura._taint_conversation("concepts")
+    aura._taint_conversation("wisdom", own=True, first=True)  # later, and not the reason on record
+    assert aura.toolbox.journey_wisdom_only([]) is False
+    with lin.acting_for(aura._holder()):
+        tool.func(state={"messages": []}, begin="Garden birds", mode="make")
+    assert store.of_chat(aura.chat_key()).name_local
+
+
+def test_a_reopened_chat_is_never_wisdom_only(app):  # noqa: F811
+    # Security review, 2026-12-31: a chat read private mail after its Wisdom mark, was saved and opened
+    # again. The mark came back as the bare reason "wisdom", the mail's text came back in Aura's replies,
+    # and a project named from it would have been told to every chat. "Only Wisdom" is never restored.
+    _, aura = app
+    store, tool = _journey(aura)
+    aura._taint_conversation("wisdom", own=True, first=True)
+    aura.keep_chat_mark("chat-saved")  # saved while it was still only Wisdom
+    aura._private_read("gmail_read")
+    aura.keep_chat_mark("chat-saved")
+    aura.open_chat("chat-saved", [{"role": "assistant", "content": "The clinic wrote about the biopsy."}])
+    assert aura._conversation_taint() == "wisdom" and aura.toolbox.journey_wisdom_only([]) is False
+    with lin.acting_for(aura._holder()):
+        tool.func(state={"messages": []}, begin="Reply to the clinic about the biopsy", mode="make")
+    assert store.of_chat(aura.chat_key()).name_local and store.names() == []
+
+
+def test_a_saved_chats_mark_never_says_only_wisdom(app):  # noqa: F811
+    # Aura on packet 41, change 3: the saved mark is rewritten only when its level rises, so the flag
+    # saved at the first turn stayed true on disk after a later private read. Nothing reads it there
+    # (open_chat takes it off), but it is a claim that has stopped being true.
+    _, aura = app
+    aura._taint_conversation("wisdom", own=True, first=True)
+    aura.keep_chat_mark("chat-saved")
+    state, data = aura.toolbox.state.record(aura.CHAT_MARK, "chat-saved")
+    assert state == "tainted" and data == {"by": "wisdom"}
+    aura._private_read("gmail_read")
+    aura.keep_chat_mark("chat-saved")
+    assert "only_wisdom" not in aura.toolbox.state.record(aura.CHAT_MARK, "chat-saved")[1]
+    assert aura.toolbox.state.record(aura.R2_TAINT, aura.thread_id)[1] == {"by": "wisdom"}  # the live one was cleared by the read
+
+
+def test_the_audit_row_says_when_a_mark_is_only_wisdom(app):  # noqa: F811
+    # Aura on packet 41, question 4: the log shows where a name_local: false came from.
+    import json
+
+    _, aura = app
+    aura._taint_conversation("wisdom", own=True, first=True)
+    aura.new_conversation()
+    aura._taint_conversation("wisdom", own=True, first=False)
+    rows = [json.loads(line) for line in aura.toolbox.audit.path.read_text().splitlines()]
+    marks = [row for row in rows if row["event"] == "conversation_tainted"]
+    assert [row["only_wisdom"] for row in marks] == [True, False]
+
+
+def test_a_mark_carried_in_from_elsewhere_is_never_wisdom_only(app):  # noqa: F811
+    # Security review, 2026-12-31: a plan's mark, or a saved chat's, arrives as its first reason alone.
+    # "wisdom" from elsewhere says nothing about what that plan or chat read afterwards.
+    _, aura = app
+    aura._taint_conversation("wisdom")  # carried: before this conversation's own Wisdom retrieval
+    aura._taint_conversation("wisdom", own=True, first=True)
+    assert aura.toolbox.journey_wisdom_only([]) is False
+    aura.new_conversation()
+    aura._taint_conversation("wisdom", own=True, first=True)
+    assert aura.toolbox.journey_wisdom_only([]) is True
+    aura._taint_conversation("wisdom")  # carried: after it
+    assert aura.toolbox.journey_wisdom_only([]) is False
+    aura._taint_conversation("wisdom", own=True, first=True)  # the next turn's retrieval doesn't bring it back
+    assert aura.toolbox.journey_wisdom_only([]) is False
+    assert aura._conversation_taint() == "wisdom"  # the mark itself is as it was
+
+
+def test_a_noted_read_before_the_wisdom_mark_is_never_wisdom_only(app):  # noqa: F811
+    _, aura = app
+    aura._private_read("gmail_read")  # no plan running: noted, not tainted
+    aura._taint_conversation("wisdom", own=True, first=True)
+    assert aura._conversation_taint() == "gmail_read" and aura.toolbox.journey_wisdom_only([]) is False
+
+
+def test_only_a_conversations_first_turn_can_say_only_wisdom(app):  # noqa: F811
+    # Code review, 2026-12-31: a live conversation's mark can be pruned (the 100 newest are kept), and the
+    # next Wisdom retrieval then made a new mark that said "only Wisdom" over a history that held an
+    # earlier private read. Only a first turn says it: there is no earlier history then.
+    _, aura = app
+    aura._taint_conversation("wisdom", own=True, first=False)  # Wisdom retrieved in a later turn, no mark on record
+    assert aura._conversation_taint() == "wisdom" and aura.toolbox.journey_wisdom_only([]) is False
+    aura.new_conversation()
+    aura._taint_conversation("wisdom", own=True, first=True)
+    aura._taint_conversation("wisdom", own=True, first=False)  # the same turn's next model call, and later turns
+    assert aura.toolbox.journey_wisdom_only([]) is True
+
+
+def test_the_wisdom_site_says_first_only_for_a_first_turn():
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from aura.brain import first_turn
+
+    assert first_turn([HumanMessage("hello")])
+    assert first_turn([HumanMessage("hello"), AIMessage("", tool_calls=[{"name": "t", "args": {}, "id": "1"}]),
+                       ToolMessage("r", tool_call_id="1")])  # the same turn's next model call
+    assert not first_turn([HumanMessage("hello"), AIMessage("hi"), HumanMessage("and now")])
+    assert not first_turn([AIMessage("a seeded reply"), HumanMessage("hello")])  # an opened chat
+    assert not first_turn([])
+    # Aura on packet 41, question 5: a compaction that cuts inside a later turn leaves one summary (a
+    # HumanMessage) followed by that turn's model and tool messages, which counted as a first turn.
+    summary = HumanMessage("Earlier: the user read their mail.", additional_kwargs={"lc_source": "summarization"})
+    assert not first_turn([summary, AIMessage("", tool_calls=[{"name": "t", "args": {}, "id": "1"}]), ToolMessage("r", tool_call_id="1")])
+    assert not first_turn([summary])
+
+
+def test_a_private_read_that_cant_be_noted_is_refused_while_the_mark_says_only_wisdom(app, monkeypatch):  # noqa: F811
+    # Code review, 2026-12-31: with no plan running, a private read whose note couldn't be written went
+    # ahead and was remembered in memory only. A restart forgot it, and the mark still said "only
+    # Wisdom". The name's mark depends on that note now, so such a read is refused.
+    _, aura = app
+    aura._taint_conversation("wisdom", own=True, first=True)
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(aura.toolbox.state, "put_record", broken)
+    assert aura._private_read("gmail_read") is False
+    assert aura.toolbox.journey_wisdom_only([]) is False  # and while this process lives, it isn't "only Wisdom" either
+
+
+def test_a_private_read_that_cant_be_noted_still_goes_ahead_without_that_mark(app, monkeypatch):  # noqa: F811
+    _, aura = app
+    aura._taint_conversation("concepts")
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(aura.toolbox.state, "put_record", broken)
+    monkeypatch.setattr(aura, "_note_read", broken)
+    assert aura._private_read("gmail_read") is True  # as before: nothing asks more
+
+
+def test_the_audit_row_says_whether_the_name_stays_on_this_mac(app):  # noqa: F811
+    # Code review, 2026-12-31: the row said local=True beside changed=[name], though the name was told.
+    import json
+
+    _, aura = app
+    _, tool = _journey(aura)
+    aura._taint_conversation("wisdom", own=True, first=True)
+    with lin.acting_for(aura._holder()):
+        tool.func(state={"messages": ASKED}, begin="Garden birds", mode="make", decided=["A text log"])
+        tool.func(state={"messages": ASKED}, decided=["One line a sighting"])
+    rows = [json.loads(line) for line in aura.toolbox.audit.path.read_text().splitlines()]
+    begun = next(row for row in rows if row["event"] == "creation_begun")
+    kept = next(row for row in rows if row["event"] == "creation_kept")
+    assert begun["local"] is True and begun["name_local"] is False
+    assert kept["local"] is True and kept["name_local"] is False
+
+
+def test_an_unmarked_chat_is_not_wisdom_only_and_nothing_is_local(app):  # noqa: F811
+    _, aura = app
+    store, tool = _journey(aura)
+    assert aura.toolbox.journey_wisdom_only([]) is False
+    with lin.acting_for(aura._holder()):
+        tool.func(state={"messages": []}, begin="Garden birds", mode="make", decided=["A text log"])
+    made = store.of_chat(aura.chat_key())
+    assert not made.name_local and not made.decided[0].local
+
+
+# ── the name is told only when the user typed its words (the user's ruling on Aura's change 1, packet 41) ──
+# Aura: "I got this wrong in packet 40." The name doesn't come from the user's message: the model
+# writes it, with Wisdom's passages in its prompt, and could echo one to every chat.
+
+
+def test_a_name_the_user_never_typed_stays_on_this_mac_in_a_wisdom_only_chat(kit):
+    store, flags, call = kit
+    flags.private = flags.wisdom_only = True
+    flags.messages = (HumanMessage("I want to sort out my money this year. Keep a project for it."),)
+    with lin.acting_for(CHAT):
+        call(begin="Second account the bank isn't told about", mode="make")  # a phrase from a Wisdom note
+    assert store.of_chat("chat-1").name_local and store.names() == []
+
+
+def test_a_name_put_together_from_words_typed_here_and_there_stays_local(kit):
+    # Aura on packet 41, her second answer: "every word typed somewhere" let the model rearrange the
+    # user's words into an idea from a Wisdom note, and a long chat allowed almost any name.
+    store, flags, call = kit
+    flags.private = flags.wisdom_only = True
+    flags.messages = (HumanMessage("i'd like a BIRD log for the garden"), AIMessage("What shall we call it?"),
+                      HumanMessage("you choose, something with birds in it"))
+    with lin.acting_for(CHAT):
+        call(begin="Garden Birds log", mode="make")
+    assert store.of_chat("chat-1").name_local and store.names() == []
+
+
+def test_a_name_the_user_typed_as_one_phrase_in_one_message_is_told(kit):
+    store, flags, call = kit
+    flags.private = flags.wisdom_only = True
+    flags.messages = (HumanMessage("hello"), HumanMessage('Let\'s call it "garden-birds log", and keep it simple.'))
+    with lin.acting_for(CHAT):
+        call(begin="Garden Birds Log", mode="make")  # the case and the punctuation differ, the words and their order don't
+    assert not store.of_chat("chat-1").name_local and store.names() == ["Garden Birds Log"]
+
+
+def test_a_phrase_split_across_two_messages_stays_local(kit):
+    store, flags, call = kit
+    flags.private = flags.wisdom_only = True
+    flags.messages = (HumanMessage("Something about the garden"), HumanMessage("birds, mostly"))
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds", mode="make")
+    assert store.of_chat("chat-1").name_local
+
+
+def test_text_the_user_didnt_type_never_counts_though_it_is_kept_as_their_message(kit):
+    # Aura on packet 41, change 2. Two things are kept as the user's message and aren't their typing:
+    # the server's line for an automatic request, and the choice a card appends ("[I chose …"), whose
+    # wording can come from the model.
+    from aura.goal_chain import asked_line
+
+    store, flags, call = kit
+    flags.private = flags.wisdom_only = True
+    automatic = asked_line("plan-2.1")
+    assert automatic.startswith("Aura (automatic): ")
+    flags.messages = (HumanMessage(automatic + " Garden birds"),)
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds", mode="make")
+    assert store.of_chat("chat-1").name_local
+    # The name is in the tail and nowhere else, and the first call names it: without the cut it would
+    # be told (Aura on packet 41: the earlier form of this half began under another name, which was
+    # local already, so it could not fail).
+    flags.messages = (HumanMessage("Yes, that one.\n\n[I chose Kitchen feeder]"),)
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Kitchen feeder", mode="make")
+    assert store.of_chat("chat-2").name_local
+    flags.messages = (HumanMessage("Yes, the Kitchen feeder one.\n\n[I chose something else]"),)  # typed before the tail: told
+    with lin.acting_for(holder("thread", "chat-3")):
+        call(begin="Kitchen feeder two", mode="make")
+        assert store.of_chat("chat-3").name_local  # "two" was never typed
+    with lin.acting_for(holder("thread", "chat-4")):
+        call(begin="the Kitchen feeder one", mode="make")
+    assert not store.of_chat("chat-4").name_local
+
+
+def test_one_word_the_user_never_typed_keeps_the_name_local(kit):
+    store, flags, call = kit
+    flags.private = flags.wisdom_only = True
+    flags.messages = (HumanMessage("Please start a project called Garden birds."),)
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds and the biopsy", mode="make")
+    assert store.of_chat("chat-1").name_local
+
+
+def test_only_the_users_own_messages_count_not_auras_replies_tool_results_or_a_summary(kit):
+    store, flags, call = kit
+    flags.private = flags.wisdom_only = True
+    summary = HumanMessage("Earlier the user discussed Garden birds.", additional_kwargs={"lc_source": "summarization"})
+    flags.messages = (summary, HumanMessage("Start a project please."), AIMessage("Shall I call it Garden birds?"),
+                      ToolMessage("Garden birds", tool_call_id="c1", name="search_vault"))
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds", mode="make")
+    assert store.of_chat("chat-1").name_local
+
+
+def test_a_rename_is_held_to_the_same_rule(kit):
+    store, flags, call = kit
+    flags.private = flags.wisdom_only = True
+    flags.messages = (HumanMessage("Please start a project called Garden birds."),)
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds", mode="make")
+        assert not store.of_chat("chat-1").name_local
+        call(rename="The feeder by the clinic")
+    assert store.of_chat("chat-1").name_local
+
+
+def test_the_users_words_change_nothing_outside_a_wisdom_only_chat(kit):
+    store, flags, call = kit
+    flags.messages = (HumanMessage("Please start a project called Garden birds."),)
+    flags.private, flags.wisdom_only = True, False  # the chat read something else private
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds", mode="make")
+    assert store.of_chat("chat-1").name_local
+    flags.private = False  # and an unmarked chat needs no words typed
+    flags.messages = ()
+    with lin.acting_for(holder("thread", "chat-2")):
+        call(begin="Anything at all", mode="make")
+    assert not store.of_chat("chat-2").name_local
+
+
+def test_typed_by_the_user_reads_text_parts_and_needs_a_word():
+    from aura.tools.journey import typed_by_user
+
+    parts = HumanMessage([{"type": "text", "text": "a log of Garden birds"}, {"type": "image_url", "image_url": {"url": "x"}}])
+    assert typed_by_user("garden BIRDS", [parts])
+    assert not typed_by_user("!!!", [parts]) and not typed_by_user("", [parts]) and not typed_by_user("Garden birds", [])
+    assert not typed_by_user("Garden bird", [HumanMessage("gardening and birdsong")])  # whole words, not parts of them
+    assert not typed_by_user("birds Garden", [parts])  # the words in the order they were typed
+    assert typed_by_user("log of garden", [parts]) and not typed_by_user("log garden", [parts])  # one run, nothing skipped
+
+
+def test_a_rename_by_a_local_model_that_was_shown_local_entries_stays_local(kit):
+    # The name is tellable only while nothing local could have flowed into it. A local model that is
+    # shown the project's local decisions may carry one into a new name.
+    store, flags, call = kit
+    flags.private = flags.wisdom_only = True
+    flags.messages = (HumanMessage("Start Garden birds, and later call it Kitchen feeder birds."),)
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds", mode="make", decided=["Seen at the feeder by the kitchen"])
+        assert not store.of_chat("chat-1").name_local
+        call(rename="Kitchen feeder birds")
+    assert store.of_chat("chat-1").name_local
+
+
+def test_wisdom_only_changes_nothing_when_the_turn_is_not_private_or_the_mark_is_wider(kit):
+    store, flags, call = kit
+    flags.private, flags.wisdom_only = True, False
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds", mode="make")
+    assert store.of_chat("chat-1").name_local

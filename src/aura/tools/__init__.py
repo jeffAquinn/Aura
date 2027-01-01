@@ -123,6 +123,7 @@ class Toolbox:
     creations: Any = None  # aura.creations.CreationStore: a record for each thing the user is making (stage J)
     journey_private: Any = None  # (messages) -> bool: has this turn, or this conversation, read private data?
     journey_cloud: Any = None  # () -> bool: does the answering model run somewhere other than this Mac?
+    journey_wisdom_only: Any = None  # (messages) -> bool: are Wisdom's passages the only private data this conversation holds?
     # () -> str: the id of the chat the user has open, as it is saved. A saved chat that is opened again runs as a
     # new conversation under its old id (server.py chat_id), and its project must still be found. None: the
     # conversation's own id (a terminal chat, a test).
@@ -377,8 +378,10 @@ class Toolbox:
 
         box.journey_private = turn_is_tainted
         box.journey_cloud = lambda: True
+        box.journey_wisdom_only = lambda messages: False  # until a brain says otherwise: every mark is the wide one
         box.tools += journey_tools(box.creations, vault.root, lineage, lambda messages: box.journey_private(messages),
-                                   lambda: box.journey_cloud(), lambda: box.journey_chat() if box.journey_chat else None)
+                                   lambda: box.journey_cloud(), lambda: box.journey_chat() if box.journey_chat else None,
+                                   lambda messages: box.journey_wisdom_only(messages))
         # The Librarian (Sprint 8, librarian.py): each finished skill build's record as a note in Knowledge/Builds,
         # with an index. A note is on the lineage records as its build's, and isn't written under a hold on it.
         from aura.librarian import Librarian

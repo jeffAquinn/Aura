@@ -10,6 +10,7 @@ records show, never by what the call says.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from aura import lineage
 from aura.creations import FILE, MODES, SAID, CreationError, CreationStore, Keep
+from aura.goal_chain import AUTOMATIC
 
 NO_CONVERSATION = "There is no conversation to keep a project for here."
 NONE_YET = ("This conversation has no project yet. Give `begin` a name to begin one, or `project` the name of one "
@@ -77,10 +79,44 @@ def journey_text(creation: Any, shown: dict[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
+_WORD = re.compile(r"\w+")
+CHOSEN = "\n\n[I chose "  # what a card's choice appends to the user's message (brain.Aura._shown cuts the same)
+
+
+def typed_by_user(name: str, messages: list[Any]) -> bool:
+    """Did the user type this name? Its words, in their order and as one run, are in a single message
+    of the user's in this conversation; the letter case and the punctuation may differ. Words typed
+    here and there don't make a name typed: the model could put them together into something the user
+    never wrote (Aura on packet 41). Only the user's typing counts: not Aura's replies, a tool's
+    result or a summary, not a request the server made itself (goal_chain.AUTOMATIC), and not the
+    choice a card appends to a message ("[I chose …", as brain.Aura._shown cuts it). No word: no."""
+    from langchain_core.messages import HumanMessage
+
+    words = [word.casefold() for word in _WORD.findall(name or "")]
+    if not words:
+        return False
+    for message in messages:
+        if not isinstance(message, HumanMessage) or message.additional_kwargs.get("lc_source") == "summarization":
+            continue
+        content = message.content
+        text = content if isinstance(content, str) else "\n".join(
+            part if isinstance(part, str) else str(part.get("text", "")) if isinstance(part, dict) and part.get("type") == "text" else ""
+            for part in content)
+        text = text.split(CHOSEN, 1)[0]
+        if text.startswith(AUTOMATIC):
+            continue
+        typed = [word.casefold() for word in _WORD.findall(text)]
+        if any(typed[start:start + len(words)] == words for start in range(len(typed) - len(words) + 1)):
+            return True
+    return False
+
+
 def journey_tools(store: CreationStore, vault_root: Path, records: Any, private: Callable[[list[Any]], bool],
-                  cloud: Callable[[], bool], saved_chat: Callable[[], str | None] | None = None) -> list[BaseTool]:  # fmt: skip
+                  cloud: Callable[[], bool], saved_chat: Callable[[], str | None] | None = None,
+                  wisdom_only: Callable[[list[Any]], bool] | None = None) -> list[BaseTool]:  # fmt: skip
     """`private(messages)`: has this turn, or this conversation, read private data? `cloud()`: is the
-    answering model one that doesn't run on this Mac? `saved_chat()`: the open chat's saved id. Each
+    answering model one that doesn't run on this Mac? `saved_chat()`: the open chat's saved id.
+    `wisdom_only(messages)`: is Wisdom's passages the only private data this conversation holds? Each
     is asked at each call."""
 
     @tool
@@ -135,7 +171,23 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
 
         # Marked to stay on this Mac: this turn or this conversation read private data, or this (local)
         # model was shown entries that stay here and may be rewording one.
-        local = bool(private(list(state.get("messages") or []))) or (mine is not None and not cloud() and mine.has_local())
+        messages = list(state.get("messages") or [])
+        shown = mine is not None and not cloud() and mine.has_local()
+        read = bool(private(messages))
+        local = read or shown
+        # The name's own mark (the user's ruling, 2026-12-31, on Aura's recommendation, packet 40): where
+        # the only private data the conversation holds is Wisdom's passages, a project's name does not
+        # stay on this Mac. On Aura's own model nearly every chat takes that mark at its first turn, and
+        # a project nobody else is told of can't be picked up. The name stays local after any other
+        # private read, and when this model was shown entries that stay here. Not established: local.
+        try:
+            only_wisdom = bool(read and wisdom_only is not None and wisdom_only(messages))
+        except Exception:  # noqa: BLE001 - fail closed: the name stays on this Mac
+            only_wisdom = False
+        # And then only a name the user typed (the user's ruling on Aura's change 1, packet 41): the model
+        # writes the name itself, with Wisdom's passages in its prompt, so a name could carry one to every
+        # chat. The name must be a phrase the user typed, in one message of this conversation.
+        name_local = shown or (read and not (only_wisdom and typed_by_user(rename or begin, messages)))
         if begin and project and " ".join(begin.split()).casefold() == " ".join(project.split()).casefold():
             # A small model gives a new project's name in both places (Gemma's first call in the real run of
             # 2026-12-31, which was refused, and she told the user the record was made). One name means begin.
@@ -158,7 +210,7 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
         keep = Keep(name=rename or None, mode=mode or None, decided=tuple(decided or ()), replace=numbers,
                     take_back=tuple(take_back or ()),
                     works=tuple((item.text, written(vault_root, records, item.file)) for item in given),
-                    next=next, chat=chat, local=local)  # fmt: skip
+                    next=next, chat=chat, local=local, name_local=name_local)  # fmt: skip
         try:
             if begin:
                 found = store.named(begin)

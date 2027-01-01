@@ -181,6 +181,9 @@ class Keep:
     chat: str | None = None
     session: str | None = None
     local: bool = False  # the turn read private data: what this writes stays on this Mac
+    # The name's own mark, when it differs from `local`: False where the conversation's only private data is
+    # Wisdom's passages (the user's ruling, 2026-12-31). None: as `local`.
+    name_local: bool | None = None
 
     def words(self) -> bool:
         """Does this put any of the caller's words into the record? A change that only links a chat or
@@ -197,7 +200,7 @@ class Keep:
                     works=tuple((text, _evidence(evidence, mask)) for text, evidence in
                                 ((_text(sentence, mask), evidence) for sentence, evidence in self.works) if text),
                     next=None if self.next is None else _text(self.next, mask), state=self.state, chat=self.chat,
-                    session=self.session, local=self.local)  # fmt: skip
+                    session=self.session, local=self.local, name_local=self.name_local)  # fmt: skip
 
     def changed(self) -> list[str]:
         """Which parts this touches, for the audit row: names only, never their text."""
@@ -234,7 +237,7 @@ def _apply(creation: Creation, keep: Keep) -> None:
 
     if keep.name is not None:
         # Once a name stays on this Mac, so does the next one: a model that was shown it may carry it over.
-        creation.name, creation.name_local = keep.name, creation.name_local or keep.local
+        creation.name, creation.name_local = keep.name, creation.name_local or (keep.local if keep.name_local is None else keep.name_local)
     if keep.mode is not None:
         creation.mode = keep.mode
     for number, text in keep.replace.items():
@@ -388,7 +391,8 @@ class CreationStore:
             self.state.put_record(KIND, creation.id, creation.state, creation.to_dict())
             if switch and change.chat:
                 self._unlink(change.chat, but=creation.id)
-        self.audit.record("creation_begun", creation=creation.id, changed=change.changed(), local=change.local)
+        self.audit.record("creation_begun", creation=creation.id, changed=change.changed(), local=change.local,
+                          name_local=creation.name_local)  # the name has its own mark: it may be told while the rest stays
         return creation
 
     def _free(self, chat: str | None, session: str | None, creation_id: str, switch: bool = False) -> None:
@@ -436,7 +440,7 @@ class CreationStore:
                 self._unlink(keep.chat, but=creation_id)  # only once the change has been stored
         creation = box[0]
         self.audit.record("creation_kept", creation=creation.id, changed=keep.changed(), decided=len(creation.decided),
-                          works=len(creation.works), local=keep.local)  # fmt: skip
+                          works=len(creation.works), local=keep.local, name_local=creation.name_local)  # fmt: skip
         return creation
 
     def _unlink(self, chat: str, but: str = "") -> None:

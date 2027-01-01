@@ -1023,6 +1023,17 @@ def _as_conversation(method: Callable[..., Any]) -> Callable[..., Any]:
         return _stepped(events, who)
     return wrapper
 
+def first_turn(messages: Sequence[Any]) -> bool:
+    """Is this a conversation's first turn: one message of the user's, and nothing before it? The
+    same turn's later model calls (its tool calls and their results follow that message) count too.
+    An opened chat is seeded with earlier messages, so it never is."""
+    from langchain_core.messages import HumanMessage
+
+    if any(isinstance(m, HumanMessage) and m.additional_kwargs.get("lc_source") == "summarization" for m in messages):
+        return False  # a summary stands for earlier turns, whatever else is left (Aura on packet 41; as Aura._is_summary)
+    return bool(messages) and isinstance(messages[0], HumanMessage) and sum(isinstance(m, HumanMessage) for m in messages) == 1
+
+
 class Aura:
     def __init__(
         self,
@@ -1123,7 +1134,7 @@ class Aura:
                 # conversation now holds private data and every call that would send data off this Mac
                 # asks first. Fail closed: if that can't be recorded, the passages are left out.
                 try:
-                    self._taint_conversation("wisdom")
+                    self._taint_conversation(self.WISDOM, own=True, first=first_turn(request.messages))
                     self._record_notes(wisdom)  # T4: which notes, on record before they reach the model
                 except Exception:
                     wisdom = ""
@@ -1427,6 +1438,7 @@ class Aura:
         self.toolbox.journey_private = lambda messages: (turn_is_tainted(messages, self._private_names())
                                                          or self._conversation_read() is not None)
         self.toolbox.journey_cloud = lambda: not self._on_this_mac()
+        self.toolbox.journey_wisdom_only = self._wisdom_only
         self._resuming_calls: frozenset[str] = frozenset()  # the answered card's calls (R2, T8)
         # Shared by every rebuild of the agent. A running plan's tools are shown on top of each turn's.
         self._requested_skill: str | None = None
@@ -2205,7 +2217,10 @@ class Aura:
             self._note_read(by)
         found = self.toolbox.state.record(self.R2_TAINT, self.thread_id) or ("clean", {})
         if kept is None or self._MARKS.index(found[0]) > self._MARKS.index(kept[0]):
-            self.toolbox.state.put_record(self.CHAT_MARK, chat, *found)
+            # Never "only Wisdom" on a saved chat: the saved mark isn't rewritten when a later read
+            # clears the live one, and a reopened chat is never treated so (Aura on packet 41).
+            saved = {key: value for key, value in found[1].items() if key != self.ONLY_WISDOM}
+            self.toolbox.state.put_record(self.CHAT_MARK, chat, found[0], saved)
 
     def open_chat(self, chat: str, messages: list[dict[str, str]]) -> None:
         """A fresh conversation that carries on a saved chat. Its R2 mark comes back before any of its text;
@@ -2223,6 +2238,7 @@ class Aura:
             if unknown:
                 records.derive(lineage.UNKNOWN, saved)
             records.derive(saved, self._holder())
+        data = {key: value for key, value in data.items() if key != self.ONLY_WISDOM}  # never restored: see _taint_conversation
         if mark == "read":
             self.toolbox.state.put_record(self.R2_TAINT, self.thread_id, mark, data)
         elif mark != "clean":
@@ -2447,13 +2463,64 @@ class Aura:
                     log.warning("couldn't record the synthesis sources as private data: left out of this turn", exc_info=True)
         return self._synthesis.text
 
-    def _taint_conversation(self, by: str) -> None:
-        """Durably mark this conversation as holding private data (until a new conversation)."""
+    WISDOM = "wisdom"  # the mark's reason when Wisdom's passages were put in the prompt
+    ONLY_WISDOM = "only_wisdom"  # on the mark: Wisdom's passages are the only private data this conversation holds
+
+    def _taint_conversation(self, by: str, own: bool = False, first: bool = False) -> None:
+        """Durably mark this conversation as holding private data (until a new conversation). `own`:
+        the caller is the one place that puts Wisdom's passages into this conversation's own prompt.
+        `first`: and this is the conversation's first turn, so it has no earlier history."""
         if self._conversation_taint() is None:
+            found = self.toolbox.state.record(self.R2_TAINT, self.thread_id)
+            given = by
             by = self._conversation_read() or by  # the first private read is the reason
-            self.toolbox.state.put_record(self.R2_TAINT, self.thread_id, "tainted", {"by": by})
-            self.toolbox.audit.record("conversation_tainted", by=by, thread=self.thread_id[:8])
+            data = {"by": by}
+            if own and first and given == self.WISDOM and found is None and not self._unnoted.get(self.thread_id):
+                # Said only here: the first mark this conversation takes, made by its own Wisdom retrieval,
+                # in its first turn. A later turn with no mark on record may have lost one (marks are
+                # pruned to the newest 100), with an earlier private read still in its history (code
+                # review, 2026-12-31).
+                # A mark restored from a saved chat or carried in from a plan or another chat arrives as
+                # a bare reason and never says it, whatever that reason is (security review, 2026-12-31).
+                data[self.ONLY_WISDOM] = True
+            self.toolbox.state.put_record(self.R2_TAINT, self.thread_id, "tainted", data)
+            self.toolbox.audit.record("conversation_tainted", by=by, thread=self.thread_id[:8],
+                                      only_wisdom=bool(data.get(self.ONLY_WISDOM)))  # where a told name came from
             self.toolbox.state.prune_records(self.R2_TAINT, keep_states=[], keep=100)
+        elif not (own and by == self.WISDOM):
+            self._more_than_wisdom()
+
+    def _more_than_wisdom(self) -> None:
+        """Another private read, or a mark from elsewhere, reached a conversation whose mark says "only
+        Wisdom": it no longer does. What is written under that (a project's name, the user's ruling of
+        2026-12-31) is no longer treated so. The mark's state and reason don't change, so nothing that
+        asks "is this conversation private" answers differently."""
+        found = self.toolbox.state.record(self.R2_TAINT, self.thread_id)
+        if found and found[1].get(self.ONLY_WISDOM):
+            data = {key: value for key, value in found[1].items() if key != self.ONLY_WISDOM}
+            self.toolbox.state.put_record(self.R2_TAINT, self.thread_id, found[0], data)
+
+    def _says_only_wisdom(self) -> bool:
+        """Does the mark on record say "only Wisdom"? True too when that can't be read."""
+        try:
+            found = self.toolbox.state.record(self.R2_TAINT, self.thread_id)
+            return bool(found and found[1].get(self.ONLY_WISDOM))
+        except Exception:  # noqa: BLE001 - not established: as if it did
+            return True
+
+    def _wisdom_only(self, messages: Sequence[Any]) -> bool:
+        """Are Wisdom's passages the only private data this conversation holds? True only when its mark
+        says so (see _taint_conversation: never a restored or a carried mark), no private read went
+        unnoted, and this turn has read nothing private. Anything else, and anything that can't be
+        read: False."""
+        try:
+            found = self.toolbox.state.record(self.R2_TAINT, self.thread_id)
+            if (not found or found[0] != "tainted" or found[1].get("by") != self.WISDOM
+                    or found[1].get(self.ONLY_WISDOM) is not True or self._unnoted.get(self.thread_id)):
+                return False
+            return not turn_is_tainted(list(messages), self._private_names())
+        except Exception:  # noqa: BLE001 - not established: the wide mark
+            return False
 
     def _note_read(self, by: str) -> None:
         """Remember a private read with no plan running: it asks nothing now, but a plan started later
@@ -2461,6 +2528,8 @@ class Aura:
         if self.toolbox.state.record(self.R2_TAINT, self.thread_id) is None:
             self.toolbox.state.put_record(self.R2_TAINT, self.thread_id, "read", {"by": self._conversation_read() or by})
             self.toolbox.state.prune_records(self.R2_TAINT, keep_states=[], keep=100)
+        else:
+            self._more_than_wisdom()
 
     def _private_read(self, name: str) -> bool:
         """A private read is about to run (or live messages are about to join the turn). During a
@@ -2477,6 +2546,10 @@ class Aura:
             log.warning("couldn't record the private read %s", name, exc_info=True)
             if not running:  # it goes ahead, so it is remembered here until the chat's mark is saved
                 self._unnoted = {self.thread_id: name}
+                if self._says_only_wisdom():
+                    # Not here: a restart forgets what is remembered in memory, and the mark on record
+                    # would still say "only Wisdom" over this read (code review, 2026-12-31). Refused.
+                    return False
             return not running
         return True
 

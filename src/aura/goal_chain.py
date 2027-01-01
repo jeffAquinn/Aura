@@ -93,10 +93,13 @@ def completion(reply: str) -> str:
     return " ".join(lines[0][len(COMPLETE):].strip(MARKDOWN + ":").split())[:MAX_REASON] or "She gave no reason."
 
 
+AUTOMATIC = "Aura (automatic): "  # how a request the server made itself begins, where it is kept as the user's message
+
+
 def asked_line(due: str) -> str:
     """The request as the conversation keeps it: its records would push the user's own words out of her next prompt."""
     kind, _, rest = due.partition("-")
-    return ("Aura (automatic): " + (f"asked for the Learn draft of cycle {rest}" if kind == "learn"
+    return (AUTOMATIC + (f"asked for the Learn draft of cycle {rest}" if kind == "learn"
             else f"asked for the plan of cycle {rest.partition('.')[0]}") + ", with the server's record of the earlier work.")
 
 
