@@ -133,7 +133,10 @@ DEVELOPER_CUES = ("claude code", "codex", "codebase", "repository", "repositorie
 PLAN_CUES = ("make a plan", "plan out", "multi-step", "multistep",  # not "step by step": that's how people ask for explanations
              "research note", "research report")  # T9: without a cue, the local model planned these 75% of the time
 # Stage J: the record of what the user is making. Shown when a request begins or steers a project; the
-# brain also shows it in every turn of a conversation that has one (brain._select_turn_tools).
+# brain also shows it in every turn of a conversation that has one, and in the turn that answers the
+# first question (brain._select_turn_tools). Not on every first message that wishes to make a thing:
+# tried on 2027-01-01, Aura's own model began a record there once in seven turns, and on a turn that
+# also asks for a Synthesis block the tool's presence left it looping on empty thoughts.
 JOURNEY_CUES = ("just make it", "learn as we go", "learn as you go", "make a game", "make an app", "write a book",
                 "my book", "my game", "my project", "our project", "the project", "i decided", "we decided",
                 "changed my mind", "go with")  # fmt: skip

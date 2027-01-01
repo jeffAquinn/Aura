@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from langchain.tools import InjectedState
+from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
 
@@ -64,8 +65,33 @@ def written(vault_root: Path, records: Any, path: str) -> dict[str, str]:
     return {"kind": SAID}
 
 
-def journey_text(creation: Any, shown: dict[str, Any] | None) -> str:
-    """What the tool answers with: the project as the model may see it, with the numbers a correction uses."""
+# What a kept answer adds while the record lacks something (2027-01-01). Aura's own model began three
+# projects in real turns and recorded nothing the user had decided and no waiting decision (packet 39,
+# sections 9 and 10): the answer is the one text it reads while it can still add them. Fixed words only:
+# the answer stays in the history, and nothing of the record is in these.
+NOTHING_DECIDED = ("Nothing they decided is on record yet. If their messages already say what it should be or do, "
+                   "call keep_journey once more now with `decided`: one sentence for each thing, only what they said. "
+                   "If they have decided nothing yet, go on.")
+NOTHING_WAITING = ("No decision is on record as waiting. If your reply is about to ask them to decide something about "
+                   "the project, call keep_journey with that decision in `next` first.")
+
+
+# A refusal, where the lines above are only added to a kept answer: in the real turn of 2027-01-01 the
+# model began a project, was told nothing decided was on record, and went on to its reply with four
+# things the user had said unrecorded. A new record starts with what was already said, or with the
+# call's own word that nothing was: `decided=[]`. Asked once, so a model with nothing to give isn't held.
+BEGIN_WITH_DECIDED = ("Not kept yet. A new project's record starts with what they have already said about it and the "
+                      "decision now waiting. Call keep_journey again with the same `begin`, with `decided` (one sentence "
+                      "for each thing they said it should be or do, in any of their messages, only what they said; "
+                      "decided=[] if they have said nothing about it yet) and with `next` (the decision about the project "
+                      "your reply asks them to make; next=\"\" if it asks none, or only asks make-or-learn).")
+
+def journey_text(creation: Any, shown: dict[str, Any] | None, lacks: tuple[bool, bool] = (False, False)) -> str:
+    """What the tool answers with: the project as the model may see it, with the numbers a correction
+    uses, then what the record still lacks. `lacks`: may this call be told that nothing is decided, and
+    that nothing waits? The caller allows each once a call could have given it and didn't (keep_journey
+    says when). Every kept answer begins with "Kept": the guidance tells the model to say the record is
+    kept only then."""
     if shown is None:  # a hold landed, or the link to this reader couldn't be saved: nothing of it is said, its name included
         return "Kept. This project can't be shown here."
     name = shown["name"] or "(its name stays on this Mac)"
@@ -76,6 +102,12 @@ def journey_text(creation: Any, shown: dict[str, Any] | None) -> str:
         lines += [f"  {number}. {text}" for number, text in shown["decided"]]
     if shown["next"]:
         lines.append(f"Next: {shown['next']}")
+    # By the record itself, not by what this reader may be shown of it: a record whose entries stay on
+    # this Mac has them all the same.
+    if lacks[0] and not creation.decided and not creation.taken_back:
+        lines.append(NOTHING_DECIDED)
+    if lacks[1] and not creation.next:
+        lines.append(NOTHING_WAITING)
     return "\n".join(lines)
 
 
@@ -98,17 +130,91 @@ def typed_by_user(name: str, messages: list[Any]) -> bool:
     for message in messages:
         if not isinstance(message, HumanMessage) or message.additional_kwargs.get("lc_source") == "summarization":
             continue
-        content = message.content
-        text = content if isinstance(content, str) else "\n".join(
-            part if isinstance(part, str) else str(part.get("text", "")) if isinstance(part, dict) and part.get("type") == "text" else ""
-            for part in content)
-        text = text.split(CHOSEN, 1)[0]
+        text = _text(message).split(CHOSEN, 1)[0]
         if text.startswith(AUTOMATIC):
             continue
         typed = [word.casefold() for word in _WORD.findall(text)]
         if any(typed[start:start + len(words)] == words for start in range(len(typed) - len(words) + 1)):
             return True
     return False
+
+
+# The first question is "just make it, or learn as we go?". A small model answers it for the user: in
+# two of three real turns where the user hadn't said, Aura's own model set the mode in the call that began
+# the project, and the prompt then read "Do not ask it again" (2026-12-31, 2027-01-01). Guidance didn't
+# stop it, so the tool checks: a mode is kept only where the conversation shows an answer could exist.
+# Words about the way of working, not about the thing: "a game that teaches fractions" answers nothing
+# (code review, 2027-01-01).
+_ANSWERS = re.compile(
+    r"\b(?:learn(?:ing)? (?:as|how|along|while|it)|teach me|explain (?:it |things |everything )?(?:as|how|along)|walk me through"
+    r"|show me how|(?:the|any|no) lessons?|(?:need|want) to learn|just (?:make|build|write|want|create)"
+    r"|(?:made|make it|build it|write it|create it) for me)\b", re.IGNORECASE)
+_LEARNING = re.compile(r"\b(?:learn\w*|teach\w*|explain\w*|walk (?:you|me) through|show (?:you )?how)\b", re.IGNORECASE)
+_MAKING = re.compile(r"\b(?:make|making|made|creat\w*|build\w*|writ\w*)\b", re.IGNORECASE)
+MODE_NOT_YET = ("The mode was not kept: they haven't said yet whether to just make it or to learn as you go. "
+                "Ask them that in your reply, and give `mode` only after they answer.")
+
+
+def asked_first_question(reply: str) -> bool:
+    """Does this text ask the first question? One sentence of it offers making or learning: a word
+    for each with an "or" between them. "If you'd like to learn more about tenancy law, ask" is not
+    one, nor is a long reply that speaks of learning in one place and of making in another (code
+    review, 2027-01-01; read against every such question in two days of real chats)."""
+    for sentence in re.split(r"[.?!\n]+", reply or ""):
+        if re.search(r"\bor\b", sentence, re.IGNORECASE) and _LEARNING.search(sentence) and _MAKING.search(sentence):
+            return True
+    return False
+
+
+def _text(message: Any) -> str:
+    content = message.content
+    return content if isinstance(content, str) else "\n".join(
+        part if isinstance(part, str) else str(part.get("text", "")) if isinstance(part, dict) and part.get("type") == "text" else ""
+        for part in content)
+
+
+def could_have_answered(messages: list[Any]) -> bool:
+    """Could the user have answered the first question? Either a message they typed speaks of learning
+    as we go or of just making it, or a reply of Aura's before a message of theirs asked it.
+    It judges no answer, only whether one can exist: which mode it is stays the model's reading. Only
+    the user's typing counts, as in typed_by_user."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    asked = False
+    for message in messages:
+        if isinstance(message, AIMessage):
+            asked = asked or asked_first_question(_text(message))
+        elif isinstance(message, HumanMessage) and message.additional_kwargs.get("lc_source") != "summarization":
+            text = _text(message).split(CHOSEN, 1)[0]
+            if text.startswith(AUTOMATIC):
+                continue
+            if asked or _ANSWERS.search(text) is not None:
+                return True
+    return False
+
+
+def rejoined(sentences: list[str] | None) -> list[str] | None:
+    """A list of sentences as the model meant it. The local model's server cuts a quoted sentence at
+    each comma when the model writes plain quotes: "The app tracks the plants, showing the last day."
+    arrived as two entries, the first opening a quote and the second closing it (the real turn of
+    2027-01-01). Such a run is one sentence again, without the quotes. Anything else is left as it is."""
+    if not sentences:
+        return sentences
+    out: list[str] = []
+    run: list[str] | None = None
+    for item in sentences:
+        text = item if isinstance(item, str) else str(item)
+        open_quote = text.count('"') % 2 == 1  # a quote this entry doesn't close, or closes for an earlier one
+        if run is not None:
+            run.append(text)
+            if open_quote and text.rstrip().endswith('"'):
+                out.append(", ".join(part.strip() for part in run).strip()[1:-1].strip())
+                run = None
+        elif open_quote and text.lstrip().startswith('"'):
+            run = [text]
+        else:
+            out.append(text)
+    return out + run if run is not None else out  # a quote that never closes: the entries as they came
 
 
 def journey_tools(store: CreationStore, vault_root: Path, records: Any, private: Callable[[list[Any]], bool],
@@ -124,32 +230,49 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
                      mode: str = "", decided: list[str] | None = None, replace: dict[str, str] | None = None,
                      take_back: list[int] | None = None, works: list[WorksIn] | None = None,
                      next: str | None = None, switch: bool = False) -> str:  # fmt: skip
-        """Keep the record of what the user is making with you (a game, a book, anything): its name,
-        whether they want to just make it or learn as you go, what they have decided, what now exists,
-        and the one decision waiting. Call it when they answer the first question, when they decide
-        something, when a decision changes, and when a part is done. It is their record: write each
-        entry as one plain sentence in their terms, never how it is built.
+        """Keep the user's record of what they are making with you (a game, a book, anything): its name,
+        make or learn, what they decided, what now exists, and the one decision waiting. It is shown
+        beside the chat. Call it whenever their message names the project, answers
+        make-or-learn, decides something or changes a decision, and when a part is done. One call
+        carries all their message gave. A first message that names it and says what it should do:
+          keep_journey(begin="Garden birds", decided=["It notes the bird, the date and the weather."],
+          next="")
+        (`begin` always comes with `decided` and `next`: [] and "" when there is nothing yet.)
+        A later one that answers make-or-learn and decides something more:
+          keep_journey(mode="make", decided=["A table, with the time of day too."], next="Sorted
+          by date or by bird?")
+        One plain sentence an entry, in their terms, never how it is built. Record only what they said.
+        The record is kept only if the answer begins with "Kept"; otherwise do what the answer says.
 
         begin: the name of a NEW project, to begin one for this conversation.
         project: the exact name of a project you were told of, to pick it up in this conversation.
             Leave both empty to add to this conversation's project.
         rename: a new name for this conversation's project.
-        mode: "make" or "learn", when they have answered; leave empty otherwise.
-        decided: sentences to add.
+        mode: "make" or "learn", only once they have said which; leave empty until then.
+        decided: a sentence for each thing they decided that the record doesn't hold yet.
         replace: a decision that changed, by its number, e.g. {"2": "the new sentence"}. A decision
             keeps its number for good, so use the number shown beside it.
         take_back: numbers of decisions they took back.
         works: what now exists. Give `file` only for a file you wrote in this conversation.
-        next: the one decision now waiting; "" when none is.
+        next: the decision about the project your reply asks them to make; "" when they settled the
+            one waiting and you ask no other. Leave it out when your reply asks none. Never the
+            make-or-learn question.
         switch: true only when this conversation should leave its project for the one you begin or name.
         """
         chat = _chat(saved_chat)
         if chat is None:
             return NO_CONVERSATION
+        decided = rejoined(decided)
+        if next and asked_first_question(next):
+            # "Just make it, or learn as we go?" is the mode's question, never the decision waiting: in the
+            # panel it would sit over the real one. A call that begins a project has said what waits
+            # (nothing); any other leaves the waiting decision as it is (code review, 2027-01-01).
+            next = "" if begin else None
         if mode and mode not in MODES:
             return f'mode is "{MODES[0]}" or "{MODES[1]}".'
         try:
             numbers = {int(number): text for number, text in (replace or {}).items()}
+            began = bool(begin)  # as the call gave it: the double name below may move it to `project`
         except (TypeError, ValueError):
             return 'replace takes decision numbers, e.g. {"2": "the new sentence"}.'
         mine = store.of_chat(chat)
@@ -172,6 +295,12 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
         # Marked to stay on this Mac: this turn or this conversation read private data, or this (local)
         # model was shown entries that stay here and may be rewording one.
         messages = list(state.get("messages") or [])
+        # Only while the project has no mode: one that has it was answered, in this conversation or another,
+        # and the question may since have been summarised away (code review, 2027-01-01).
+        target = store.named(project) if project and not begin else mine
+        early = bool(mode) and not (target is not None and target.mode) and not could_have_answered(messages)
+        if early:
+            mode = ""  # the rest of the call is kept
         shown = mine is not None and not cloud() and mine.has_local()
         read = bool(private(messages))
         local = read or shown
@@ -225,6 +354,11 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
                     # decisions (code review, 2026-12-31).
                     return ("This conversation already has a project. To begin another here, say so with `switch`; "
                             "the first is kept and can be picked up again by its name.")
+                if (decided is None or next is None) and not any(
+                        isinstance(m, ToolMessage) and BEGIN_WITH_DECIDED in _text(m) for m in messages):
+                    return BEGIN_WITH_DECIDED  # once in a conversation: a model that repeats itself isn't refused for ever
+                if next is None:
+                    keep.next = ""
                 keep.name = None
                 creation = store.begin(begin, keep, switch=switch)
             elif project:
@@ -246,6 +380,13 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
         # The answer stays in the conversation's history, which may later go to another model: it never
         # carries what stays on this Mac, whatever the model now. The prompt's own block does, on a local
         # model, and marks the conversation when it does (brain.Aura._journey; security review, 2026-12-31).
-        return journey_text(creation, store.for_prompt(creation.id, cloud=True))
+        # What the record lacks is said once, not at every call: nothing decided, only to the call that
+        # picked the project up without a word on it (a begin says, or is refused above); nothing waiting, only to such a call or one that added a
+        # decision, and never to a call that said what waits. A call made to answer either line carries
+        # neither, so a model that has nothing to add isn't asked again (code review, 2027-01-01).
+        first = bool(began or project)
+        said = journey_text(creation, store.for_prompt(creation.id, cloud=True),
+                            lacks=(first and decided is None, next is None and (first or bool(decided))))
+        return f"{said}\n{MODE_NOT_YET}" if early else said
 
     return [keep_journey]

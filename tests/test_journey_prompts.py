@@ -133,7 +133,7 @@ def test_being_shown_what_stays_on_this_mac_marks_the_conversation_as_holding_pr
     assert aura.toolbox.journey_private([]) is True  # so whatever this conversation writes next is marked, for any project
     tool = next(t for t in aura.toolbox.tools if t.name == "keep_journey")
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": []}, begin="Dungeon", decided=["Five rooms"], switch=True)
+        tool.func(state={"messages": []}, begin="Dungeon", decided=["Five rooms"], switch=True, next="")
     assert store.named("Dungeon").decided[0].local
 
 
@@ -263,3 +263,118 @@ def test_trinitys_own_prompt_is_built_with_the_block_and_survives_a_record_that_
     assert "self.hol_agent.journey_for_prompt(session)" in source
     assert source.index("{CREATION_GUIDANCE_IN_CREATE}") < source.index("+ journey")
     assert "except Exception" in source.split("journey_for_prompt")[1].split("journey = ")[0]
+
+
+# ── Aura's own model is told what the record lacks, each turn (2027-01-01) ────────────────────
+
+
+def test_auras_own_block_says_when_nothing_is_decided_and_how_to_add_to_it():
+    empty = {"name": "Garden birds", "mode": "make", "decided": [], "decided_total": 0, "next": ""}
+    block = journey_prompt(empty, by_tool=True)
+    assert "- Decided: nothing on record yet." in block and "- The decision now waiting: none on record." in block
+    last = block.splitlines()[-1]
+    assert "record it with keep_journey" in last and "`decided`" in last and "`next`" in last
+    assert "not part of the record" in last  # the record is data; this one line is the instruction
+    full = journey_prompt(SHOWN, by_tool=True)
+    assert "nothing on record yet" not in full and "none on record" not in full
+    assert full.splitlines()[-1] == last  # the same line whatever the record holds
+    # A record whose decisions all stay on this Mac, on a cloud engine: it has decisions, they aren't shown.
+    assert "nothing on record yet" not in journey_prompt({**empty, "decided_total": 2}, by_tool=True)
+    # And one whose waiting decision stays on this Mac: never "none", or the model would write over it.
+    hidden = journey_prompt({**empty, "next_hidden": True}, by_tool=True)
+    assert "none on record" not in hidden and "waiting" not in hidden.replace(last, "")
+    assert "each new thing they decided, none the record already holds" in last and "if any" in last
+    # Decisions on record that this engine isn't shown are said to be there, so they aren't written again
+    # in new words and without their mark (code review, 2027-01-01).
+    unseen = journey_prompt({**empty, "decided_total": 2}, by_tool=True)
+    assert "- Decided: 2 on record, not shown here. Add only what they decide now." in unseen
+    assert "on record, not shown" not in journey_prompt({**empty, "decided_total": 2})  # Trinity's block is as it was
+
+
+def test_a_waiting_decision_that_stays_on_this_mac_is_not_called_none_on_a_cloud_engine(app):  # noqa: F811
+    _, aura = app
+    store = aura.toolbox.creations
+    book = store.begin("The farm book", Keep(chat=aura.chat_key(), next="Does the clinic letter go in?", local=True))
+    assert store.for_prompt(book.id, cloud=True)["next_hidden"] is True and store.for_prompt(book.id, cloud=True)["next"] == ""
+    assert store.for_prompt(book.id, cloud=False)["next_hidden"] is False
+    store.keep(book.id, Keep(next=""))
+    assert store.for_prompt(book.id, cloud=True)["next_hidden"] is False
+
+
+def test_a_turn_that_isnt_shown_the_tool_isnt_told_to_call_it(app):  # noqa: F811
+    # Code review, 2027-01-01: a Developer handoff turn shows ask_developer alone.
+    _, aura = app
+    aura.toolbox.creations.begin("Garden birds", Keep(chat=aura.chat_key()))
+    aura._select_turn_tools("please fix the bug", developer="claude")
+    assert "keep_journey" not in aura._visible_tool_names
+    block = aura._journey()
+    assert "- Name: Garden birds" in block and "keep_journey" not in block and "on record" not in block
+
+
+def test_trinitys_block_and_the_names_list_are_as_they_were():
+    # Trinity keeps the record by her note, not by the tool: her block names no tool (ticket J4).
+    for block in (journey_prompt(SHOWN), journey_prompt({"name": "", "mode": None, "decided": [], "decided_total": 0, "next": ""})):
+        assert "keep_journey" not in block and "on record yet" not in block
+    assert "keep_journey" not in journey_prompt(None, ["Dungeon"])
+
+
+def test_a_chat_where_nothing_was_asked_gets_no_line_about_the_tool(app):  # noqa: F811
+    # A line on a first message was tried on 2027-01-01 and taken out: with it Aura's own model once
+    # wrote the record as JSON in her reply and called nothing.
+    assert journey_prompt(None, [], by_tool=True) == "" and "keep_journey" not in journey_prompt(None, ["Dungeon"], by_tool=True)
+    _, aura = app
+    aura._select_turn_tools("Just make it, please")
+    assert "keep_journey" in aura._visible_tool_names and aura._journey() == ""
+
+
+def test_the_turn_that_answers_the_first_question_is_shown_the_tool_whatever_its_words(app):  # noqa: F811
+    # Real turns, 2027-01-01: Aura's own model asks the first question on a first message and begins
+    # the record on the answer. "The second one, please" matches no cue.
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    _, aura = app
+    config = aura._config
+    assert "keep_journey" not in {t.name for t in aura._select_turn_tools("The second one, please")}
+    aura._agent.update_state(config, {"messages": [HumanMessage("I'd like to make a small game"),
+                                                   AIMessage("Would you like to just make it, or learn how it is made as we go?")]})
+    assert aura._asked_the_first_question()
+    assert "keep_journey" in {t.name for t in aura._select_turn_tools("The second one, please")}
+    assert "keep_journey" not in {t.name for t in aura._select_turn_tools("fix it", developer="claude")}
+    # From then on until the conversation has its project: she doesn't always begin it on the very turn
+    # that answers (the real turn of 2027-01-01, 14:35).
+    aura._agent.update_state(config, {"messages": [HumanMessage("The second one, please"), AIMessage("Which novels did you read?")]})
+    assert "keep_journey" in {t.name for t in aura._select_turn_tools("Middlemarch and Beloved")}
+    assert aura._journey() == ""  # and no line about it: see persona.journey_prompt
+
+
+def test_what_reads_as_the_first_question():
+    from aura.tools.journey import asked_first_question as asked
+
+    for reply in ("Would you like to just make it, or learn how it is made as we go?",
+                  "To begin, would you like to focus on just creating the story, or would you like to learn how we can structure it?",
+                  "Would you like to focus on making the app, or would you like to learn how it is built as we go?"):
+        assert asked(reply), reply
+    assert asked("Shall I just make it, or explain how it is built as we go?")  # asked without the word "learn"
+    for reply in ("Which rooms should it have?", "Here is the email.", "I learned that from your note.", "",
+                  "I've written the email. If you'd like to learn more about tenancy law, ask.",
+                  "Should it make a sound when kids learn a new word?"):
+        assert not asked(reply), reply
+
+
+def test_a_first_message_about_making_something_shows_no_record_tool(app):  # noqa: F811
+    # Tried and taken out on 2027-01-01 (capabilities.JOURNEY_CUES says why).
+    _, aura = app
+    for text in ("Id like to make a small game I can play", "Help me write a short story for my niece",
+                 "I want to build a little app for tracking which houseplants I've watered",
+                 "Help me write an email to my landlord", "What time is it in Lisbon?"):
+        assert "keep_journey" not in {t.name for t in aura._select_turn_tools(text)}, text
+
+
+def test_the_guidance_says_what_one_call_holds_and_when_the_record_is_kept():
+    aura = " ".join(CREATION_GUIDANCE.split())
+    for words in ("everything their message decided", "the decision your reply asks them to make",
+                  "nothing the record already holds",
+                  'only when the tool\'s answer begins with "Kept"', "only once they have said which",
+                  "Record only what they said"):
+        assert words in aura, words
+    assert "keep_journey" not in CREATION_GUIDANCE_IN_CREATE

@@ -45,7 +45,9 @@ def test_a_turn_fills_the_record_and_the_app_sees_only_agent_calls(settings):
     aura, _ = make_aura(dataclasses.replace(settings, data_dir=settings.data_dir / "2"),
                             context_tokens=budget, report_usage=True)  # fmt: skip
     shown = []
-    for i in range(60):
+    # The room to fill is as large as the system prompt, so the turns it takes grow with the prompt: 60
+    # stopped being enough on 2027-01-01 (tests/test_brain.py's TURNS_TO_FIRE says the same).
+    for i in range(90):
         shown += [e for e in aura.stream(f"Fact {i}: " + "detail " * 20)
                   if isinstance(e, Changed) and e.kind == "performance"]
         if aura.fit.compactions:  # the record keeps only recent calls: stop while the summary is one

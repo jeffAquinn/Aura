@@ -522,6 +522,11 @@ def test_compaction_triggers_at_60_percent_of_context_budget(settings):
         assert count_tokens_approximately(c[1:]) < 600  # history never reaches the trigger
 
 
+# The room these two fill is as large as the system prompt, so the turns it takes grow with every line
+# added to the prompt: 60 stopped being enough on 2027-01-01, when the guidance for keeping a project's record grew by 270 characters.
+TURNS_TO_FIRE = 90
+
+
 def test_compaction_counts_tokens_the_local_estimate_cannot_see(settings):
     # The local estimate counts only the conversation. The server's reported usage also counts
     # the system prompt and tool schemas, so compaction must start earlier: at 60% of the room the
@@ -533,7 +538,7 @@ def test_compaction_counts_tokens_the_local_estimate_cannot_see(settings):
     budget = max(2000, 2 * system)
     aura, model = make_aura(dataclasses.replace(settings, data_dir=settings.data_dir / "2"),
                             context_tokens=budget, report_usage=True)  # fmt: skip
-    turns = run_turns(aura, model, 60)
+    turns = run_turns(aura, model, TURNS_TO_FIRE)
 
     first = next(i for i, (_, compacted) in enumerate(turns) if compacted)
     assert turns[first][0] < budget * 0.6  # the conversation-only estimate alone would not have fired
@@ -550,7 +555,7 @@ def test_reported_usage_does_not_recompact_on_the_next_turn(settings):
     aura, model = make_aura(dataclasses.replace(settings, data_dir=settings.data_dir / "2"),
                             context_tokens=budget, report_usage=True)  # fmt: skip
 
-    turns = run_turns(aura, model, 60)  # the budget scales with the system prompt; leave room to fire
+    turns = run_turns(aura, model, TURNS_TO_FIRE)  # the budget scales with the system prompt; leave room to fire
     compactions = [i for i, (_, compacted) in enumerate(turns) if compacted]
     assert compactions  # it fired
     assert all(b - a >= 10 for a, b in itertools.pairwise(compactions)), compactions  # stale usage never re-fires it soon

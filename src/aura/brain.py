@@ -187,6 +187,7 @@ from aura.read_claims import MOST, SHOWN, ReadClaims
 from aura.synthesis_check import SynthesisCheck, SynthesisFormat
 from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
 from aura.tools.egress import GATED, SITE_READS, describe_search, describe_site, visible
+from aura.tools.journey import asked_first_question
 from aura.tools.plans import (
     STOP_NOT_SAVED,
     STOP_NOT_SAVED_NOTE,
@@ -1545,6 +1546,18 @@ class Aura:
             log.warning("the project's record couldn't be read for this turn's tools", exc_info=True)
             return False
 
+    def _asked_the_first_question(self) -> bool:
+        """Has a reply of Aura's in this conversation asked whether to just make it or to learn as we
+        go? (tools.journey.asked_first_question reads each.) Any reply, not only the last: the local
+        model doesn't always begin the record on the very turn that answers (real turn, 2027-01-01).
+        Never raises."""
+        try:
+            messages = self._state().values.get("messages", [])
+            return any(isinstance(m, AIMessage) and asked_first_question(m.text) for m in messages)
+        except Exception:
+            log.warning("couldn't read this conversation's replies for this turn's tools", exc_info=True)
+            return False
+
     def _journey(self) -> str:
         """This conversation's project for the prompt, or the names of those going when it has none.
         A held one is shown to no model, and what stays on this Mac goes to no cloud engine
@@ -1555,6 +1568,9 @@ class Aura:
             return ""
         try:
             cloud = not self._on_this_mac()
+            # How to keep the record is said only in a turn that is shown the tool: a Developer handoff
+            # turn shows ask_developer alone (code review, 2027-01-01).
+            by_tool = "keep_journey" in self._visible_tool_names
             with lineage.acting_for(self._holder()):
                 found = store.of_chat(self.chat_key())
                 if found is None:
@@ -1569,7 +1585,9 @@ class Aura:
                     except Exception:
                         log.warning("couldn't record the project's entries as private data: left out of this turn", exc_info=True)
                         cloud = True
-                return journey_prompt(store.for_prompt(found.id, cloud=cloud))
+                shown = store.for_prompt(found.id, cloud=cloud)
+                # A project that can't be shown (a hold) says nothing: never "no project yet" to its own chat.
+                return journey_prompt(shown, by_tool=by_tool) if shown is not None else ""
         except Exception:  # the turn goes on without the block
             log.exception("the project's record couldn't be read for the prompt")
             return ""
@@ -1633,6 +1651,11 @@ class Aura:
         if developer is None and self._has_creation() and all(t.name != "keep_journey" for t in selected):
             # A conversation that is about a project can always keep its record, whatever the words of this
             # message ("they are 6 and 9" names no tool), as a running plan's tools are always shown.
+            selected = [*selected, *(t for t in self._tools if t.name == "keep_journey")]
+        elif developer is None and all(t.name != "keep_journey" for t in selected) and self._asked_the_first_question():
+            # Nor does the answer to the first question name a tool ("the second one, please"), and that is
+            # where Aura's own model begins a record (real turns, 2027-01-01). Shown from then on until the
+            # conversation has its project.
             selected = [*selected, *(t for t in self._tools if t.name == "keep_journey")]
         if self._requested_skill:
             # Keep supporting tools for inputs, but don't let mentions in the payload select other skills.

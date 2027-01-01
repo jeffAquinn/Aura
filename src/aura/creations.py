@@ -497,7 +497,9 @@ class CreationStore:
         decided = [(e.number, e.text) for e in creation.decided if may(e.local)]
         return {"name": creation.name if may(creation.name_local) else "", "mode": creation.mode,
                 "decided": decided[-SHOWN_DECIDED:], "decided_total": len(creation.decided),
-                "next": creation.next if may(creation.next_local) else ""}  # fmt: skip
+                "next": creation.next if may(creation.next_local) else "",
+                # a decision waits and this reader isn't shown it: never "none is waiting" to them
+                "next_hidden": bool(creation.next) and not may(creation.next_local)}  # fmt: skip
 
     def view(self, creation_id: str) -> dict[str, Any] | None:
         """What the panel shows: the user's own view, so entries that stay on this Mac are in it. A held

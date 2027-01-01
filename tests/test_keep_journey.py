@@ -18,14 +18,16 @@ from aura.tools import NEEDS_APPROVAL
 from aura.tools.journey import NO_CONVERSATION, NONE_YET, journey_tools
 
 CHAT = holder("thread", "chat-1")
-ASKED = [HumanMessage("Please start a project called Garden birds.")]  # the user typed the name
+ASKED = [HumanMessage("Please start a project called Garden birds. Just make it for me.")]  # the user typed the name, and the mode
 
 
 class Flags:
     private = False
     cloud = False
     wisdom_only = False
-    messages: tuple = ()  # the conversation keep_journey is called in
+    # The conversation keep_journey is called in. By default the user has answered the first question,
+    # so a call may give a mode (could_have_answered); the tests of that rule set their own.
+    messages: tuple = (HumanMessage("Just make it for me, I don't need to learn how."),)
 
 
 @pytest.fixture
@@ -34,7 +36,18 @@ def kit(tmp_path):
     flags = Flags()
     (tool,) = journey_tools(store, tmp_path / "vault", None, lambda messages: flags.private, lambda: flags.cloud,
                             wisdom_only=lambda messages: flags.wisdom_only)
-    return store, flags, lambda **args: tool.func(state={"messages": list(flags.messages)}, **args)
+    def call(**args):
+        # A begin says what was decided, if only that nothing was (BEGIN_WITH_DECIDED); the tests of
+        # that rule call `bare`.
+        if "begin" in args:
+            args = {"decided": [], "next": "", **args}
+        return bare(**args)
+
+    def bare(**args):
+        return tool.func(state={"messages": list(flags.messages)}, **args)
+
+    call.bare = bare
+    return store, flags, call
 
 
 def test_it_asks_on_no_card_and_reads_nothing_private():
@@ -210,7 +223,7 @@ def test_a_file_this_conversation_wrote_shows_a_works_entry_as_written(app):  # 
         return tool.func(state={"messages": []}, **args)
 
     with lin.acting_for(CHAT):
-        call(begin="The farm book", works=[
+        call(begin="The farm book", decided=[], next="", works=[
             {"text": "Chapter one is drafted", "file": "Books/ch1.md"},
             {"text": "Chapter two is drafted", "file": "Books/ch2.md"},  # exists, but this conversation didn't write it
             {"text": "Chapter three is drafted", "file": "Books/ch3.md"},  # isn't there
@@ -248,7 +261,7 @@ def test_a_held_project_takes_no_new_entry_through_the_tool(app, owner):  # noqa
     (box.vault.root / "letter.md").write_text("SOURCE-MARK\n")
     box.lineage.read(CHAT, box.vault.root / "letter.md", sha(b"SOURCE-MARK\n"))
     with lin.acting_for(CHAT):
-        tool.func(state={"messages": []}, begin="The farm book", decided=["The letter goes in chapter two"])
+        tool.func(state={"messages": []}, begin="The farm book", decided=["The letter goes in chapter two"], next="")
     owner.flag(box.vault.root / "letter.md")
     with lin.acting_for(CHAT):
         assert tool.func(state={"messages": []}, decided=["Something new"]) == cr.HELD
@@ -496,7 +509,7 @@ def test_a_private_read_after_the_wisdom_mark_makes_the_name_local_again(app):  
     aura._private_read("read_note")  # a private tool read, no plan running
     assert aura.toolbox.journey_wisdom_only([]) is False
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": []}, begin="The clinic letters", mode="make")
+        tool.func(state={"messages": []}, begin="The clinic letters", mode="make", decided=[], next="")
     assert store.of_chat(aura.chat_key()).name_local and store.names() == []
 
 
@@ -510,7 +523,7 @@ def test_a_private_read_in_this_very_turn_makes_the_name_local(app):  # noqa: F8
     turn = [HumanMessage("read it and start a project"), ToolMessage("the note's text", tool_call_id="c1", name=private)]
     assert aura.toolbox.journey_wisdom_only(turn) is False
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": turn}, begin="The clinic letters", mode="make")
+        tool.func(state={"messages": turn}, begin="The clinic letters", mode="make", decided=[], next="")
     assert store.of_chat(aura.chat_key()).name_local
 
 
@@ -521,7 +534,7 @@ def test_a_chat_marked_first_by_anything_else_keeps_the_name_local(app):  # noqa
     aura._taint_conversation("wisdom", own=True, first=True)  # later, and not the reason on record
     assert aura.toolbox.journey_wisdom_only([]) is False
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": []}, begin="Garden birds", mode="make")
+        tool.func(state={"messages": []}, begin="Garden birds", mode="make", decided=[], next="")
     assert store.of_chat(aura.chat_key()).name_local
 
 
@@ -538,7 +551,7 @@ def test_a_reopened_chat_is_never_wisdom_only(app):  # noqa: F811
     aura.open_chat("chat-saved", [{"role": "assistant", "content": "The clinic wrote about the biopsy."}])
     assert aura._conversation_taint() == "wisdom" and aura.toolbox.journey_wisdom_only([]) is False
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": []}, begin="Reply to the clinic about the biopsy", mode="make")
+        tool.func(state={"messages": []}, begin="Reply to the clinic about the biopsy", mode="make", decided=[], next="")
     assert store.of_chat(aura.chat_key()).name_local and store.names() == []
 
 
@@ -660,7 +673,7 @@ def test_the_audit_row_says_whether_the_name_stays_on_this_mac(app):  # noqa: F8
     _, tool = _journey(aura)
     aura._taint_conversation("wisdom", own=True, first=True)
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": ASKED}, begin="Garden birds", mode="make", decided=["A text log"])
+        tool.func(state={"messages": ASKED}, begin="Garden birds", mode="make", decided=["A text log"], next="")
         tool.func(state={"messages": ASKED}, decided=["One line a sighting"])
     rows = [json.loads(line) for line in aura.toolbox.audit.path.read_text().splitlines()]
     begun = next(row for row in rows if row["event"] == "creation_begun")
@@ -674,7 +687,7 @@ def test_an_unmarked_chat_is_not_wisdom_only_and_nothing_is_local(app):  # noqa:
     store, tool = _journey(aura)
     assert aura.toolbox.journey_wisdom_only([]) is False
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": []}, begin="Garden birds", mode="make", decided=["A text log"])
+        tool.func(state={"messages": []}, begin="Garden birds", mode="make", decided=["A text log"], next="")
     made = store.of_chat(aura.chat_key())
     assert not made.name_local and not made.decided[0].local
 
@@ -828,3 +841,234 @@ def test_wisdom_only_changes_nothing_when_the_turn_is_not_private_or_the_mark_is
     with lin.acting_for(CHAT):
         call(begin="Garden birds", mode="make")
     assert store.of_chat("chat-1").name_local
+
+
+# ── The answer says what the record still lacks (2027-01-01) ──────────────────────────────────
+# In three real turns Aura's own model began a project and recorded nothing the user had decided
+# and no waiting decision (packet 39, sections 9 and 10). The answer is the one text it reads at
+# the moment it could still add them.
+
+
+def test_a_new_project_is_not_begun_without_what_was_said_and_what_waits(kit):
+    from aura.tools.journey import BEGIN_WITH_DECIDED, NOTHING_DECIDED, NOTHING_WAITING
+
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        for missing in ({}, {"decided": ["It notes the bird"]}, {"next": "A list, or a table?"}):
+            assert call.bare(begin="Garden birds", mode="make", **missing) == BEGIN_WITH_DECIDED, missing
+        assert store.of_chat("chat-1") is None and not BEGIN_WITH_DECIDED.startswith("Kept")
+        for words in ("decided=[]", 'next=""', "only what they said", "or only asks make-or-learn"):
+            assert words in BEGIN_WITH_DECIDED, words
+        # The call's own word that nothing was said and nothing waits is taken, once: it is never asked again.
+        said = call.bare(begin="Garden birds", mode="make", decided=[], next="")
+        assert said.startswith("Kept for the project 'Garden birds'")
+        assert NOTHING_DECIDED not in said and NOTHING_WAITING not in said
+
+
+def test_the_first_question_is_never_kept_as_the_decision_waiting(kit):
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds", next="Would you like to just make it, or learn how it is made as we go?")
+        assert store.of_chat("chat-1").next == ""
+        call(next="A plain list, or a table?")
+        # Given later, it leaves the waiting decision alone: it never wipes the real one (code review, 2027-01-01).
+        call(decided=["It notes the bird"], next="Do you want to make it, or learn as we go?")
+        assert store.of_chat("chat-1").next == "A plain list, or a table?"
+        call(next="Should it make a sound when kids learn a new word?")  # a real decision: no "or" between two ways
+        assert store.of_chat("chat-1").next.startswith("Should it make a sound")
+
+
+def test_a_begin_refused_once_is_taken_the_second_time(kit):
+    # Code review, 2027-01-01: both values are optional in the schema, and a model that repeats its call,
+    # or whose empty values are dropped on the way, was refused for ever.
+    from aura.tools.journey import BEGIN_WITH_DECIDED
+
+    store, flags, call = kit
+    with lin.acting_for(CHAT):
+        assert call.bare(begin="Garden birds") == BEGIN_WITH_DECIDED
+        flags.messages += (ToolMessage(BEGIN_WITH_DECIDED, tool_call_id="1"),)  # as the graph keeps the answer
+        assert call.bare(begin="Garden birds").startswith("Kept for the project 'Garden birds'")
+    made = store.of_chat("chat-1")
+    assert made.decided == [] and made.next == ""
+
+
+def test_a_project_that_has_a_mode_is_never_told_to_ask_for_it(kit):
+    # Code review, 2027-01-01: picked up in a new chat, or after the question was summarised away.
+    from aura.tools.journey import MODE_NOT_YET
+
+    store, flags, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds", mode="make")
+    flags.messages = (HumanMessage("Let's carry on with Garden birds"),)  # nothing here answers anything
+    with lin.acting_for(holder("thread", "chat-2")):
+        said = call(project="Garden birds", mode="make")
+        assert MODE_NOT_YET not in said and "Mode: make" in said
+        assert MODE_NOT_YET not in call(mode="learn") and store.named("Garden birds").mode == "learn"
+    with lin.acting_for(holder("thread", "chat-3")):  # a new project in such a chat is still checked
+        assert MODE_NOT_YET in call(begin="Dungeon", mode="make")
+
+
+def test_a_name_that_is_taken_is_answered_before_the_decisions_are_asked_for(kit):
+    from aura.tools.journey import BEGIN_WITH_DECIDED
+
+    _, _, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="Dungeon")
+        assert "already has a project" in call.bare(begin="Another")  # the refusal that matters comes first
+    with lin.acting_for(holder("thread", "chat-2")):
+        assert "There is already a project called" in call.bare(begin="Dungeon")
+        assert call.bare(begin="Dungeon two", project="Dungeon two") == BEGIN_WITH_DECIDED  # the double name is a begin
+
+
+def test_a_call_that_gives_them_is_asked_for_nothing_more(kit):
+    from aura.tools.journey import NOTHING_DECIDED, NOTHING_WAITING
+
+    _, _, call = kit
+    with lin.acting_for(CHAT):
+        said = call(begin="Garden birds", mode="make", decided=["It notes the bird, the date and the weather"],
+                    next="A plain list, or a table?")
+        assert NOTHING_DECIDED not in said and NOTHING_WAITING not in said
+        # Later calls: a call that says no decision is waiting (next="") is taken at its word.
+        assert NOTHING_DECIDED not in call(next="") and NOTHING_WAITING not in call(next="")
+        said = call(decided=["Sorted by date"])  # a decision added, `next` not given, none waiting
+        assert NOTHING_WAITING in said and NOTHING_DECIDED not in said
+
+
+def test_what_the_record_lacks_is_said_once_and_not_to_the_call_that_answers_it(kit):
+    # Code review, 2027-01-01: said at every call, a model with nothing to add was told to call again
+    # for ever, or made a decision up to be let go.
+    from aura.tools.journey import NOTHING_DECIDED, NOTHING_WAITING
+
+    _, _, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="Garden birds")
+        for said in (call(), call(decided=[]), call(mode="make"), call(works=[{"text": "A first page"}])):
+            assert said.startswith("Kept") and NOTHING_DECIDED not in said and NOTHING_WAITING not in said
+        assert "If they have decided nothing yet, go on." in NOTHING_DECIDED
+    with lin.acting_for(holder("thread", "chat-2")):  # picked up elsewhere, still empty: said once there
+        assert NOTHING_DECIDED in call(project="Garden birds")
+        assert NOTHING_DECIDED not in call() and NOTHING_DECIDED not in call(project="Garden birds", decided=[])
+
+
+def test_a_refusal_and_a_project_that_cant_be_shown_carry_no_such_line(kit):
+    from aura.tools.journey import NOTHING_DECIDED, NOTHING_WAITING, journey_text
+
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        for said in (call(decided=["Five rooms"]), call(begin="A", project="B"), call(mode="teach")):
+            assert NOTHING_DECIDED not in said and NOTHING_WAITING not in said and not said.startswith("Kept")
+        call(begin="Dungeon")
+    hidden = journey_text(store.of_chat("chat-1"), None)
+    assert hidden == "Kept. This project can't be shown here."
+
+
+def test_every_kept_answer_begins_with_kept_and_no_refusal_does(kit):
+    # The guidance tells the model to say the record is kept only when the answer begins with "Kept".
+    _, _, call = kit
+    with lin.acting_for(CHAT):
+        kept = [call(begin="Dungeon"), call(mode="learn"), call(decided=["Five rooms"]), call(next="Which way up?"),
+                call(rename="The dungeon"), call(take_back=[1])]
+        refused = [call(begin="Other"), call(project="Nothing by this name"), call(replace={"9": "x"}), call(mode="x")]
+    assert all(said.startswith("Kept") for said in kept), kept
+    assert not any(said.startswith("Kept") for said in refused), refused
+
+
+def test_the_tools_own_description_shows_one_whole_call_and_stays_bounded(tmp_path):
+    (tool,) = journey_tools(CreationStore(StateStore(tmp_path / "s.sqlite"), AuditLog(tmp_path / "a.jsonl")),
+                            tmp_path, None, lambda messages: False, lambda: False)
+    text = " ".join(tool.description.split())
+    assert 'keep_journey(begin="Garden birds", decided=[' in text and 'next="' in text
+    # Code review, 2027-01-01: an example that sets the mode in the call that begins a project teaches a
+    # small model to answer the first question for the user. The mode is shown in a later call.
+    first = text[text.index("keep_journey(begin="):text.index("A later one")]
+    assert "mode" not in first and 'keep_journey(mode="make", decided=[' in text
+    assert "`begin` always comes with `decided` and `next`" in text
+    assert "Never the make-or-learn question" in text and "that the record doesn't hold yet" in text
+    assert 'begins with "Kept"' in text
+    assert "only once they have said which" in text  # the mode is never set before they answer
+    assert len(tool.description) < 2300, len(tool.description)  # it was 1,400 before the examples
+
+
+# ── The mode is the user's answer, never the model's guess (2027-01-01) ───────────────────────
+
+
+def test_a_mode_is_not_kept_before_the_user_could_have_answered(kit):
+    # The real turn of 2027-01-01: "I'd like to make a small game…" and the call gave mode="make".
+    from aura.tools.journey import MODE_NOT_YET
+
+    store, flags, call = kit
+    flags.messages = (HumanMessage('I\'d like to make a small game for rainy days. Call it "Rainy day treasure".'),)
+    with lin.acting_for(CHAT):
+        said = call(begin="Rainy day treasure", mode="make", decided=["A treasure hunt around the house"])
+        game = store.of_chat("chat-1")
+        assert said.startswith("Kept") and MODE_NOT_YET in said and "Mode: not chosen yet" in said
+        assert game.mode is None and [e.text for e in game.decided] == ["A treasure hunt around the house"]  # the rest is kept
+        # Aura asks, they answer in words that name neither mode: it is an answer all the same.
+        flags.messages += (AIMessage("Would you like to just make it, or learn how it is made as we go?"),
+                           HumanMessage("The first one."))
+        said = call(mode="make")
+        assert MODE_NOT_YET not in said and store.of_chat("chat-1").mode == "make"
+
+
+def test_what_counts_as_a_chance_to_answer():
+    from aura.goal_chain import AUTOMATIC
+    from aura.tools.journey import could_have_answered as could
+
+    for text in ("I just want it made, I don't need to learn how.", "Teach me as we go", "Just make it.",
+                 "Build it for me please", "I'd like to learn as we go"):
+        assert could([HumanMessage(text)]), text
+    for text in ("I'd like to make a small game", "Let's write a book about the farm", "They are 6 and 9",
+                 "I'd like to make a game that teaches my kids fractions", "An app that explains the tides",
+                 "I learned to knit and want a pattern book"):  # about the thing, not the way of working
+        assert not could([HumanMessage(text)]), text
+    for text in ("Walk me through it", "I don't need the lessons", "Show me how as we go"):
+        assert could([HumanMessage(text)]), text
+    # A reply that only mentions learning asked nothing.
+    assert not could([AIMessage("If you'd like to learn more about tenancy law, ask."), HumanMessage("Thanks")])
+    asked = AIMessage("Just make it, or learn as we go?")
+    assert could([HumanMessage("A game"), asked, HumanMessage("the second")])
+    assert not could([HumanMessage("A game"), asked])  # asked, and nobody has written since
+    assert not could([asked, HumanMessage(AUTOMATIC + "continue the goal")])  # the server's own request answers nothing
+    assert not could([HumanMessage("Yes.\n\n[I chose learn as we go]")])  # nor the tail a card's choice appends
+    summary = HumanMessage("They want to learn.", additional_kwargs={"lc_source": "summarization"})
+    assert not could([summary]) and not could([])
+
+
+def test_the_description_and_the_refusal_say_when_a_mode_may_be_given():
+    from aura.tools.journey import MODE_NOT_YET
+
+    assert "Ask them that in your reply" in MODE_NOT_YET and "only after they answer" in MODE_NOT_YET
+
+
+def test_a_sentence_the_model_server_cut_at_its_commas_is_one_decision_again(kit):
+    # The real turn of 2027-01-01, as it arrived.
+    from aura.tools.journey import rejoined
+
+    cut = ['"The app tracks which houseplants have been watered', 'showing the last water date and alerting for overdue plants."']
+    whole = "The app tracks which houseplants have been watered, showing the last water date and alerting for overdue plants."
+    assert rejoined(cut) == [whole]
+    assert rejoined(["Five rooms", '"Seen from above', "in pixels", 'like the old games"', "No timer"]) == [
+        "Five rooms", "Seen from above, in pixels, like the old games", "No timer"]
+    # Left as they came: whole sentences, a sentence quoted whole, a quote that never closes, nothing.
+    for given in (["Five rooms", "Seen from above"], ['"Five rooms"'], ['"Five rooms', "Seen from above"], [], None,
+                  # Code review, 2027-01-01: entries that open and close their own quotes are never a run.
+                  ['"Rainy day" is the title', "Five rooms", 'The hero is called "Bo"']):
+        assert rejoined(given) == given
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        call(begin="Water log", decided=cut)
+    assert [e.text for e in store.of_chat("chat-1").decided] == [whole]
+
+
+def test_no_text_tells_the_local_model_to_call_the_tool_before_it_replies(tmp_path):
+    # The real turns of 2027-01-01: with "call keep_journey before you reply" in the guidance, a turn that
+    # also carried "Begin your answer with a Synthesis block" (concepts.FORMAT) got four empty replies
+    # from gemma-4-12B on oMLX, three times of three; without the phrase it answered. Two things asked
+    # for first is what concepts.py records of 2026-12-22 as well.
+    from aura import persona
+
+    (tool,) = journey_tools(CreationStore(StateStore(tmp_path / "s.sqlite"), AuditLog(tmp_path / "a.jsonl")),
+                            tmp_path, None, lambda messages: False, lambda: False)
+    for text in (persona.CREATION_GUIDANCE, persona.KEEP_AS_YOU_GO, tool.description):
+        flat = " ".join(text.split()).lower()
+        assert "before you reply" not in flat and "before you answer" not in flat and "first call" not in flat
