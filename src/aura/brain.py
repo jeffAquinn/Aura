@@ -1576,8 +1576,9 @@ class Aura:
             return False
 
     def _took_up_a_creation(self) -> bool:
-        """Did Aura, in one of the last two turns, answer a wish to make a thing with a question that
-        wasn't the first question? (tools.journey.took_up_a_creation.) Never raises."""
+        """Did Aura, in one of the last two turns, answer a wish to make a thing with a question?
+        (tools.journey.took_up_a_creation.) Any question: the first question is also read by
+        _asked_the_first_question, and either shows the tool. Never raises."""
         try:
             return any(took_up_a_creation(wish, reply) for wish, reply in self._last_turns())
         except Exception:

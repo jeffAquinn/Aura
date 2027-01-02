@@ -880,7 +880,9 @@ def test_a_begin_that_says_what_was_decided_is_taken_without_a_waiting_decision(
     assert [e.text for e in made.decided] == ["The game consists of twelve animal cards."] and made.next == ""
     # The call's own word that nothing was said yet is taken the same way.
     with lin.acting_for(holder("thread", "chat-2")):
-        assert call.bare(begin="Garden birds", decided=[]).startswith("Kept for the project 'Garden birds'")
+        said = call.bare(begin="Garden birds", decided=[])
+        # An empty record still tells the model what it lacks (Aura on packet 43, item A).
+        assert said.startswith("Kept for the project 'Garden birds'") and NOTHING_WAITING in said
 
 
 def test_the_first_question_is_never_kept_as_the_decision_waiting(kit):

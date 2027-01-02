@@ -415,6 +415,9 @@ def test_a_wish_to_make_a_thing_that_she_answered_with_a_question_shows_the_tool
 
     _, aura = app
     config = aura._config
+    # Never on a chat's first message: the message being answered is not yet a turn (Aura on packet 43,
+    # item B). Shown there, the tool left her own model looping on a turn with a Synthesis block.
+    assert "keep_journey" not in {t.name for t in aura._select_turn_tools("I'd like to just make a small memory game for my kids")}
     aura._agent.update_state(config, {"messages": [HumanMessage("I'd like to just make a small memory game for my kids"),
                                                    AIMessage(reply)]})
     assert not aura._asked_the_first_question()
