@@ -854,7 +854,7 @@ def test_a_new_project_is_not_begun_without_what_was_said_and_what_waits(kit):
 
     store, _, call = kit
     with lin.acting_for(CHAT):
-        for missing in ({}, {"decided": ["It notes the bird"]}, {"next": "A list, or a table?"}):
+        for missing in ({}, {"next": "A list, or a table?"}):
             assert call.bare(begin="Garden birds", mode="make", **missing) == BEGIN_WITH_DECIDED, missing
         assert store.of_chat("chat-1") is None and not BEGIN_WITH_DECIDED.startswith("Kept")
         for words in ("decided=[]", 'next=""', "only what they said", "or only asks make-or-learn"):
@@ -863,6 +863,24 @@ def test_a_new_project_is_not_begun_without_what_was_said_and_what_waits(kit):
         said = call.bare(begin="Garden birds", decided=[], next="")
         assert said.startswith("Kept for the project 'Garden birds'")
         assert NOTHING_DECIDED not in said and NOTHING_WAITING not in said
+
+
+def test_a_begin_that_says_what_was_decided_is_taken_without_a_waiting_decision(kit):
+    # The real turn of 2027-01-01, 19:03: Aura's own model began "Memory Game" with mode make and the one
+    # thing the user had said, gave no `next`, was refused, and did not call again: no record was begun.
+    # What was decided is what a record is for; the waiting decision is asked for in the kept answer.
+    from aura.tools.journey import BEGIN_WITH_DECIDED, NOTHING_DECIDED, NOTHING_WAITING
+
+    store, _, call = kit
+    with lin.acting_for(CHAT):
+        said = call.bare(begin="Memory Game", mode="make", decided=["The game consists of twelve animal cards."])
+        assert said.startswith("Kept for the project 'Memory Game'") and BEGIN_WITH_DECIDED not in said
+        assert NOTHING_WAITING in said and NOTHING_DECIDED not in said
+    made = store.of_chat("chat-1")
+    assert [e.text for e in made.decided] == ["The game consists of twelve animal cards."] and made.next == ""
+    # The call's own word that nothing was said yet is taken the same way.
+    with lin.acting_for(holder("thread", "chat-2")):
+        assert call.bare(begin="Garden birds", decided=[]).startswith("Kept for the project 'Garden birds'")
 
 
 def test_the_first_question_is_never_kept_as_the_decision_waiting(kit):

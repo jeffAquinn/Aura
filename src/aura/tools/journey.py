@@ -80,6 +80,7 @@ NOTHING_WAITING = ("No decision is on record as waiting. If your reply is about 
 # model began a project, was told nothing decided was on record, and went on to its reply with four
 # things the user had said unrecorded. A new record starts with what was already said, or with the
 # call's own word that nothing was: `decided=[]`. Asked once, so a model with nothing to give isn't held.
+# It names `next` as well, so the second call carries both; a call that gives `decided` alone is taken.
 BEGIN_WITH_DECIDED = ("Not kept yet. A new project's record starts with what they have already said about it and the "
                       "decision now waiting. Call keep_journey again with the same `begin`, with `decided` (one sentence "
                       "for each thing they said it should be or do, in any of their messages, only what they said; "
@@ -399,7 +400,10 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
                     # decisions (code review, 2026-12-31).
                     return ("This conversation already has a project. To begin another here, say so with `switch`; "
                             "the first is kept and can be picked up again by its name.")
-                if (decided is None or next is None) and not any(
+                # Only `decided` is required. A begin that gave it and no `next` was refused too, and in the
+                # real turn of 2027-01-01 (19:03) the model didn't call again, so a right name, mode and
+                # decision were lost. The kept answer asks for the waiting decision (NOTHING_WAITING).
+                if decided is None and not any(
                         isinstance(m, ToolMessage) and BEGIN_WITH_DECIDED in _text(m) for m in messages):
                     return BEGIN_WITH_DECIDED  # once in a conversation: a model that repeats itself isn't refused for ever
                 if next is None:
