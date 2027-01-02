@@ -187,7 +187,7 @@ from aura.read_claims import MOST, SHOWN, ReadClaims
 from aura.synthesis_check import SynthesisCheck, SynthesisFormat
 from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
 from aura.tools.egress import GATED, SITE_READS, describe_search, describe_site, visible
-from aura.tools.journey import asked_first_question
+from aura.tools.journey import asked_first_question, took_up_a_creation
 from aura.tools.plans import (
     STOP_NOT_SAVED,
     STOP_NOT_SAVED_NOTE,
@@ -1546,6 +1546,23 @@ class Aura:
             log.warning("the project's record couldn't be read for this turn's tools", exc_info=True)
             return False
 
+    def _last_turns(self) -> list[tuple[str, str]]:
+        """This conversation's last two turns that Aura answered in words: what the user wrote, and her
+        reply. One reply a turn, its last: a turn may hold text beside a tool call and then its answer,
+        and those two would use up both places (code review, 2027-01-01)."""
+        turns: list[tuple[str, str]] = []
+        asked, said = "", ""
+        for message in self._state().values.get("messages", []):
+            if isinstance(message, HumanMessage):
+                if said:
+                    turns.append((asked, said))
+                asked, said = message.text, ""
+            elif isinstance(message, AIMessage) and message.text.strip():
+                said = message.text
+        if said:
+            turns.append((asked, said))
+        return turns[-2:]
+
     def _asked_the_first_question(self) -> bool:
         """Did one of Aura's last two replies ask whether to just make it or to learn as we go?
         (tools.journey.asked_first_question reads each.) Two, not one: the local model doesn't always
@@ -1553,22 +1570,18 @@ class Aura:
         a user who dropped the idea and moved on isn't shown the record's tool for the rest of the chat
         (Aura on packet 42, question 3). Never raises."""
         try:
-            # One reply a turn, its last: a turn may hold text beside a tool call and then its answer, and
-            # those two would use up both places (code review, 2027-01-01).
-            replies: list[str] = []
-            said = ""
-            for message in self._state().values.get("messages", []):
-                if isinstance(message, HumanMessage):
-                    if said:
-                        replies.append(said)
-                    said = ""
-                elif isinstance(message, AIMessage) and message.text.strip():
-                    said = message.text
-            if said:
-                replies.append(said)
-            return any(asked_first_question(text) for text in replies[-2:])
+            return any(asked_first_question(reply) for _, reply in self._last_turns())
         except Exception:
             log.warning("couldn't read this conversation's replies for this turn's tools", exc_info=True)
+            return False
+
+    def _took_up_a_creation(self) -> bool:
+        """Did Aura, in one of the last two turns, answer a wish to make a thing with a question that
+        wasn't the first question? (tools.journey.took_up_a_creation.) Never raises."""
+        try:
+            return any(took_up_a_creation(wish, reply) for wish, reply in self._last_turns())
+        except Exception:
+            log.warning("couldn't read this conversation's turns for this turn's tools", exc_info=True)
             return False
 
     def _journey(self) -> str:
@@ -1665,10 +1678,12 @@ class Aura:
             # A conversation that is about a project can always keep its record, whatever the words of this
             # message ("they are 6 and 9" names no tool), as a running plan's tools are always shown.
             selected = [*selected, *(t for t in self._tools if t.name == "keep_journey")]
-        elif developer is None and all(t.name != "keep_journey" for t in selected) and self._asked_the_first_question():
+        elif developer is None and all(t.name != "keep_journey" for t in selected) and (
+                self._asked_the_first_question() or self._took_up_a_creation()):
             # Nor does the answer to the first question name a tool ("the second one, please"), and that is
             # where Aura's own model begins a record (real turns, 2027-01-01). Shown while one of her last
-            # two replies asked it and the conversation has no project.
+            # two replies asked it and the conversation has no project. In some chats she skips that question
+            # and asks about the thing itself: shown then too (real turn, 2027-01-01, 20:21).
             selected = [*selected, *(t for t in self._tools if t.name == "keep_journey")]
         if self._requested_skill:
             # Keep supporting tools for inputs, but don't let mentions in the payload select other skills.

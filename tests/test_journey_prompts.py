@@ -390,3 +390,39 @@ def test_the_guidance_says_what_one_call_holds_and_when_the_record_is_kept():
                   "Record only what they said"):
         assert words in aura, words
     assert "keep_journey" not in CREATION_GUIDANCE_IN_CREATE
+
+
+def test_a_wish_to_make_a_thing_that_she_answered_with_a_question_shows_the_tool_without_the_first_question(app):  # noqa: F811
+    # The real turn of 2027-01-01, 20:21: on "I'd like to just make a small memory game for my kids" Aura's
+    # own model skipped the first question ("I will move forward with a \"make\" approach... should we
+    # focus on a matching game or a sequence memory game?"). The tool was shown only after that question,
+    # so the next turn couldn't begin a record.
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from aura.tools.journey import took_up_a_creation as took
+
+    reply = ('To create this for your kids, I will move forward with a "make" approach.\n\nSince it\'s a memory game, '
+             "should we focus on a matching game or a sequence memory game?")
+    for wish in ("I'd like to just make a small memory game for my kids", "Help me write a short picture book for my son",
+                 "I want to build a little app for tracking my houseplants", "Let's create an adventure story",
+                 "Can you design a board game with me?"):
+        assert took(wish, reply), wish
+    # She asked nothing: she did it in one go, as the guidance says of a one-step thing.
+    assert not took("Help me write an email to my landlord about the heating", "Here is a draft:\n\nDear Mr Hale, ...")
+    # No wish to make a thing, whatever she asked.
+    for said in ("What's a good soup?", "Can you make this sentence shorter?", "Why did Rome fall?", "Make it rhyme", ""):
+        assert not took(said, "Which one do you mean?"), said
+
+    _, aura = app
+    config = aura._config
+    aura._agent.update_state(config, {"messages": [HumanMessage("I'd like to just make a small memory game for my kids"),
+                                                   AIMessage(reply)]})
+    assert not aura._asked_the_first_question()
+    assert "keep_journey" in {t.name for t in aura._select_turn_tools("Matching, with twelve animal cards")}
+    assert "keep_journey" not in {t.name for t in aura._select_turn_tools("fix it", developer="claude")}
+    assert aura._journey() == ""  # no line about it, as after the first question
+    # For two turns, as after the first question: then a user who moved on isn't shown it.
+    aura._agent.update_state(config, {"messages": [HumanMessage("Matching"), AIMessage("Good.")]})
+    assert "keep_journey" in {t.name for t in aura._select_turn_tools("Thanks")}
+    aura._agent.update_state(config, {"messages": [HumanMessage("Never mind, what's a good soup?"), AIMessage("Leek and potato.")]})
+    assert "keep_journey" not in {t.name for t in aura._select_turn_tools("And which bread?")}

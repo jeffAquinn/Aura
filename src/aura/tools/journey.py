@@ -191,6 +191,21 @@ def asked_first_question(reply: str) -> bool:
     return False
 
 
+# A wish to make a thing: a making verb and then its object ("make a game", "write my book"). "Make this
+# sentence shorter" and "make it rhyme" name no thing to be made.
+_WISH = re.compile(r"\b(?:mak(?:e|ing)|build(?:ing)?|writ(?:e|ing)|creat(?:e|ing)|design(?:ing)?)\s+"
+                   r"(?:(?:just|us|me)\s+)?(?:a|an|my|our)\b", re.IGNORECASE)
+
+
+def took_up_a_creation(wish: str, reply: str) -> bool:
+    """Did the user wish to make a thing, and did Aura answer with a question? Then she has taken it up
+    as a project without asking the first question, which her own model does in some chats: "I will move
+    forward with a \"make\" approach... a matching game or a sequence game?" (real turn, 2027-01-01,
+    20:21). The next turns are shown the record's tool all the same (brain._select_turn_tools). An
+    email she drafted in one reply asked nothing, and is no project."""
+    return _WISH.search(wish or "") is not None and "?" in (reply or "")
+
+
 _ITS_OWN_WORDS = re.compile(
     r"\bas (?:we|you|i) (?:go|build|make|work|write)\b|\balong the way\b|\b(?:just|simply) (?:mak\w*|creat\w*|build\w*|writ\w*)"
     r"|\b(?:make|build|write|create) it for you\b|\blearn how it(?:'s| is) (?:made|built|written|structured|put together)\b",
