@@ -143,14 +143,38 @@ def typed_by_user(name: str, messages: list[Any]) -> bool:
 # two of three real turns where the user hadn't said, Aura's own model set the mode in the call that began
 # the project, and the prompt then read "Do not ask it again" (2026-12-31, 2027-01-01). Guidance didn't
 # stop it, so the tool checks: a mode is kept only where the conversation shows an answer could exist.
-# Words about the way of working, not about the thing: "a game that teaches fractions" answers nothing
-# (code review, 2027-01-01).
+# Whole phrases about the way of working, never a verb that could as well be about the thing. "I'd like
+# to just make a small game", "a game to teach me Spanish verbs", "show me how to budget", "walk me
+# through planning a garden app", "explain how tides work", "a chess app with no lessons" and "I want to
+# learn how this app idea could work" answer nothing (code review, 2027-01-01; Aura on packet 42, finding
+# 2, twice). So each entry carries its object or its "as we go": "just make it", "teach me as we go",
+# "learn how it is made", "walk me through it".
+_AS_WE_GO = r"as (?:we|i) (?:go|build|make|work|write)"
+_ALONG = rf"(?:{_AS_WE_GO}|along the way)"
+_HOW_ITS_MADE = r"how it(?:'s| is) (?:made|built|done|written|put together|structured)"
+# Aura's third look: the speaker has to be the user. "An app where you learn as you go", "a game where
+# players learn along the way", "a quilt pattern made for me" and "kids who don't want lessons" describe
+# the thing, so "as you go" is out, "along the way" and the lessons count only beside "I", "we" or "me"
+# (or at the very start), and "made for me" needs its "it".
+_I = r"(?:I|we)(?:'d| would|'ll| will| can| could)?(?: like to| want to| love to| prefer to)?"
 _ANSWERS = re.compile(
-    r"\b(?:learn(?:ing)? (?:as|how|along|while|it)|teach me|explain (?:it |things |everything )?(?:as|how|along)|walk me through"
-    r"|show me how|(?:the|any|no) lessons?|(?:need|want) to learn|just (?:make|build|write|want|create)"
-    r"|(?:made|make it|build it|write it|create it) for me)\b", re.IGNORECASE)
+    rf"(?:\blearn(?:ing)? (?:it |this |that )?{_AS_WE_GO}|\blearn {_HOW_ITS_MADE}"
+    rf"|(?:^|\b{_I} )learn(?:ing)? (?:it |this |that )?along the way"
+    r"|\blearn how to (?:make|build|write|create|code) (?:it|this|that|one)\b"
+    r"|\b(?:don'?t|do not) (?:need|want) to learn how\b(?! to\b)"
+    rf"|\b(?:teach me|show me how|show me|explain (?:it|things|everything|each step)) {_ALONG}"
+    rf"|\b(?:teach me|show me|explain) {_HOW_ITS_MADE}|\bwalk me through it\b"
+    r"|(?:^|\bI )(?:don'?t|do not) (?:need|want) (?:the |any )?lessons?|\bskip the lessons?"
+    r"|\bjust (?:make|build|write|create) it\b|\bjust want it (?:made|done|built|written)"
+    r"|\b(?:it made|make it|build it|write it|create it) for me)\b", re.IGNORECASE)
+# A miss here costs one question: the mode is dropped and Aura is told to ask (MODE_NOT_YET). A false
+# match keeps a mode nobody chose, so the list errs toward missing: "no lessons, please" on a first
+# message is a miss it accepts.
 _LEARNING = re.compile(r"\b(?:learn\w*|teach\w*|explain\w*|walk (?:you|me) through|show (?:you )?how)\b", re.IGNORECASE)
 _MAKING = re.compile(r"\b(?:make|making|made|creat\w*|build\w*|writ\w*)\b", re.IGNORECASE)
+NEXT_NOT_KEPT = ("The `next` was not kept: it reads as the question whether to just make it or to learn as you go, "
+                 "which is not a decision about the project. If it is one, call keep_journey again with `next` in "
+                 "other words.")
 MODE_NOT_YET = ("The mode was not kept: they haven't said yet whether to just make it or to learn as you go. "
                 "Ask them that in your reply, and give `mode` only after they answer.")
 
@@ -164,6 +188,20 @@ def asked_first_question(reply: str) -> bool:
         if re.search(r"\bor\b", sentence, re.IGNORECASE) and _LEARNING.search(sentence) and _MAKING.search(sentence):
             return True
     return False
+
+
+_ITS_OWN_WORDS = re.compile(
+    r"\bas (?:we|you|i) (?:go|build|make|work|write)\b|\balong the way\b|\b(?:just|simply) (?:mak\w*|creat\w*|build\w*|writ\w*)"
+    r"|\b(?:make|build|write|create) it for you\b|\blearn how it(?:'s| is) (?:made|built|written|structured|put together)\b",
+    re.IGNORECASE)
+
+
+def is_the_first_question(decision: str) -> bool:
+    """Is this waiting decision really the first question? Told by the question's own phrasing ("as we
+    go", "just make it"), not by word classes: "Should the game teach fractions, or make a sound when
+    they win?" is a real decision about a learning game, and was dropped without a word (Aura on
+    packet 42, finding 1)."""
+    return asked_first_question(decision) and _ITS_OWN_WORDS.search(decision) is not None
 
 
 def _text(message: Any) -> str:
@@ -263,11 +301,6 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
         if chat is None:
             return NO_CONVERSATION
         decided = rejoined(decided)
-        if next and asked_first_question(next):
-            # "Just make it, or learn as we go?" is the mode's question, never the decision waiting: in the
-            # panel it would sit over the real one. A call that begins a project has said what waits
-            # (nothing); any other leaves the waiting decision as it is (code review, 2027-01-01).
-            next = "" if begin else None
         if mode and mode not in MODES:
             return f'mode is "{MODES[0]}" or "{MODES[1]}".'
         try:
@@ -295,12 +328,6 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
         # Marked to stay on this Mac: this turn or this conversation read private data, or this (local)
         # model was shown entries that stay here and may be rewording one.
         messages = list(state.get("messages") or [])
-        # Only while the project has no mode: one that has it was answered, in this conversation or another,
-        # and the question may since have been summarised away (code review, 2027-01-01).
-        target = store.named(project) if project and not begin else mine
-        early = bool(mode) and not (target is not None and target.mode) and not could_have_answered(messages)
-        if early:
-            mode = ""  # the rest of the call is kept
         shown = mine is not None and not cloud() and mine.has_local()
         read = bool(private(messages))
         local = read or shown
@@ -332,6 +359,24 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
             begin, project = ("", project) if known else (begin, "")
         if begin and project:
             return "Give `begin` for a new project or `project` for one you were told of, not both."
+        # The mode is the user's answer, never the model's guess. Only while the project has no mode: one
+        # that has it was answered, in this conversation or another, and the question may since have been
+        # summarised away (code review, 2027-01-01). Asked once `begin` and `project` are told apart, so a
+        # project picked up by the same name in both is read as the pickup it is (Aura on packet 42).
+        target = store.named(project) if project else None if begin else mine
+        early = bool(mode) and not (target is not None and target.mode) and not could_have_answered(messages)
+        if early:
+            mode = ""  # the rest of the call is kept
+        # "Just make it, or learn as we go?" is the mode's question, never the decision waiting: in the
+        # panel it would sit over the real one. Only while the project has no mode and this call gives none:
+        # once the user has answered, nobody asks it, and a `next` with such words is a real decision
+        # ("Should the app teach new words as you go, or make a list at the end?"). A call that begins a
+        # project has then said what waits (nothing); any other leaves the waiting decision as it is. The
+        # answer says so either way: a decision is never dropped without a word (Aura on packet 42,
+        # finding 1; code review of its fix, 2027-01-01).
+        unasked = bool(next) and not mode and not (target is not None and target.mode) and is_the_first_question(next)
+        if unasked:
+            next = "" if begin else None
         try:  # a model's call arrives as WorksIn; a direct call may hand plain dicts
             given = [item if isinstance(item, WorksIn) else WorksIn(**item) for item in works or ()]
         except (TypeError, ValueError):
@@ -387,6 +432,6 @@ def journey_tools(store: CreationStore, vault_root: Path, records: Any, private:
         first = bool(began or project)
         said = journey_text(creation, store.for_prompt(creation.id, cloud=True),
                             lacks=(first and decided is None, next is None and (first or bool(decided))))
-        return f"{said}\n{MODE_NOT_YET}" if early else said
+        return "\n".join([said, *([MODE_NOT_YET] if early else []), *([NEXT_NOT_KEPT] if unasked else [])])
 
     return [keep_journey]

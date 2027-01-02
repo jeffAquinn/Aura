@@ -1547,13 +1547,26 @@ class Aura:
             return False
 
     def _asked_the_first_question(self) -> bool:
-        """Has a reply of Aura's in this conversation asked whether to just make it or to learn as we
-        go? (tools.journey.asked_first_question reads each.) Any reply, not only the last: the local
-        model doesn't always begin the record on the very turn that answers (real turn, 2027-01-01).
-        Never raises."""
+        """Did one of Aura's last two replies ask whether to just make it or to learn as we go?
+        (tools.journey.asked_first_question reads each.) Two, not one: the local model doesn't always
+        begin the record on the very turn that answers (real turn, 2027-01-01). Not every later turn:
+        a user who dropped the idea and moved on isn't shown the record's tool for the rest of the chat
+        (Aura on packet 42, question 3). Never raises."""
         try:
-            messages = self._state().values.get("messages", [])
-            return any(isinstance(m, AIMessage) and asked_first_question(m.text) for m in messages)
+            # One reply a turn, its last: a turn may hold text beside a tool call and then its answer, and
+            # those two would use up both places (code review, 2027-01-01).
+            replies: list[str] = []
+            said = ""
+            for message in self._state().values.get("messages", []):
+                if isinstance(message, HumanMessage):
+                    if said:
+                        replies.append(said)
+                    said = ""
+                elif isinstance(message, AIMessage) and message.text.strip():
+                    said = message.text
+            if said:
+                replies.append(said)
+            return any(asked_first_question(text) for text in replies[-2:])
         except Exception:
             log.warning("couldn't read this conversation's replies for this turn's tools", exc_info=True)
             return False
@@ -1654,8 +1667,8 @@ class Aura:
             selected = [*selected, *(t for t in self._tools if t.name == "keep_journey")]
         elif developer is None and all(t.name != "keep_journey" for t in selected) and self._asked_the_first_question():
             # Nor does the answer to the first question name a tool ("the second one, please"), and that is
-            # where Aura's own model begins a record (real turns, 2027-01-01). Shown from then on until the
-            # conversation has its project.
+            # where Aura's own model begins a record (real turns, 2027-01-01). Shown while one of her last
+            # two replies asked it and the conversation has no project.
             selected = [*selected, *(t for t in self._tools if t.name == "keep_journey")]
         if self._requested_skill:
             # Keep supporting tools for inputs, but don't let mentions in the payload select other skills.

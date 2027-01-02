@@ -330,7 +330,7 @@ def test_a_chat_where_nothing_was_asked_gets_no_line_about_the_tool(app):  # noq
 def test_the_turn_that_answers_the_first_question_is_shown_the_tool_whatever_its_words(app):  # noqa: F811
     # Real turns, 2027-01-01: Aura's own model asks the first question on a first message and begins
     # the record on the answer. "The second one, please" matches no cue.
-    from langchain_core.messages import AIMessage, HumanMessage
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
     _, aura = app
     config = aura._config
@@ -340,11 +340,23 @@ def test_the_turn_that_answers_the_first_question_is_shown_the_tool_whatever_its
     assert aura._asked_the_first_question()
     assert "keep_journey" in {t.name for t in aura._select_turn_tools("The second one, please")}
     assert "keep_journey" not in {t.name for t in aura._select_turn_tools("fix it", developer="claude")}
-    # From then on until the conversation has its project: she doesn't always begin it on the very turn
-    # that answers (the real turn of 2027-01-01, 14:35).
+    # For one reply more: she doesn't always begin it on the very turn that answers (the real turn of
+    # 2027-01-01, 14:35).
     aura._agent.update_state(config, {"messages": [HumanMessage("The second one, please"), AIMessage("Which novels did you read?")]})
     assert "keep_journey" in {t.name for t in aura._select_turn_tools("Middlemarch and Beloved")}
     assert aura._journey() == ""  # and no line about it: see persona.journey_prompt
+    # A turn that held text beside a tool call and then its answer counts once (code review, 2027-01-01).
+    aura._agent.update_state(config, {"messages": [
+        HumanMessage("Middlemarch and Beloved"),
+        AIMessage("Let me check your notes.", tool_calls=[{"name": "search_knowledge", "args": {"query": "novels"}, "id": "c1"}]),
+        ToolMessage("nothing found", tool_call_id="c1"), AIMessage("Which was your favourite?")]})
+    assert [m.type for m in aura._state().values["messages"]][-3:] == ["ai", "tool", "ai"]
+    # Two turns have now passed since the question: no longer shown. A user who dropped the idea isn't
+    # shown the tool for the rest of the chat (Aura on packet 42, question 3).
+    assert not aura._asked_the_first_question()
+    aura._agent.update_state(config, {"messages": [HumanMessage("Never mind, what's a good soup?"), AIMessage("Leek and potato.")]})
+    assert not aura._asked_the_first_question()
+    assert "keep_journey" not in {t.name for t in aura._select_turn_tools("And which bread?")}
 
 
 def test_what_reads_as_the_first_question():

@@ -509,7 +509,7 @@ def test_a_private_read_after_the_wisdom_mark_makes_the_name_local_again(app):  
     aura._private_read("read_note")  # a private tool read, no plan running
     assert aura.toolbox.journey_wisdom_only([]) is False
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": []}, begin="The clinic letters", mode="make", decided=[], next="")
+        tool.func(state={"messages": []}, begin="The clinic letters", decided=[], next="")
     assert store.of_chat(aura.chat_key()).name_local and store.names() == []
 
 
@@ -523,7 +523,7 @@ def test_a_private_read_in_this_very_turn_makes_the_name_local(app):  # noqa: F8
     turn = [HumanMessage("read it and start a project"), ToolMessage("the note's text", tool_call_id="c1", name=private)]
     assert aura.toolbox.journey_wisdom_only(turn) is False
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": turn}, begin="The clinic letters", mode="make", decided=[], next="")
+        tool.func(state={"messages": turn}, begin="The clinic letters", decided=[], next="")
     assert store.of_chat(aura.chat_key()).name_local
 
 
@@ -534,7 +534,7 @@ def test_a_chat_marked_first_by_anything_else_keeps_the_name_local(app):  # noqa
     aura._taint_conversation("wisdom", own=True, first=True)  # later, and not the reason on record
     assert aura.toolbox.journey_wisdom_only([]) is False
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": []}, begin="Garden birds", mode="make", decided=[], next="")
+        tool.func(state={"messages": []}, begin="Garden birds", decided=[], next="")
     assert store.of_chat(aura.chat_key()).name_local
 
 
@@ -551,7 +551,7 @@ def test_a_reopened_chat_is_never_wisdom_only(app):  # noqa: F811
     aura.open_chat("chat-saved", [{"role": "assistant", "content": "The clinic wrote about the biopsy."}])
     assert aura._conversation_taint() == "wisdom" and aura.toolbox.journey_wisdom_only([]) is False
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": []}, begin="Reply to the clinic about the biopsy", mode="make", decided=[], next="")
+        tool.func(state={"messages": []}, begin="Reply to the clinic about the biopsy", decided=[], next="")
     assert store.of_chat(aura.chat_key()).name_local and store.names() == []
 
 
@@ -687,7 +687,7 @@ def test_an_unmarked_chat_is_not_wisdom_only_and_nothing_is_local(app):  # noqa:
     store, tool = _journey(aura)
     assert aura.toolbox.journey_wisdom_only([]) is False
     with lin.acting_for(aura._holder()):
-        tool.func(state={"messages": []}, begin="Garden birds", mode="make", decided=["A text log"], next="")
+        tool.func(state={"messages": []}, begin="Garden birds", decided=["A text log"], next="")
     made = store.of_chat(aura.chat_key())
     assert not made.name_local and not made.decided[0].local
 
@@ -860,22 +860,58 @@ def test_a_new_project_is_not_begun_without_what_was_said_and_what_waits(kit):
         for words in ("decided=[]", 'next=""', "only what they said", "or only asks make-or-learn"):
             assert words in BEGIN_WITH_DECIDED, words
         # The call's own word that nothing was said and nothing waits is taken, once: it is never asked again.
-        said = call.bare(begin="Garden birds", mode="make", decided=[], next="")
+        said = call.bare(begin="Garden birds", decided=[], next="")
         assert said.startswith("Kept for the project 'Garden birds'")
         assert NOTHING_DECIDED not in said and NOTHING_WAITING not in said
 
 
 def test_the_first_question_is_never_kept_as_the_decision_waiting(kit):
-    store, _, call = kit
+    from aura.tools.journey import NEXT_NOT_KEPT
+
+    store, flags, call = kit
+    flags.messages = (HumanMessage("A bird log, please"),)  # nobody has answered make-or-learn: the project has no mode
     with lin.acting_for(CHAT):
-        call(begin="Garden birds", next="Would you like to just make it, or learn how it is made as we go?")
-        assert store.of_chat("chat-1").next == ""
+        said = call(begin="Garden birds", next="Would you like to just make it, or learn how it is made as we go?")
+        assert store.of_chat("chat-1").next == "" and NEXT_NOT_KEPT in said and said.startswith("Kept")
         call(next="A plain list, or a table?")
-        # Given later, it leaves the waiting decision alone: it never wipes the real one (code review, 2027-01-01).
-        call(decided=["It notes the bird"], next="Do you want to make it, or learn as we go?")
-        assert store.of_chat("chat-1").next == "A plain list, or a table?"
-        call(next="Should it make a sound when kids learn a new word?")  # a real decision: no "or" between two ways
-        assert store.of_chat("chat-1").next.startswith("Should it make a sound")
+        # Given later, it leaves the waiting decision alone, and the answer says it wasn't kept: a decision
+        # is never dropped without a word (code review, 2027-01-01).
+        said = call(decided=["It notes the bird"], next="Do you want to just make it, or learn as we go?")
+        assert store.of_chat("chat-1").next == "A plain list, or a table?" and NEXT_NOT_KEPT in said
+        # The question in the words Aura's own model used on 2027-01-01, and in a few it didn't.
+        for asked in ("Would you like to focus on just creating the story, or would you like to learn how we can structure it as we go?",
+                      "Would you like to simply make the crossword, or would you like to learn how it is structured as we go?",
+                      "Would you prefer to just make it or would you like to learn how it is made as we build it?",
+                      "Would you like to focus on making the app, or would you like to learn how it is built?",
+                      "Would you like me to make it for you, or would you like to learn how it is made along the way?",
+                      "Do you want me to build it, or shall I explain each step as I build it?"):
+            assert NEXT_NOT_KEPT in call(next=asked), asked
+            assert store.of_chat("chat-1").next == "A plain list, or a table?", asked
+        # Real decisions are kept and carry no such line. Aura on packet 42, finding 1: each has "or", a
+        # word for learning and a word for making.
+        for real in ("Should it make a sound when kids learn a new word?",
+                     "Should the game teach fractions, or make a sound when they win?",
+                     "Should chapter one be written as a story, or explain the tools?",
+                     "Do you want the app to explain each plant or build a watering calendar?"):
+            assert NEXT_NOT_KEPT not in call(next=real), real
+            assert store.of_chat("chat-1").next == real
+
+
+def test_once_the_project_has_its_mode_no_waiting_decision_reads_as_the_first_question(kit):
+    # Code review, 2027-01-01: once the user has answered, nobody asks it, and a decision that happens to
+    # hold the question's own words ("as you go", "just build") is a real one.
+    from aura.tools.journey import NEXT_NOT_KEPT
+
+    store, _, call = kit  # the kit's conversation has answered: a mode may be given
+    with lin.acting_for(CHAT):
+        call(begin="Word app", mode="learn")
+        for real in ("Should the app teach new words as you go, or make a list at the end?",
+                     "Should the tutorial just build the house, or explain each tool first?"):
+            assert NEXT_NOT_KEPT not in call(next=real)
+            assert store.of_chat("chat-1").next == real
+    with lin.acting_for(holder("thread", "chat-2")):  # and in the call that gives the mode
+        said = call(begin="Tutorial", mode="make", next="Should the tutorial just build the house, or explain each tool first?")
+        assert NEXT_NOT_KEPT not in said and store.of_chat("chat-2").next.startswith("Should the tutorial")
 
 
 def test_a_begin_refused_once_is_taken_the_second_time(kit):
@@ -1019,10 +1055,37 @@ def test_what_counts_as_a_chance_to_answer():
         assert could([HumanMessage(text)]), text
     for text in ("I'd like to make a small game", "Let's write a book about the farm", "They are 6 and 9",
                  "I'd like to make a game that teaches my kids fractions", "An app that explains the tides",
-                 "I learned to knit and want a pattern book"):  # about the thing, not the way of working
+                 "I learned to knit and want a pattern book",  # about the thing, not the way of working
+                 # Aura on packet 42, finding 2: each of these read as an answer, and a guessed mode was kept.
+                 "I just want a small game for my kids", "I'd like to make a game for learning how to tell time",
+                 "An app that helps with the lessons my daughter takes", "A quiz app, I want to learn Spanish",
+                 "I want to learn how to knit, so a pattern book", "Show me how much I spent each month",
+                 "A quiz for students who want lessons on grammar", "My son needs lessons in chess",
+                 # Aura's re-check of packet 42: the same kind of first message still counted. Each entry now
+                 # carries its object or its "as we go". Put "just make" back and the first of these fails.
+                 "I'd like to just make a small game for my kids", "Can you just write a bedtime story for my son",
+                 "Just create a packing list app", "A game to teach me Spanish verbs",
+                 "Show me how to budget, an app for it", "Walk me through planning a garden app",
+                 "Can you explain how tides work and build a tide app?", "A chess app with no lessons",
+                 "I want to learn how this app idea could work",
+                 # Aura's third look: the speaker isn't the user, or "made" has no "it". Put any of the three
+                 # entries back as it was and one of these fails.
+                 "I'd like a quilt pattern made for me", "I want a website made for me and my band",
+                 "A piano app for kids who don't want lessons", "A game for kids who don't want any lessons",
+                 "A language app, my kids don't need the lessons to be long",
+                 "An app where you learn as you go, like Duolingo", "A cooking game where players learn along the way"):
         assert not could([HumanMessage(text)]), text
-    for text in ("Walk me through it", "I don't need the lessons", "Show me how as we go"):
+    for text in ("Walk me through it", "I don't need the lessons", "Show me how as we go", "Skip the lessons",
+                 "I'd like to learn how it's made", "Just make it with me, I don't need the lessons",
+                 "Let's make a game, I want to learn it as we go", "I want to learn how to build one",
+                 "Explain it as we go", "Teach me how it's built",
+                 "I'd like to learn along the way", "Don't need the lessons", "I want it made for me",
+                 "Teach me along the way", "Just make it, please.", "Learn as we go, please.",
+                 "I'd like to learn as we go, not just make it.", "I just want it made, I don't need to learn how.",
+                 "Just make it for me, please. It has twelve animal cards."):
         assert could([HumanMessage(text)]), text
+    # A miss the list accepts, to keep "A chess app with no lessons" out: the mode is dropped and she asks.
+    assert not could([HumanMessage("Make me a crossword, no lessons please")])
     # A reply that only mentions learning asked nothing.
     assert not could([AIMessage("If you'd like to learn more about tenancy law, ask."), HumanMessage("Thanks")])
     asked = AIMessage("Just make it, or learn as we go?")
